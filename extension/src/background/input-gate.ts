@@ -278,7 +278,7 @@ export class InputGate {
     if (keyboard) {
       for (let depth = 0; depth < MAX_FRAME_DEPTH; depth += 1) {
         const result = await ask<HitResult>(frameId, { type: 'gate-focus' });
-        if (result.kind !== 'frame') return { frameId, point: { x: 0, y: 0 }, chain, interactive: true, path };
+        if (result.kind !== 'frame') return { frameId, point: { x: 0, y: 0 }, chain, interactive: result.kind === 'page' ? result.interactive : true, path };
         const next = await this.channel.claim(tabId, result.nonce, 400, signal);
         if (next === undefined) throw failure('TIMEOUT', 'The focused frame did not answer.');
         frameId = next;

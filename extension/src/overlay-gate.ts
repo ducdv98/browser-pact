@@ -188,7 +188,7 @@ export function createGate(options: {
       case 'gate-focus': options.reply(message.id, focusOwner()); break;
       case 'gate-permit':
         permit = { ...message.permit, until: performance.now() + message.permit.lifetimeMs };
-        saw = 0; clicked = false;
+        saw = 0; seenSinceArm = 0; clicked = false;
         if (message.permit.press === 'down') { humanButtons = 0; pressTarget = undefined; releaseTarget = undefined; }
         if (message.permit.secret) dragSecret = message.permit.secret;
         else if (message.permit.kind !== 'drag' && !agentButtonDown) pressOrigin = undefined;
