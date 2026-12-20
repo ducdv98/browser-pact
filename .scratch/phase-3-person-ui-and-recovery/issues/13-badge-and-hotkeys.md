@@ -4,9 +4,9 @@
 
 **Blocked by:** 10
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Badge function unit covers all four outcomes and priorities
-- [ ] Hotkey toggles control only in a Space window
-- [ ] Cancel on the debugging bar maps to Take over
-- [ ] Matching e2e cases pass
+- [x] Badge function unit covers all four outcomes and priorities
+- [x] Hotkey toggles control only in a Space window
+- [x] Cancel on the debugging bar maps to Take over
+- [x] Matching e2e cases pass

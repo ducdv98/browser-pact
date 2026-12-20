@@ -29,6 +29,7 @@ export function registerOverviewFeed(registry: SpaceRegistry, recovered: Promise
     return {
       type: 'state', brokerConnected, browser, version, update,
       spaces: Array.from(registry.liveSpaces(), (space) => ({ ...registry.snapshot(space), lastActivityAt: space.lastActivityAt })),
+      savedSpaces: registry.listSaved(),
     };
   }
 

@@ -4,8 +4,8 @@
 
 **Blocked by:** 04, 05, 11
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Saved Spaces list and actions work end to end
-- [ ] Assign uses the reclaim rules and shows the old-Broker error
-- [ ] `overview` and `restore-spaces` UI cases pass
+- [x] Saved Spaces list and actions work end to end
+- [x] Assign uses the reclaim rules and shows the old-Broker error
+- [x] `overview` and `restore-spaces` UI cases pass

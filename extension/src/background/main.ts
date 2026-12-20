@@ -20,6 +20,8 @@ import { OverlayChannel } from './overlay-channel.ts';
 import { registerOverviewFeed } from './overview-feed.ts';
 import { registerOverviewOpen } from './overview-open.ts';
 import { registerOverviewActions } from './overview-actions.ts';
+import { registerHandoffNotice } from './handoff-notice.ts';
+import { toolbarBadge } from './badge.ts';
 
 const registry = new SpaceRegistry({
   send: (agentKey, event) => { if (port) send(port, { t: 'evt', agentKey, event }); },
@@ -27,9 +29,13 @@ const registry = new SpaceRegistry({
   changed: () => {
     checkpoint.changed();
     overviewFeed.changed();
+    badge.changed();
   },
   activityChanged: () => overviewFeed.changed(),
   overlayChanged: (tabId) => updateOverlays(tabId),
+});
+const badge = toolbarBadge(function* () {
+  for (const space of registry.liveSpaces()) yield space.summary;
 });
 const debuggerSessions = new DebuggerSessions(registry);
 const checkpoint = new Checkpoint(registry);
@@ -144,7 +150,9 @@ async function operate(agent: Agent, request: BrokerRequest) {
       const space = registry.getSpace(args.spaceId, agent);
       if (op === 'space.release') return registry.apply(space, { type: 'AGENT_RELEASE', agent: agent.agentKey }, agent);
       string(args.reason, 'hand-off reason', 200);
-      return registry.apply(space, { type: 'AGENT_HANDOFF', agent: agent.agentKey, reason: args.reason }, agent);
+      const summary = registry.apply(space, { type: 'AGENT_HANDOFF', agent: agent.agentKey, reason: args.reason }, agent);
+      if (summary.actionRequired) void notifyHandoff(summary.spaceId, summary.actionRequired);
+      return summary;
     }
     case 'space.claim': return registry.claim(args.spaceId, agent);
     case 'space.resume':
@@ -229,10 +237,12 @@ chrome.runtime.onStartup.addListener(() => { browserStarting = true; });
 const recovered = checkpoint.recover(() => browserStarting).catch((error) => {
   console.warn('Space recovery failed', error);
 });
+void recovered.then(badge.changed);
 const overviewFeed = registerOverviewFeed(registry, recovered, capture);
 registerOverviewOpen(registry, recovered);
 registerOverviewActions(registry, recovered);
 registerOverviewApi(registry, checkpoint, recovered);
+const notifyHandoff = registerHandoffNotice(registry, recovered);
 chrome.alarms.onAlarm.addListener(({ name }) => {
   if (name === savedSpaceExpiryAlarm) void recovered.then(() => registry.expireSaved(Date.now()));
 });

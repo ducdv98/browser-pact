@@ -84,8 +84,10 @@ export function registerPersonControls(registry: SpaceRegistry, recovered: Promi
     });
   });
 
-  function toggleControl(tabId: number | undefined) {
-    const space = tabId === undefined ? undefined : registry.byTab(tabId)?.space;
+  async function toggleControl() {
+    const { id, focused } = await chrome.windows.getLastFocused();
+    if (!focused || id === undefined) return;
+    const space = registry.spaceInWindow(id);
     if (!space) return;
     if (shieldActive(space.summary)) registry.personControl(space, { type: 'HUMAN_TAKEOVER' });
     else if (space.summary.control === 'USER_CONTROL' && registry.owner(space)) {
@@ -93,12 +95,9 @@ export function registerPersonControls(registry: SpaceRegistry, recovered: Promi
     }
   }
 
-  chrome.commands.onCommand.addListener((command, tab) => {
+  chrome.commands.onCommand.addListener((command) => {
     if (command === 'toggle-control') {
-      void recovered.then(async () => {
-        const active = tab ?? (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
-        toggleControl(active?.id);
-      }).catch(() => undefined);
+      void recovered.then(toggleControl).catch(() => undefined);
     }
   });
 

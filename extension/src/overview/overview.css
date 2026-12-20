@@ -50,6 +50,8 @@ h1, h2, p { margin: 0; }
 .header-content { min-height: 76px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem 2rem; padding-block: 1rem; }
 .header-content h1 { font-size: 1.7rem; letter-spacing: -.03em; }
 .system-status { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; color: var(--muted); font-size: .85rem; }
+.notify-me { white-space: nowrap; }
+.notify-me[aria-checked="true"] { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 main { padding-block: 1.3rem 3rem; }
 .filters { display: flex; gap: .5rem; flex-wrap: wrap; margin-bottom: 1.2rem; }
 .filters button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
@@ -58,7 +60,8 @@ main { padding-block: 1.3rem 3rem; }
 .empty h2 { margin-bottom: .35rem; font-size: 1.15rem; }
 .empty p, .empty ul, #connection-status, #no-matches { color: var(--muted); }
 .empty ul { margin-bottom: 0; }
-#action-error { margin-bottom: 1rem; color: var(--danger); }
+#action-error, #assign-error { color: var(--danger); }
+#action-error { margin-bottom: 1rem; }
 
 .space-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 1.3rem; align-items: stretch; }
 @media (min-width: 1500px) { .space-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
@@ -91,6 +94,14 @@ main { padding-block: 1.3rem 3rem; }
 .new-space span { font-size: 1.45rem; color: var(--accent); }
 kbd { padding: .05rem .35rem; border: 1px solid var(--line); border-radius: 4px; font-size: .8rem; color: var(--muted); }
 
+.saved-spaces { margin-top: 2rem; }
+.saved-spaces h2 { font-size: 1.2rem; }
+.saved-spaces ul { display: grid; gap: .65rem; margin: .65rem 0 0; padding: 0; list-style: none; }
+.saved-space { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .65rem; padding: .9rem 1rem; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.saved-space strong { overflow-wrap: anywhere; }
+.saved-space p { color: var(--muted); font-size: .85rem; }
+.saved-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
+
 dialog { max-width: min(26rem, calc(100% - 2rem)); width: 100%; border: 1px solid var(--line); padding: 1.3rem; border-radius: 12px; background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
 dialog::backdrop { background: #11182788; }
 dialog h2 { font-size: 1.15rem; }
@@ -99,5 +110,10 @@ dialog input { width: 100%; padding: .5rem; }
 dialog dd { margin: .2rem 0 .75rem; overflow-wrap: anywhere; }
 dialog dt { color: var(--muted); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1.15rem; }
+#agent-picker { margin-top: .75rem; }
+#agent-options { display: grid; gap: .45rem; }
+#agent-options button { text-align: left; overflow-wrap: anywhere; }
+#agent-options small { display: block; color: var(--muted); }
+#assign-error { margin-top: .65rem; }
 
 @media (max-width: 560px) { .page-width { width: calc(100% - 1.5rem); } }

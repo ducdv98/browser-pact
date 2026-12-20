@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createSpace, expectToolError, toolResult, waitFor } from './g1-tools.ts';
+import { extensionWorker, focusWindow, spaces } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 
 import { dockOn } from './person.ts';
@@ -107,5 +108,43 @@ test('Take over rejects outstanding work and Give back returns control to the Ow
     await dock.button('Take over');
     await tab.click(point);
     assert.equal(await tab.evaluate("document.querySelector('output').value"), '');
+  });
+});
+
+test('the toolbar badge follows control and the shortcut acts on the focused Space', async () => {
+  await withHarness({}, async (harness) => {
+    const worker = await extensionWorker(harness);
+    const badge = () => worker.evaluate<string>('chrome.action.getBadgeText({})');
+    const shortcut = () => worker.evaluate("chrome.commands.onCommand.dispatch('toggle-control')");
+    async function focus(id: number) {
+      await focusWindow(harness, id);
+      await waitFor(() => worker.evaluate<number>('chrome.windows.getLastFocused().then(window => window.focused ? window.id : -1)'),
+        (focused) => focused === id, 'Chrome should focus the requested window');
+    }
+    assert.equal(await badge(), '');
+    const first = await createSpace(harness, 0, 'First Space', harness.urls.main);
+    const second = await createSpace(harness, 0, 'Second Space', harness.urls.main);
+    await waitFor(badge, (text) => text === '2', 'The badge should count both driving Spaces');
+    const controls = async () => (await spaces(harness)).map(({ spaceId, control, userReason }) => [spaceId, control, userReason]);
+    const bothDriving = [[first.spaceId, 'AGENT_CONTROL', null], [second.spaceId, 'AGENT_CONTROL', null]];
+
+    const ordinary = await worker.evaluate<chrome.windows.Window>('chrome.windows.create({ type: "normal", focused: true })');
+    assert.ok(ordinary.id);
+    await focus(ordinary.id);
+    await shortcut();
+    assert.deepEqual(await controls(), bothDriving);
+
+    await focus(first.windowId);
+    await shortcut();
+    await waitFor(badge, (text) => text === '1', 'Take over should reduce the driving count');
+    assert.deepEqual(await controls(), [[first.spaceId, 'USER_CONTROL', 'takeover'], [second.spaceId, 'AGENT_CONTROL', null]]);
+    await shortcut();
+    await waitFor(badge, (text) => text === '2', 'The shortcut should give control back');
+
+    toolResult(await harness.callTool(0, 'space_handoff', { spaceId: first.spaceId, reason: 'Review the order' }));
+    await waitFor(badge, (text) => text === '!', 'A hand-off should show the Needs you badge');
+    await shortcut();
+    await waitFor(badge, (text) => text === '2', 'Giving back a hand-off should restore the driving count');
+    assert.deepEqual(await controls(), bothDriving);
   });
 });

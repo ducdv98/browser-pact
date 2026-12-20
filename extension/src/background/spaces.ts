@@ -189,6 +189,8 @@ export class SpaceRegistry {
 
   liveSpace(id: number) { return this.spaces.get(id); }
 
+  spaceInWindow(id: number) { return this.windows.get(id); }
+
   isSpaceWindow(id: number) { return this.windows.has(id); }
 
   restoreCounter(id: unknown) {

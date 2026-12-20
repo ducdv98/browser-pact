@@ -59,25 +59,34 @@ test('Dock position preferences stay within the viewport and tuck to horizontal 
   }
 });
 
-test('the toolbar takes over and the hotkey gives control back to the Owner', async (t) => {
+test('the toolbar opens Overview and the hotkey toggles only the focused Space', async (t) => {
   const { registerPersonControls } = await import('../../extension/src/background/person-controls.ts');
+  const { registerOverviewOpen } = await import('../../extension/src/background/overview-open.ts');
   const { initialControl, transition } = await import('../../shared/control.ts');
   type Registry = Parameters<typeof registerPersonControls>[0];
-  let toolbar!: (tab: { id: number }) => void;
-  let shortcut!: (command: string, tab: { id: number }) => void;
-  let overviewUrl: string | undefined;
+  type Shortcut = Parameters<typeof chrome.commands.onCommand.addListener>[0];
+  let toolbar!: () => void;
+  const shortcuts: Shortcut[] = [];
+  const overview = Promise.withResolvers<chrome.windows.CreateData>();
+  const spaceWindow = { id: 10, type: 'normal', focused: true };
+  let focusedWindow = spaceWindow;
   const originalChrome = globalThis.chrome;
   t.after(() => { globalThis.chrome = originalChrome; });
   globalThis.chrome = {
-    storage: { local: { get: async () => ({}) } },
+    storage: { session: { get: async () => ({}) } },
     runtime: { onConnect: { addListener() {} }, getURL: (path: string) => `chrome-extension://test/${path}` },
     action: { onClicked: { addListener(listener: typeof toolbar) { toolbar = listener; } } },
-    commands: { onCommand: { addListener(listener: typeof shortcut) { shortcut = listener; } } },
-    windows: { create: async ({ url }: { url: string }) => { overviewUrl = url; } },
+    commands: { onCommand: { addListener(listener: Shortcut) { shortcuts.push(listener); } } },
+    windows: {
+      onFocusChanged: { addListener() {} }, onRemoved: { addListener() {} },
+      getAll: async () => [spaceWindow], getLastFocused: async () => focusedWindow,
+      create: async (options: chrome.windows.CreateData) => { overview.resolve(options); },
+    },
   } as unknown as typeof chrome;
   const space = { summary: initialControl('owner') };
   const registry = {
-    byTab: (tabId: number) => tabId === 1 ? { space } : undefined,
+    isSpaceWindow: (id: number) => id === spaceWindow.id,
+    spaceInWindow: (id: number) => id === spaceWindow.id ? space : undefined,
     owner: () => ({ agentKey: 'owner' }),
     personControl: (_space: typeof space, event: Parameters<typeof transition>[1]) => {
       space.summary = transition(space.summary, event);
@@ -85,21 +94,29 @@ test('the toolbar takes over and the hotkey gives control back to the Owner', as
   } as unknown as Registry;
   const recovered = Promise.resolve();
   registerPersonControls(registry, recovered);
+  registerOverviewOpen(registry, recovered);
 
-  toolbar({ id: 1 });
-  await recovered;
-  assert.equal(space.summary.userReason, 'takeover');
-  assert.equal(overviewUrl, 'chrome-extension://test/panel.html');
-
-  shortcut('toggle-control', { id: 1 });
-  await recovered;
+  toolbar();
+  assert.equal((await overview.promise).url, 'chrome-extension://test/overview.html');
   assert.deepEqual(space.summary, initialControl('owner'));
 
-  shortcut('toggle-control', { id: 2 });
-  await recovered;
-  assert.equal(space.summary.control, 'AGENT_CONTROL');
-  shortcut('toggle-control', { id: 1 });
-  await recovered;
+  async function shortcut(window: typeof focusedWindow, tab?: chrome.tabs.Tab) {
+    focusedWindow = window;
+    for (const listener of shortcuts) listener('toggle-control', tab);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+
+  await shortcut(spaceWindow);
+  assert.equal(space.summary.userReason, 'takeover');
+  await shortcut(spaceWindow);
+  assert.deepEqual(space.summary, initialControl('owner'));
+
+  await shortcut({ ...spaceWindow, id: 20 }, { id: 1, windowId: spaceWindow.id } as chrome.tabs.Tab);
+  assert.deepEqual(space.summary, initialControl('owner'));
+  await shortcut({ ...spaceWindow, focused: false });
+  assert.deepEqual(space.summary, initialControl('owner'));
+  space.summary = transition(space.summary, { type: 'HUMAN_PAUSE' });
+  await shortcut(spaceWindow);
   assert.equal(space.summary.userReason, 'takeover');
 });
 

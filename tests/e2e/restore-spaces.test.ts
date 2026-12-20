@@ -6,7 +6,7 @@ import type { SpaceSummary, TabSummary } from '../../shared/protocol.ts';
 import { expectToolError, toolResult, waitFor } from './g1-tools.ts';
 import { center, openPage } from './g2-tools.ts';
 import {
-  clickAt, extensionWorkerTarget, hook, openOverview, requireOverview, textAt, windows,
+  clickAt, extensionWorkerTarget, focusWindow, hook, openOverview, requireOverview, textAt, windows,
 } from './g3-tools.ts';
 import type { Harness } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
@@ -121,9 +121,11 @@ test('Chrome restart leaves Saved Spaces dormant and Restore or Forget acts on t
       action: 'new', spaceId: restored.spaceId, url: secondUrl,
     }));
     await harness.person.extension.evaluate(`chrome.tabs.update(${restored.tabId}, { active: true })`);
+    await focusWindow(harness, restored.windowId);
     await dockOn(restored.page).click('Take over');
     await harness.person.openTab(restored.windowId, 'about:blank');
     await harness.person.extension.evaluate(`chrome.tabs.update(${managed.tabId}, { active: true })`);
+    await focusWindow(harness, forgotten.windowId);
     await dockOn(forgotten.page).click('Take over');
     await waitFor(() => readCheckpoint(harness), (checkpoint) =>
       Boolean(checkpoint?.spaces.some(({ id, reclaim, tabs }) => id === restored.spaceId &&

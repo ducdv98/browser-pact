@@ -46,7 +46,8 @@ function fixture(t: TestContext) {
     onErrorOccurred: idle,
   };
   const debuggerApi = {
-    onDetach: idle, onEvent: event<[chrome.debugger.DebuggerSession, string, object]>(),
+    onDetach: event<[chrome.debugger.Debuggee, `${chrome.debugger.DetachReason}`]>(),
+    onEvent: event<[chrome.debugger.DebuggerSession, string, object]>(),
     getTargets: async () => [],
     attach: async () => {},
     sendCommand: async (_target: chrome.debugger.DebuggerSession, method: string, _params?: object) => { calls.push(method); },
@@ -132,6 +133,20 @@ test('capability probes preserve enabled domains and clean up newly enabled doma
   assert.ok(!calls.some((method) => /^(Debugger|Log|Fetch)\.(enable|disable)$/.test(method)));
   assert.ok(calls.indexOf('DOMStorage.enable') >= 0);
   assert.ok(calls.indexOf('DOMStorage.disable') > calls.indexOf('DOMStorage.enable'));
+});
+
+test('Cancel on Chrome’s debugging bar takes over the Space', async (t) => {
+  const { registry, tab, space, debuggerApi } = fixture(t);
+  const sessions = new DebuggerSessions(registry);
+  const { signal } = space.commands;
+  await sessions.command(tab, 'Page.getFrameTree', {}, { signal });
+
+  debuggerApi.onDetach.emit({ tabId: tab.tabId }, 'canceled_by_user');
+
+  assert.equal(space.summary.control, 'USER_CONTROL');
+  assert.equal(space.summary.userReason, 'takeover');
+  assert.equal(signal.reason.code, 'USER_IN_CONTROL');
+  assert.equal(space.summary.owner, agent.agentKey);
 });
 
 test('a paused local navigation aborts the command and denies the request before blanking or detaching', async (t) => {

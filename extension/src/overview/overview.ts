@@ -1,7 +1,10 @@
 import { activeTab, cardModel, filterCounts, matchesFilter } from './cards.ts';
 import type { CardFilter, OverviewSpace } from './cards.ts';
 import { OVERVIEW_PORT } from './messages.ts';
-import type { OverviewAction, OverviewActionResult, OverviewRequest, OverviewUpdate } from './messages.ts';
+import type {
+  HandoffNoticeRequest, HandoffNoticeResult, OverviewAction, OverviewActionResult, OverviewRecoveryAction,
+  OverviewRequest, OverviewSavedResult, OverviewUpdate, SavedSpaceSummary,
+} from './messages.ts';
 
 const previewInterval = 2_500;
 const reconnectInterval = 500;
@@ -18,6 +21,11 @@ const dialog = element<HTMLDialogElement>('card-dialog');
 const confirm = hook<HTMLButtonElement>(dialog, 'confirm');
 const cancel = hook<HTMLButtonElement>(dialog, 'cancel');
 const nameInput = hook<HTMLInputElement>(dialog, 'space-name-input');
+const agentOptions = element('agent-options');
+const assignError = element('assign-error');
+const savedSection = element('saved-spaces');
+const savedList = element('saved-list');
+const notifyMe = hook<HTMLButtonElement>(document, 'notify-me');
 
 const theme = matchMedia('(prefers-color-scheme: dark)');
 const setTheme = () => { document.body.dataset.theme = theme.matches ? 'dark' : 'light'; };
@@ -39,36 +47,74 @@ let connected = false;
 let creating = false;
 let filter: CardFilter = 'all';
 let spaces: OverviewSpace[] = [];
-let dialogAction: { spaceId: number; action: 'rename' | 'close' } | undefined;
+let dialogAction: { spaceId: number; action: 'rename' | 'close' | 'assign' } | undefined;
 
-function reportError(error: string) {
-  setText(errorBanner, error);
-  errorBanner.hidden = !error;
+function reportError(error: string, banner = errorBanner) {
+  setText(banner, error);
+  banner.hidden = !error;
 }
 
-async function sendAction(action: OverviewAction) {
+async function sendAction(action: OverviewAction | OverviewRecoveryAction, banner = errorBanner) {
   if (!connected) return false;
-  reportError('');
+  reportError('', banner);
   try {
     const result: OverviewActionResult = await chrome.runtime.sendMessage({ type: 'overview-action', ...action });
     if (result?.ok) return true;
-    reportError(result?.error ?? 'The Space action could not be completed.');
+    const error = result?.error ?? 'The Space action could not be completed.';
+    reportError(result?.code ? `${result.code}: ${error}` : error, banner);
   } catch {
-    reportError('The Space action was interrupted. Try again when Spaces reconnect.');
+    reportError('The Space action was interrupted. Try again when Spaces reconnect.', banner);
   }
   return false;
 }
 
-function showDialog(space: OverviewSpace, action: 'rename' | 'close' | 'details') {
+async function showAgentOptions(selection: NonNullable<typeof dialogAction>) {
+  const status = element('agent-status');
+  setText(status, 'Looking for connected agents…');
+  agentOptions.replaceChildren();
+  agentOptions.inert = false;
+  reportError('', assignError);
+  try {
+    const result: OverviewSavedResult = await chrome.runtime.sendMessage({ type: 'overview-action', action: 'list-saved' });
+    if (!dialog.open || dialogAction !== selection) return;
+    if (!result?.ok) throw new Error(result?.error);
+    setText(status, result.agents.length ? '' : 'No agents are connected.');
+    for (const { agentKey, agentName } of result.agents) {
+      const option = document.createElement('button');
+      option.type = 'button';
+      option.dataset.testid = 'agent-option';
+      option.dataset.agentKey = agentKey;
+      const key = document.createElement('small');
+      key.textContent = agentKey;
+      option.append(agentName, key);
+      trustedClick(option, () => {
+        if (agentOptions.inert) return;
+        agentOptions.inert = true;
+        void sendAction({ action: 'assign', spaceId: selection.spaceId, agentKey }, assignError).then((ok) => {
+          if (!dialog.open || dialogAction !== selection) return;
+          agentOptions.inert = false;
+          if (ok) dialog.close();
+          else option.focus();
+        });
+      });
+      agentOptions.append(option);
+    }
+  } catch {
+    if (dialog.open && dialogAction === selection) setText(status, 'Could not load connected agents. Reopen Assign to try again.');
+  }
+}
+
+function showDialog(space: OverviewSpace, action: 'rename' | 'close' | 'details' | 'assign') {
   if (!connected) return;
   dialogAction = action === 'details' ? undefined : { spaceId: space.spaceId, action };
   element('rename-field').hidden = action !== 'rename';
   element('owner-details').hidden = action !== 'details';
-  confirm.hidden = action === 'details';
+  element('agent-picker').hidden = action !== 'assign';
+  confirm.hidden = action === 'details' || action === 'assign';
   setText(cancel, action === 'details' ? 'Close' : 'Cancel');
   setText(confirm, action === 'rename' ? 'Save name' : 'Stop and close');
   setText(element('dialog-title'), {
-    rename: 'Rename Space', close: 'Stop the task and close this Space?', details: space.name,
+    rename: 'Rename Space', close: 'Stop the task and close this Space?', details: space.name, assign: 'Assign Space',
   }[action]);
   nameInput.value = action === 'rename' ? space.name : '';
   setText(element('owner-name'), space.ownerName ?? 'No agent');
@@ -78,10 +124,11 @@ function showDialog(space: OverviewSpace, action: 'rename' | 'close' | 'details'
     nameInput.focus();
     nameInput.select();
   }
+  if (action === 'assign' && dialogAction) void showAgentOptions(dialogAction);
 }
 
 async function confirmDialog() {
-  if (!dialogAction || !dialog.open) return;
+  if (!dialogAction || !dialog.open || dialogAction.action === 'assign') return;
   const { spaceId, action } = dialogAction;
   const name = nameInput.value.trim();
   if (action === 'rename' && !name) {
@@ -131,6 +178,12 @@ function createCard(initial: OverviewSpace) {
   const handBack = hook<HTMLButtonElement>(card, 'space-hand-back');
   const menu = card.querySelector('details')!;
   const menuButton = hook(card, 'space-menu');
+  const menuItems = card.querySelector('.menu-items')!;
+
+  function updateAssign() {
+    const assign = menuItems.querySelector<HTMLElement>('[data-testid="space-assign"]');
+    if (assign) assign.hidden = space.owner !== null;
+  }
 
   function clearPreview() {
     image.hidden = true;
@@ -154,6 +207,7 @@ function createCard(initial: OverviewSpace) {
     open.setAttribute('aria-label', `Open Space: ${space.name}`);
     menuButton.setAttribute('aria-label', `Space menu: ${space.name}`);
     setText(primary, model.primaryAction);
+    updateAssign();
     primary.disabled = model.primary === 'giveBack' && !space.ownerConnected;
     pause.hidden = model.secondary !== 'pause';
     handBack.hidden = model.secondary !== 'giveBack';
@@ -174,14 +228,20 @@ function createCard(initial: OverviewSpace) {
   menuButton.addEventListener('click', (event) => {
     if (!event.isTrusted) event.preventDefault();
   });
-  for (const action of ['rename', 'close', 'details', 'panel', 'stop'] as const) {
-    trustedClick(hook(card, `space-${action}`), () => {
-      menu.open = false;
-      menuButton.focus();
-      if (action === 'panel' || action === 'stop') void sendAction({ action, spaceId });
-      else showDialog(space, action);
-    });
-  }
+  menu.addEventListener('toggle', () => {
+    menuItems.replaceChildren();
+    if (!menu.open) return;
+    menuItems.append(element<HTMLTemplateElement>('space-menu-template').content.cloneNode(true));
+    updateAssign();
+    for (const action of ['rename', 'close', 'details', 'panel', 'stop', 'assign'] as const) {
+      trustedClick(hook(menuItems, `space-${action}`), () => {
+        menu.open = false;
+        menuButton.focus();
+        if (action === 'panel' || action === 'stop') void sendAction({ action, spaceId });
+        else showDialog(space, action);
+      });
+    }
+  });
 
   return {
     card, menu, update, clearPreview,
@@ -199,6 +259,41 @@ function createCard(initial: OverviewSpace) {
 }
 
 const cards = new Map<number, ReturnType<typeof createCard>>();
+const savedRows = new Map<number, HTMLElement>();
+
+function createSavedRow(spaceId: number) {
+  const row = element<HTMLTemplateElement>('saved-template').content.firstElementChild!.cloneNode(true) as HTMLElement;
+  row.dataset.spaceId = String(spaceId);
+  const restore = hook<HTMLButtonElement>(row, 'saved-restore');
+  const forget = hook<HTMLButtonElement>(row, 'saved-forget');
+  for (const [action, button] of [['restore', restore], ['forget', forget]] as const) {
+    trustedClick(button, () => {
+      restore.disabled = forget.disabled = true;
+      void sendAction({ action, spaceId }).finally(() => { restore.disabled = forget.disabled = false; });
+    });
+  }
+  return row;
+}
+
+function renderSaved(spaces: SavedSpaceSummary[]) {
+  const ids = new Set(spaces.map(({ spaceId }) => spaceId));
+  for (const [id, row] of savedRows) {
+    if (ids.has(id)) continue;
+    row.remove();
+    savedRows.delete(id);
+  }
+  let position = savedList.firstElementChild;
+  for (const { spaceId, name, tabCount } of spaces) {
+    const row = savedRows.get(spaceId) ?? createSavedRow(spaceId);
+    savedRows.set(spaceId, row);
+    setText(hook(row, 'saved-name'), name);
+    setText(hook(row, 'saved-tab-count'), tabCount === 1 ? '1 tab' : `${tabCount} tabs`);
+    if (row !== position) savedList.insertBefore(row, position);
+    position = row.nextElementSibling;
+  }
+  savedSection.hidden = !spaces.length;
+}
+
 const filterButtons = {
   all: hook<HTMLButtonElement>(filters, 'filter-all'),
   needsYou: hook<HTMLButtonElement>(filters, 'filter-needs-you'),
@@ -240,7 +335,7 @@ function render() {
     if (view.card !== position) grid.insertBefore(view.card, position);
     position = view.card.nextElementSibling;
   }
-  element('empty').hidden = !connected || counts.all !== 0;
+  element('empty').hidden = !connected || counts.all !== 0 || savedRows.size !== 0;
   element('no-matches').hidden = !connected || counts.all === 0 || counts[filter] !== 0;
   refreshPreviews();
 }
@@ -276,6 +371,46 @@ document.addEventListener('keydown', (event) => {
   void createSpace();
 });
 
+async function noticePreference(request: HandoffNoticeRequest) {
+  const result: HandoffNoticeResult = await chrome.runtime.sendMessage(request);
+  if (!result?.ok) throw new Error('The notification setting could not be loaded or saved.');
+  return result.enabled;
+}
+
+async function refreshNotifySwitch(connection: chrome.runtime.Port) {
+  try {
+    const enabled = await noticePreference({ type: 'handoff-notice', action: 'get' });
+    if (port !== connection) return;
+    notifyMe.setAttribute('aria-checked', String(enabled));
+    notifyMe.disabled = false;
+  } catch {
+    if (port === connection) reportError('The notification setting could not be loaded.');
+  }
+}
+
+trustedClick(notifyMe, () => {
+  if (!port || !connected || notifyMe.disabled) return;
+  const connection = port;
+  const enabled = notifyMe.getAttribute('aria-checked') === 'true';
+  notifyMe.disabled = true;
+  reportError('');
+  void (async () => {
+    try {
+      if (!enabled && !await chrome.permissions.request({ permissions: ['notifications'] })) return;
+      const next = await noticePreference({ type: 'handoff-notice', action: 'set', enabled: !enabled });
+      if (port === connection) notifyMe.setAttribute('aria-checked', String(next));
+    } catch {
+      if (port === connection) reportError('The notification setting could not be saved.');
+    } finally {
+      if (port === connection) notifyMe.disabled = false;
+    }
+  })();
+});
+
+chrome.permissions.onRemoved.addListener(({ permissions }) => {
+  if (port && connected && permissions?.includes('notifications')) void refreshNotifySwitch(port);
+});
+
 function setConnected(value: boolean) {
   connected = value;
   filters.inert = grid.inert = !value;
@@ -283,6 +418,8 @@ function setConnected(value: boolean) {
   connectionStatus.hidden = value;
   if (!value) {
     element('empty').hidden = element('no-matches').hidden = true;
+    savedSection.hidden = true;
+    notifyMe.disabled = true;
     setText(element('broker-status'), 'Broker reconnecting');
     if (dialog.open) dialog.close();
     for (const { clearPreview } of cards.values()) clearPreview();
@@ -312,8 +449,10 @@ function connect() {
     if (port !== connection) return;
     if (message.type === 'state') {
       spaces = message.spaces.sort((a, b) => a.createdAt - b.createdAt || a.spaceId - b.spaceId);
+      if (!connected) void refreshNotifySwitch(connection);
       setConnected(true);
       showStatus(message);
+      renderSaved(message.savedSpaces);
       render();
     } else if (message.type === 'preview') {
       cards.get(message.spaceId)?.showPreview(message);

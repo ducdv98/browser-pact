@@ -4,10 +4,10 @@
 
 **Blocked by:** 11
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Switch default off; permission asked on enabling only
-- [ ] One notification per hand-off, reason only
-- [ ] Click focuses the Space window
-- [ ] Declined permission leaves the switch off
-- [ ] `handoff-notice` passes
+- [x] Switch default off; permission asked on enabling only
+- [x] One notification per hand-off, reason only
+- [x] Click focuses the Space window
+- [x] Declined permission leaves the switch off
+- [x] `handoff-notice` passes

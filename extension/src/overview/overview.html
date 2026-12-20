@@ -16,6 +16,7 @@
         <span id="browser-status"></span>
         <span id="update-status"></span>
       </div>
+      <button type="button" class="notify-me" role="switch" aria-checked="false" data-testid="notify-me" disabled>Notify me</button>
     </div>
   </header>
   <main class="page-width">
@@ -40,7 +41,24 @@
         <span aria-hidden="true">+</span> New Space <kbd>N</kbd>
       </button>
     </section>
+    <section id="saved-spaces" class="saved-spaces" aria-labelledby="saved-title" data-testid="saved-spaces" hidden>
+      <h2 id="saved-title">Saved Spaces</h2>
+      <ul id="saved-list"></ul>
+    </section>
   </main>
+
+  <template id="saved-template">
+    <li class="saved-space" data-testid="saved-space">
+      <div>
+        <strong data-testid="saved-name"></strong>
+        <p data-testid="saved-tab-count"></p>
+      </div>
+      <div class="saved-actions">
+        <button type="button" class="primary" data-testid="saved-restore">Restore</button>
+        <button type="button" class="destructive" data-testid="saved-forget">Forget</button>
+      </div>
+    </li>
+  </template>
 
   <template id="space-template">
     <article class="space-card" data-testid="space-card">
@@ -68,16 +86,19 @@
         <button type="button" data-testid="space-hand-back" hidden>Hand back to agent</button>
         <details class="card-menu">
           <summary data-testid="space-menu" aria-label="Space menu" title="Space menu">⋯</summary>
-          <div class="menu-items">
-            <button type="button" data-testid="space-rename">Rename</button>
-            <button type="button" data-testid="space-panel">Open side panel</button>
-            <button type="button" data-testid="space-stop">Stop agent, keep window</button>
-            <button type="button" class="destructive" data-testid="space-close">Stop and close Space</button>
-            <button type="button" data-testid="space-details">Details</button>
-          </div>
+          <div class="menu-items"></div>
         </details>
       </div>
     </article>
+  </template>
+
+  <template id="space-menu-template">
+    <button type="button" data-testid="space-rename">Rename</button>
+    <button type="button" data-testid="space-assign">Assign</button>
+    <button type="button" data-testid="space-panel">Open side panel</button>
+    <button type="button" data-testid="space-stop">Stop agent, keep window</button>
+    <button type="button" class="destructive" data-testid="space-close">Stop and close Space</button>
+    <button type="button" data-testid="space-details">Details</button>
   </template>
 
   <dialog id="card-dialog" aria-labelledby="dialog-title">
@@ -87,6 +108,11 @@
       <dt>Agent name</dt><dd id="owner-name"></dd>
       <dt>Agent key</dt><dd id="owner-key"></dd>
     </dl>
+    <div id="agent-picker" hidden>
+      <p id="agent-status" role="status"></p>
+      <div id="agent-options"></div>
+      <p id="assign-error" role="alert" hidden></p>
+    </div>
     <div class="dialog-actions">
       <button type="button" data-testid="cancel" autofocus>Cancel</button>
       <button type="button" class="primary" data-testid="confirm">Confirm</button>
