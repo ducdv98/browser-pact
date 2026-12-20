@@ -8,9 +8,10 @@ import { isPlaceholderFailure } from '../tests/e2e/placeholder.ts';
 import { fileURLToPath } from 'node:url';
 import { g1E2eFiles, g1UnitFiles, harnessSmokeFile } from './g1-files.ts';
 import { g2E2eFiles, g2UnitFiles } from './g2-files.ts';
+import { g3E2eFiles, g3UnitFiles } from './g3-files.ts';
 
-const unitFiles = new Map([...g1UnitFiles, ...g2UnitFiles]);
-const e2eFiles = new Set([...g1E2eFiles, ...g2E2eFiles]);
+const unitFiles = new Map([...g1UnitFiles, ...g2UnitFiles, ...g3UnitFiles]);
+const e2eFiles = new Set([...g1E2eFiles, ...g2E2eFiles, ...g3E2eFiles]);
 
 const placeholderBrokerAssertion = 'Not implemented in this build. The broker did not serve its socket.';
 
@@ -20,6 +21,7 @@ type TestError = Error & {
   failureType?: string;
   signal?: string;
   placeholderReply?: boolean;
+  missingFeature?: string;
 };
 type TestResult = Extract<TestEvent, { type: 'test:pass' | 'test:fail' }>;
 type Failure = {
@@ -55,6 +57,12 @@ function classify(file: string, name: string, runnerError: TestError, stderr: st
   const brokerAssertion = file === 'tests/unit/broker.test.ts' &&
     error.code === 'ERR_ASSERTION' && error.message === placeholderBrokerAssertion;
   const toolFailure = e2eFiles.has(file) && error.placeholderReply && isPlaceholderFailure(error);
+  const uiFailure = g3E2eFiles.has(file) && Boolean(error.missingFeature) && isPlaceholderFailure(error);
+  const dockFailure = file === 'tests/unit/dock.test.ts' && isPlaceholderFailure(error) &&
+    (error.missingFeature === 'clampDockPosition' || error.missingFeature === 'tuckFor');
+  if (uiFailure || dockFailure) {
+    return { ...failure, label: 'feature missing', detail: `${error.missingFeature}: ${error.message}` };
+  }
   if (brokerAssertion || toolFailure) {
     return { ...failure, label: 'feature missing' };
   }
@@ -115,28 +123,32 @@ const { values, positionals } = parseArgs({
     'ci-unit': { type: 'boolean' },
     g1: { type: 'boolean' },
     g2: { type: 'boolean' },
+    g3: { type: 'boolean' },
+    'e2e-file': { type: 'string' },
     'g1-file': { type: 'string' },
     'retry-e2e': { type: 'boolean' },
   },
 });
 const singleG1File = values['g1-file'];
-const g1 = values.g1 || singleG1File !== undefined;
-const g2 = values.g2;
-const strict = g1 || g2;
+const singleE2eFile = singleG1File ?? values['e2e-file'];
+const gate = values.g3 ? 'g3' : values.g2 ? 'g2' : values.g1 ? 'g1' : undefined;
+const strict = gate !== undefined || singleE2eFile !== undefined;
 const retryE2e = values['retry-e2e'];
-const allowPasses = strict || values['allow-passes'];
-if (g1 && g2) throw new Error('Choose one gate');
+const allowPasses = strict || values['ci-unit'] || values['allow-passes'];
+if ([values.g1, values.g2, values.g3, singleG1File !== undefined, values['e2e-file'] !== undefined]
+  .filter(Boolean).length > 1) throw new Error('Choose one gate');
 if (strict && (values['ci-unit'] || positionals.length)) {
-  throw new Error(`--${g2 ? 'g2' : 'g1'} always runs the full gate`);
+  throw new Error(gate ? `--${gate} always runs the full gate` : 'Choose one e2e file');
 }
-if (retryE2e && (!strict || singleG1File !== undefined)) {
-  throw new Error('--retry-e2e requires a full gate');
-}
-if (singleG1File !== undefined && !g1E2eFiles.has(singleG1File) && singleG1File !== harnessSmokeFile) {
-  throw new Error(`Unknown G1 e2e file: ${singleG1File}`);
+if (retryE2e && gate === undefined) throw new Error('--retry-e2e requires a full gate');
+if (singleE2eFile !== undefined && singleE2eFile !== harnessSmokeFile &&
+    !(singleG1File === undefined ? e2eFiles : g1E2eFiles).has(singleE2eFile)) {
+  throw new Error(`Unknown gate e2e file: ${singleE2eFile}`);
 }
 const allFiles = [...unitFiles.keys(), ...e2eFiles];
-const gateFiles = g1 ? [...g1UnitFiles.keys(), ...g1E2eFiles] : allFiles;
+const g1Files = [...g1UnitFiles.keys(), ...g1E2eFiles];
+const gateFiles = gate === 'g1' ? g1Files : gate === 'g2' ?
+  [...g1Files, ...g2UnitFiles.keys(), ...g2E2eFiles] : allFiles;
 const files = positionals.length ? [...new Set(positionals)] : values['ci-unit'] ? [...unitFiles.keys()] : gateFiles;
 for (const file of files) {
   if (!allFiles.includes(file)) throw new Error(`Unknown gate file: ${file}`);
@@ -152,8 +164,8 @@ if (values['ci-unit']) {
 
 const checkHarness = allowPasses && !values['ci-unit'] && !positionals.length && !retryE2e;
 let checkedFiles = checkHarness ? [...files, harnessSmokeFile] : files;
-if (singleG1File !== undefined) checkedFiles = [singleG1File];
-if (retryE2e) checkedFiles = files.filter((file) => !g1E2eFiles.has(file));
+if (singleE2eFile !== undefined) checkedFiles = [singleE2eFile];
+if (retryE2e) checkedFiles = files.filter((file) => !e2eFiles.has(file));
 row('Test file', allowPasses ? 'Test' : 'Failure', 'Classification', 'Details');
 row('---', '---', '---', '---');
 for (const file of checkedFiles) {
@@ -168,12 +180,12 @@ for (const file of checkedFiles) {
   }
   for (const { name, label, detail } of failures) {
     row(file, name, label, detail);
-    if (strict || label === 'harness error') process.exitCode = 1;
+    if (strict || label === 'harness error' || (values['ci-unit'] && !g3UnitFiles.has(file))) process.exitCode = 1;
   }
 }
 if (retryE2e) {
   const runner = fileURLToPath(new URL('./e2e-ci.mjs', import.meta.url));
-  const result = spawnSync(process.execPath, [runner, '--g1', '--retry'], { stdio: 'inherit' });
+  const result = spawnSync(process.execPath, [runner, `--${gate}`, '--retry'], { stdio: 'inherit' });
   if (result.error) console.error(result.error);
   if (result.status !== 0) process.exitCode = 1;
 }

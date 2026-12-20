@@ -459,6 +459,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     }
     const shot = await broker.request<{
       data: string; mimeType: string; scale: number; viewport: { width: number; height: number }; fullPage: boolean; clip?: { width: number; height: number };
+      contentSize?: { width: number; height: number };
     }>('screenshot', {
       tabId, format: args.format, quality: args.quality, fullPage: args.fullPage, hiDpi: args.hiDpi,
       includeOverlay: args.includeOverlay, ...(clip ? { clip } : {}),
@@ -485,7 +486,8 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     }
     const meta = {
       mimeType: shot.mimeType, scale: shot.scale, bytes: bytes.length, ...(savedTo ? { savedTo } : {}),
-      viewport: shot.viewport, ...(shot.clip ? { clip: shot.clip } : {}), fullPage: shot.fullPage,
+      viewport: shot.viewport, ...(shot.contentSize ? { contentSize: shot.contentSize } : {}),
+      ...(shot.clip ? { clip: shot.clip } : {}), fullPage: shot.fullPage,
     };
     const withImage = savedTo === undefined || args.inline === true;
     return new Blocks([...(withImage ? [{ type: 'image' as const, data: shot.data, mimeType: shot.mimeType }] : []), json(meta)]);

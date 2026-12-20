@@ -1,7 +1,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { randomBytes } from 'node:crypto';
-import { copyFile, mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -29,6 +29,8 @@ interface Options {
   agents?: number;
   env?: NodeJS.ProcessEnv;
   fixtureExtensions?: readonly string[];
+  chromeArgs?: readonly string[];
+  workerSetup?: string;
 }
 
 interface Harness {
@@ -37,6 +39,9 @@ interface Harness {
   urls: SiteUrls;
   agents: readonly Client[];
   person: ReturnType<typeof createPerson>;
+  browser: ChromePipe;
+  restartBrowser(): Promise<void>;
+  reloadExtension(): Promise<void>;
   pids: { chrome: number; broker: number; agents: number[] };
   callToolReply(agent: number, name: string, args?: Record<string, unknown>): ReturnType<Client['callTool']>;
   callTool(agent: number, name: string, args?: Record<string, unknown>): Promise<unknown>;
@@ -181,35 +186,51 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
       ...(headless === '1' ? ['--headless'] : []),
       ...(ozonePlatform ? [`--ozone-platform=${ozonePlatform}`] : []),
       ...(settings.E2E_CHROME_NO_SANDBOX === '1' ? ['--no-sandbox'] : []),
+      ...(options.chromeArgs ?? []),
       'about:blank',
     ];
-    const chromeLog = await open(join(directory, 'chrome.log'), 'a');
-    const startSignal = AbortSignal.timeout(startTimeout);
-    try {
-      const chromeEnv = ozonePlatform === 'wayland'
-        ? { ...env, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS }
-        : env;
-      chrome = new ChromePipe(chromeBinary, args, chromeEnv, directory, chromeLog.fd);
-    } finally {
-      await chromeLog.close();
+    let extensionPath = join(repo, 'dist/extension');
+    if (options.workerSetup) {
+      const copy = join(temporaryDirectory, 'extension');
+      await cp(extensionPath, copy, { recursive: true });
+      extensionPath = copy;
+      const workerPath = join(copy, 'background.js');
+      await copyFile(workerPath, join(copy, 'application-worker.js'));
+      await writeFile(join(copy, 'test-worker-setup.js'), options.workerSetup);
+      await writeFile(workerPath, "import './test-worker-setup.js';\nimport './application-worker.js';\n");
+    }
+    const panelUrl = `chrome-extension://${EXTENSION_ID}/panel.html`;
+    async function startChrome(activeDirectory: string) {
+      const chromeLog = await open(join(activeDirectory, 'chrome.log'), 'a');
+      try {
+        const chromeEnv = ozonePlatform === 'wayland'
+          ? { ...env, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS }
+          : env;
+        return new ChromePipe(chromeBinary, args, chromeEnv, activeDirectory, chromeLog.fd);
+      } finally {
+        await chromeLog.close();
+      }
     }
 
-    let extensionId: string;
+    async function loadExtension(browser: ChromePipe, signal: AbortSignal) {
+      await browser.send('Browser.getVersion', {}, undefined, signal);
+      const { id } = await browser.send<{ id: string }>(
+        'Extensions.loadUnpacked', { path: extensionPath }, undefined, signal,
+      );
+      if (id !== EXTENSION_ID) throw new Error(`Chrome loaded extension ${id}; expected ${EXTENSION_ID}`);
+      for (const path of options.fixtureExtensions ?? []) {
+        await browser.send('Extensions.loadUnpacked', { path }, undefined, signal);
+      }
+    }
+
+    const startSignal = AbortSignal.timeout(startTimeout);
     let brokerPid: number;
     let panel: Awaited<ReturnType<ChromePipe['open']>>;
     try {
-      await chrome.send('Browser.getVersion', {}, undefined, startSignal);
-      ({ id: extensionId } = await chrome.send<{ id: string }>(
-        'Extensions.loadUnpacked', { path: join(repo, 'dist/extension') }, undefined, startSignal,
-      ));
-      if (extensionId !== EXTENSION_ID) {
-        throw new Error(`Chrome loaded extension ${extensionId}; expected ${EXTENSION_ID}`);
-      }
-      for (const path of options.fixtureExtensions ?? []) {
-        await chrome.send('Extensions.loadUnpacked', { path }, undefined, startSignal);
-      }
+      chrome = await startChrome(temporaryDirectory);
+      await loadExtension(chrome, startSignal);
       brokerPid = await waitForBroker(directory, startSignal);
-      panel = await chrome.open(`chrome-extension://${EXTENSION_ID}/panel.html`, startSignal);
+      panel = await chrome.open(panelUrl, startSignal);
     } catch (error) {
       if (startSignal.aborted) {
         throw new Error(`Chrome setup timed out after ${startTimeout} ms`, { cause: error });
@@ -253,7 +274,25 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
       return reply;
     };
     return await run({
-      extensionId, directory, urls: site.urls, agents: clients, person: createPerson(chrome, panel),
+      extensionId: EXTENSION_ID, directory, urls: site.urls, agents: clients,
+      get person() { return createPerson(chrome!, panel); },
+      get browser() { return chrome!; },
+      async restartBrowser() {
+        await chrome!.stop();
+        await stopBroker(temporaryDirectory);
+        await rm(join(temporaryDirectory, 'broker.pid'), { force: true });
+        chrome = await startChrome(temporaryDirectory);
+        const signal = AbortSignal.timeout(startTimeout);
+        await loadExtension(chrome, signal);
+        await waitForBroker(temporaryDirectory, signal);
+        panel = await chrome.open(panelUrl, signal);
+      },
+      async reloadExtension() {
+        const signal = AbortSignal.timeout(startTimeout);
+        await loadExtension(chrome!, signal);
+        panel = await chrome!.open(panelUrl, signal);
+        await panel.evaluate('chrome.runtime.sendMessage({ type: "e2e-wake" }).catch(() => undefined)', signal);
+      },
       pids: { chrome: chrome.pid, broker: brokerPid, agents: agentPids },
       callToolReply,
       async callTool(index, name, args = {}) {

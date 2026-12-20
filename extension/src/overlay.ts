@@ -1,7 +1,7 @@
 import type { DockState } from './dock.ts';
 import { createDock, overlayStyles } from './overlay-dock.ts';
 import { HEARTBEAT_MS, OVERLAY_PORT } from './overlay-messages.ts';
-import type { OverlayRequest, OverlayUpdate } from './overlay-messages.ts';
+import type { CursorUpdate, OverlayRequest, OverlayUpdate } from './overlay-messages.ts';
 import { createGate } from './overlay-gate.ts';
 
 const topFrame = window === window.top;
@@ -24,6 +24,7 @@ const gate = createGate({
   claim: (nonce) => send({ type: 'claimed', nonce }),
 });
 let state: DockState | null = null;
+let activity: { label?: string; cursor?: CursorUpdate } = {};
 let shield = false;
 let connection: chrome.runtime.Port | undefined;
 let leaseUntil = 0;
@@ -141,12 +142,14 @@ function setState(next: DockState | null) {
   const entering = !state && next;
   state = next;
   shield = next?.control === 'AGENT_CONTROL' || next?.control === 'AGENT_PAUSED';
+  if (!shield) activity = {};
   blocker.hidden = !shield;
   if (!next) {
     // Nothing of an interrupted burst may outlive its connection.
     gate.release();
     blocker.style.pointerEvents = '';
     blocker.style.visibility = '';
+    host.removeAttribute('data-capture');
     observer.disconnect();
     dock?.cancelDrag();
     host.remove();
@@ -201,10 +204,22 @@ function connect() {
       dock?.setPosition(message.position);
       return;
     }
-    if (message.type !== 'state') {
-      gate.handle(message);
+    if (message.type === 'action-label' || message.type === 'cursor') {
+      if (topFrame && shield && state?.control === 'AGENT_CONTROL') {
+        if (message.type === 'cursor') activity = { ...activity, cursor: message };
+        else activity = { ...activity, label: message.label };
+      }
       return;
     }
+    if (message.type === 'capture-visibility') {
+      host.toggleAttribute('data-capture', message.hidden && !!state);
+      const reply = () => { if (connection === port) send({ type: 'gate-reply', id: message.id }); };
+      if (host.hasAttribute('data-capture') && host.isConnected && document.visibilityState === 'visible') {
+        requestAnimationFrame(() => requestAnimationFrame(reply));
+      } else reply();
+      return;
+    }
+    if (message.type !== 'state') return gate.handle(message);
     clearTimeout(expiry);
     if (message.state) {
       leaseUntil = performance.now() + HEARTBEAT_MS;

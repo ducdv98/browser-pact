@@ -25,6 +25,7 @@ interface Session {
   restoringFetch: Set<string | undefined>;
   domainChanges: Map<string, { enabled: boolean; completed: Promise<unknown> }>;
   localDenials: Set<Promise<unknown>>;
+  captures: Set<Promise<void>>;
 }
 
 const autoAttach = {
@@ -138,7 +139,7 @@ export class DebuggerSessions {
       const pending: Session = {
         tab, owner, controller: new AbortController(), attached: false, ready: Promise.resolve(),
         children: new Map(), contexts: new Map(), paused: new Map(), restoringFetch: new Set(),
-        domainChanges: new Map(), localDenials: new Set(),
+        domainChanges: new Map(), localDenials: new Set(), captures: new Set(),
       };
       this.sessions.set(tabId, pending);
       pending.ready = this.initialize(pending);
@@ -203,7 +204,11 @@ export class DebuggerSessions {
     this.sessions.delete(tabId);
     session.controller.abort(reason);
     const cleanup = session.ready.catch(() => undefined).then(async () => {
-      await Promise.all(session.localDenials);
+      // A capture can restore the view size it started with. Let Chrome finish it before detach resets emulation.
+      await Promise.all([
+        ...session.localDenials,
+        interruptible(Promise.all(session.captures), AbortSignal.timeout(5_000)).catch(() => undefined),
+      ]);
       if (session.attached) await chrome.debugger.detach(target(tabId)).catch(() => undefined);
     }).finally(() => {
       this.detaching.delete(tabId);
@@ -220,6 +225,10 @@ export class DebuggerSessions {
     session.tab.localDocument.signal.throwIfAborted();
     const destination = target(session.tab.tabId, sessionId);
     const response = chrome.debugger.sendCommand(destination, method, params) as Promise<T>;
+    if (method === 'Page.captureScreenshot') {
+      const capture = response.then(() => undefined, () => undefined).finally(() => session.captures.delete(capture));
+      session.captures.add(capture);
+    }
     const toggle = sessionId === undefined && /^(\w+)\.(enable|disable)$/.exec(method);
     if (!toggle) return interruptible(response, session.controller.signal);
     const [, domain, action] = toggle;
@@ -379,12 +388,13 @@ export class DebuggerSessions {
   }
 
   /** Internal commands of the input gate; the CDP policy does not apply because only the extension sends them. */
-  async gate(tab: SpaceTab, method: string, params: JsonObject, signal: AbortSignal, sessionId?: string) {
+  async gate<T = unknown>(tab: SpaceTab, method: string, params: JsonObject, signal: AbortSignal, sessionId?: string) {
     const session = await this.attach(tab, signal);
     try {
-      const result = await this.send(session, method, params, sessionId);
       signal.throwIfAborted();
-      return result ?? {};
+      const result = await this.send<T>(session, method, params, sessionId);
+      signal.throwIfAborted();
+      return result;
     } catch (error) {
       signal.throwIfAborted();
       this.rethrow(session, error);

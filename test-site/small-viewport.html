@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Small viewport fixture</title>
+<style>
+  body { margin: 8px; }
+  main { width: min(180px, 100%); }
+  button, output { display: block; }
+</style>
+<main>
+  <button id="fixture-button">Count click</button>
+  <output>0</output>
+</main>
+<script>
+  const output = document.querySelector('output');
+  document.querySelector('button').onclick = () => { output.value = Number(output.value) + 1; };
+</script>

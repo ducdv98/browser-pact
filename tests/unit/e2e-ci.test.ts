@@ -33,7 +33,7 @@ function fixture(t: TestContext) {
     };
     delete childEnv.NODE_TEST_CONTEXT;
     return spawnSync(process.execPath, [runner, ...args], {
-      cwd, encoding: 'utf8', timeout: 10_000, env: childEnv,
+      cwd, encoding: 'utf8', timeout: 30_000, env: childEnv,
     });
   }
 
@@ -165,4 +165,18 @@ test('G0 still fails when the retry encounters a harness error', (t) => {
   assert.equal(result.stdout.match(/harness error.+Chrome setup still failed/g)?.length, 2);
   assert.doesNotMatch(result.stdout, /::warning::Flaky/);
   assert.throws(() => readFileSync(summary), { code: 'ENOENT' });
+});
+
+test('G3 e2e retry treats missing features as failures and keeps the classification', (t) => {
+  const { addFile, run, visits } = fixture(t);
+  addFile('overview', `test('Overview is absent', () => {
+    throw Object.assign(new Error('INTERNAL: Not implemented in this build.'), { missingFeature: 'Overview page' });
+  });`);
+  addFile('unrelated', `test('outside the gate', () => {});`);
+  const result = run(['--g3', '--retry']);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(readFileSync(visits, 'utf8'), 'overview\noverview\n');
+  assert.equal(result.stdout.match(/Overview is absent.+feature missing/g)?.length, 2);
+  assert.match(result.stdout, /harness-smoke\.test\.ts.+harness error.+missing/);
+  assert.doesNotMatch(result.stdout, /unrelated\.test\.ts/);
 });

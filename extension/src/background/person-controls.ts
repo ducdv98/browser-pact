@@ -71,7 +71,7 @@ export function registerPersonControls(registry: SpaceRegistry, recovered: Promi
     });
     port.onMessage.addListener((request: OverlayRequest | null) => {
       if (request?.type === 'gate-reply' || request?.type === 'claimed') {
-        channel.handle(tabId, sender.frameId ?? 0, request);
+        channel.handle(tabId, sender.frameId ?? 0, port, request);
       } else if (request?.type === 'heartbeat') {
         send(port, { type: 'state', state: stateFor(tabId) });
       } else if (request?.type === 'foreign-frame-removed') {

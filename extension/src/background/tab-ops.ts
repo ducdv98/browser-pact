@@ -171,6 +171,7 @@ export class TabOperations {
     if (!Array.isArray(args.steps) || !args.steps.length || args.steps.length > 5_000) {
       throw failure('BAD_REQUEST', 'Pass between 1 and 5000 input steps.');
     }
+    if (args.label !== undefined) string(args.label, 'input label', 60);
     if (args.deadlineMs !== undefined) integer(args.deadlineMs, 'deadlineMs');
     const deadlineMs = args.deadlineMs ?? 10_000;
     return this.onTab(agent, args.tabId, (tab, signal) => this.gate.batch(agent, tab, { ...args, deadlineMs }, signal),

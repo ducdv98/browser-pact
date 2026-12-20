@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>2D canvas fixture</title>
+<script>
+  const getContext = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (kind, ...options) {
+    if (['webgl', 'webgl2', 'experimental-webgl'].includes(kind)) return null;
+    return getContext.call(this, kind, ...options);
+  };
+</script>
+<style>
+  body { background: #f3f5f7; }
+  iframe { display: block; width: 320px; height: 140px; }
+</style>
+<button id="target">Count click</button>
+<output id="count">0</output>
+<script>
+  const output = document.querySelector('#count');
+  document.querySelector('#target').onclick = (event) => {
+    if (event.isTrusted) output.value = Number(output.value) + 1;
+  };
+  const frameUrl = new URLSearchParams(location.search).get('frame');
+  if (frameUrl) {
+    const frame = document.createElement('iframe');
+    frame.title = 'Field subframe fixture';
+    frame.src = frameUrl;
+    document.body.append(frame);
+  }
+</script>

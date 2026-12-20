@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Modal and fullscreen fixture</title>
+<section id="fullscreen">
+  <button id="open-dialog">Open dialog</button>
+  <button id="enter-fullscreen">Enter fullscreen</button>
+  <dialog>
+    <p>Page modal</p>
+    <form method="dialog"><button>Close dialog</button></form>
+  </dialog>
+</section>
+<script>
+  document.querySelector('#open-dialog').onclick = () => document.querySelector('dialog').showModal();
+  document.querySelector('#enter-fullscreen').onclick = () => document.querySelector('#fullscreen').requestFullscreen();
+</script>

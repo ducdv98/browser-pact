@@ -6,3 +6,8 @@ export function isPlaceholderFailure(error: Error): boolean {
   }
   return error.message === placeholderToolError;
 }
+
+// Use for an absent planned surface after the existing harness has started.
+export function missingFeature(feature: string): never {
+  throw Object.assign(new Error(placeholderToolError), { missingFeature: feature });
+}

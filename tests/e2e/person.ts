@@ -13,6 +13,7 @@ type Key = {
 
 export function createPerson(chrome: ChromePipe, browserPage: Awaited<ReturnType<ChromePipe['open']>>) {
   return {
+    extension: personPage(browserPage),
     // Browser UI actions use the tab API in the harness's extension page.
     async openTab(windowId: number, url: string) {
       const args = JSON.stringify({ windowId, url });

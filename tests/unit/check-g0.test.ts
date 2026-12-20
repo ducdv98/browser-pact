@@ -8,11 +8,13 @@ import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { g1E2eFiles, g1UnitFiles } from '../../scripts/g1-files.ts';
 import { g2E2eFiles, g2UnitFiles } from '../../scripts/g2-files.ts';
+import { g3E2eFiles, g3UnitFiles } from '../../scripts/g3-files.ts';
 
 const gate = fileURLToPath(new URL('../../scripts/check-g0.ts', import.meta.url));
 const smoke = 'tests/e2e/harness-smoke.test.ts';
 const g1Files = [...g1UnitFiles.keys(), ...g1E2eFiles, smoke];
 const g2Files = [...g2UnitFiles.keys(), ...g2E2eFiles];
+const g3Files = [...g3UnitFiles.keys(), ...g3E2eFiles];
 
 function fixture(t: TestContext) {
   const cwd = mkdtempSync(join(tmpdir(), 'check-g0-'));
@@ -36,7 +38,7 @@ function fixture(t: TestContext) {
     const env = { ...process.env };
     delete env.NODE_TEST_CONTEXT;
     const result = spawnSync(process.execPath, [gate, ...args], {
-      cwd, env, encoding: 'utf8', timeout: 10_000,
+      cwd, env, encoding: 'utf8', timeout: 30_000,
     });
     assert.ifError(result.error);
     return { status: result.status, output: result.stdout + result.stderr };
@@ -154,7 +156,7 @@ test('G1 passes when all required files and the harness smoke test pass', (t) =>
 test('G0 with passes allowed accepts a feature failure that G1 rejects', (t) => {
   const { cases, run } = fixture(t);
   for (const file of g1Files) cases(file, `test('passes', () => {});`);
-  for (const file of g2Files) cases(file, `test('passes', () => {});`);
+  for (const file of [...g2Files, ...g3Files]) cases(file, `test('passes', () => {});`);
   cases('tests/e2e/isolation.test.ts', `
     test('space creation report', () => {
       throw Object.assign(new Error('INTERNAL: Not implemented in this build.'), { placeholderReply: true });
@@ -275,4 +277,59 @@ test('G2 requires every G2 test and the full G1 gate', (t) => {
   const g1 = run('--g1', '--retry-e2e');
   assert.equal(g1.status, 0, g1.output);
   assert.doesNotMatch(g1.output, /tests\/unit\/snapshot\.test\.ts|tests\/e2e\/preview-capture\.test\.ts/);
+});
+
+test('G3 requires its files and both prior gates, and only classifies explicit feature placeholders', (t) => {
+  const { write, cases, run } = fixture(t);
+  assert.equal(g3UnitFiles.size, 8);
+  assert.equal(g3E2eFiles.size, 6);
+  const files = [...g1Files, ...g2Files, ...g3Files];
+  for (const file of files) cases(file, `test('passes', () => {});`);
+
+  const passing = run('--g3', '--retry-e2e');
+  assert.equal(passing.status, 0, passing.output);
+  for (const file of files) assert.ok(passing.output.includes(`| ${file} | (file) | pass |`));
+
+  write('tests/unit/space-recovery.test.ts', "import '../../extension/src/background/recovery.ts';");
+  cases('tests/unit/dock.test.ts', `
+    test('existing Dock tests run', () => {});
+    test('new Dock rules', () => {
+      throw Object.assign(new Error('INTERNAL: Not implemented in this build.'), { missingFeature: 'tuckFor' });
+    });
+  `);
+  cases('tests/e2e/overview.test.ts', `
+    test('Overview unavailable', () => {
+      throw Object.assign(new Error('INTERNAL: Not implemented in this build.'), { missingFeature: 'Overview page' });
+    });
+    test('unmarked failure', () => {
+      throw new Error('INTERNAL: Not implemented in this build.');
+    });
+  `);
+  cases('tests/e2e/isolation.test.ts', `test('G1 failure', () => assert.fail('G1 regression'));`);
+  cases('tests/e2e/preview-capture.test.ts', `test('G2 failure', () => assert.fail('G2 regression'));`);
+
+  const failing = run('--g3');
+  assert.equal(failing.status, 1, failing.output);
+  assert.match(failing.output, /space-recovery\.test\.ts.+feature missing/);
+  assert.match(failing.output, /new Dock rules.+feature missing/);
+  assert.match(failing.output, /Overview unavailable.+feature missing/);
+  assert.match(failing.output, /unmarked failure.+harness error/);
+  assert.match(failing.output, /G1 failure.+harness error/);
+  assert.match(failing.output, /G2 failure.+harness error/);
+});
+
+test('the unit suite accepts planned G3 failures and rejects unrelated unit failures', (t) => {
+  const { write, cases, run } = fixture(t);
+  for (const file of [...g1UnitFiles.keys(), ...g2UnitFiles.keys(), ...g3UnitFiles.keys()]) {
+    cases(file, `test('passes', () => {});`);
+  }
+  cases('tests/unit/baseline.test.ts', `test('passes', () => {});`);
+  write('tests/unit/space-recovery.test.ts', "import '../../extension/src/background/recovery.ts';");
+  const planned = run('--ci-unit');
+  assert.equal(planned.status, 0, planned.output);
+  assert.match(planned.output, /space-recovery\.test\.ts.+feature missing/);
+  cases('tests/unit/dock.test.ts', `test('existing Dock regression', () => assert.fail('wrong label'));`);
+  const failing = run('--ci-unit');
+  assert.equal(failing.status, 1, failing.output);
+  assert.match(failing.output, /existing Dock regression.+harness error/);
 });

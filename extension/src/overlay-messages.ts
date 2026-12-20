@@ -48,9 +48,12 @@ export type GateRequest =
   | { type: 'gate-mark'; id: number }
   | { type: 'gate-check'; id: number }
   | { type: 'gate-seen'; id: number }
-  | { type: 'gate-reset'; id: number }
-  | { type: 'gate-hide'; id: number; hidden: boolean }
-  | { type: 'cursor'; x: number; y: number; label?: string };
+  | { type: 'gate-reset'; id: number };
+
+export type OverlayQuery = GateRequest | { type: 'capture-visibility'; id: number; hidden: boolean };
+
+export type CursorUpdate = { type: 'cursor'; x: number; y: number; eventType: string };
+export type ActivityUpdate = CursorUpdate | { type: 'action-label'; label?: string };
 
 export type GateReply = { type: 'gate-reply'; id: number; result?: unknown };
 
@@ -65,4 +68,5 @@ export type OverlayRequest =
 export type OverlayUpdate =
   | { type: 'state'; state: DockState | null }
   | { type: 'position'; position: DockPosition }
-  | GateRequest;
+  | OverlayQuery
+  | ActivityUpdate;

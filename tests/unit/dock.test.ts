@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { agentLabel, dockView, validDockPosition } from '../../extension/src/dock.ts';
 import type { DockState } from '../../extension/src/dock.ts';
+import * as dock from '../../extension/src/dock.ts';
+import { missingFeature } from '../e2e/placeholder.ts';
 
 const driving: DockState = {
   control: 'AGENT_CONTROL', ownerConnected: true, userReason: null, actionRequired: null,
@@ -99,4 +101,27 @@ test('the toolbar takes over and the hotkey gives control back to the Owner', as
   shortcut('toggle-control', { id: 1 });
   await recovered;
   assert.equal(space.summary.userReason, 'takeover');
+});
+
+test('Dock position maps normalized preferences to visible pixel positions', () => {
+  // @ts-ignore This export is added by a later ticket.
+  const { clampDockPosition } = dock;
+  if (typeof clampDockPosition !== 'function') missingFeature('clampDockPosition');
+  const viewport = { width: 400, height: 240 };
+  const size = { width: 160, height: 60 };
+  assert.deepEqual(clampDockPosition({ x: 0.5, y: 0.5, tucked: null }, viewport, size), { x: 120, y: 90 });
+  assert.deepEqual(clampDockPosition({ x: 1, y: 1, tucked: 'right' }, viewport, size), { x: 240, y: 180 });
+  assert.deepEqual(clampDockPosition({ x: -0.5, y: 1.5, tucked: null }, viewport, size), { x: 0, y: 180 });
+  assert.deepEqual(clampDockPosition({ x: 1, y: 1, tucked: null }, { width: 100, height: 40 }, size), { x: 0, y: 0 });
+});
+
+test('Dock tucking respects the saved side and the current control state', () => {
+  // @ts-ignore This export is added by a later ticket.
+  const { tuckFor } = dock;
+  if (typeof tuckFor !== 'function') missingFeature('tuckFor');
+  for (const [x, tucked] of [[0, 'left'], [1, 'right'], [0.5, null]] as const) {
+    const position = { x, y: 0.5, tucked };
+    assert.equal(tuckFor(position, true), tucked);
+    assert.equal(tuckFor(position, false), null);
+  }
 });

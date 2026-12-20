@@ -2,7 +2,20 @@ import type { JsonObject, OperationArgs } from '../../../shared/protocol.ts';
 import type { DebuggerSessions } from './debugger-sessions.ts';
 import { failure } from './failure.ts';
 import type { OverlayChannel } from './overlay-channel.ts';
+import { interruptible } from './space-queue.ts';
 import type { SpaceTab } from './spaces.ts';
+
+interface Size { width: number; height: number }
+interface PageOffset { pageX: number; pageY: number }
+interface VisualViewport extends PageOffset { clientWidth: number; clientHeight: number; scale: number }
+interface LayoutMetrics {
+  cssVisualViewport?: VisualViewport;
+  visualViewport: VisualViewport;
+  cssLayoutViewport?: PageOffset;
+  layoutViewport: PageOffset;
+  cssContentSize?: Size;
+  contentSize: Size;
+}
 
 type CaptureArgs = OperationArgs['screenshot'] & {
   format?: 'png' | 'jpeg' | 'webp';
@@ -20,62 +33,76 @@ const PREVIEW_WIDTH = 320;
 export class Capture {
   private readonly sessions: DebuggerSessions;
   private readonly channel: OverlayChannel;
+  private readonly inFlight = new Map<number, Promise<void>>();
 
   constructor(sessions: DebuggerSessions, channel: OverlayChannel) {
     this.sessions = sessions;
     this.channel = channel;
   }
 
-  private async hideOverlay(tabId: number, hidden: boolean) {
-    await Promise.all(this.channel.frameIds(tabId).map((frameId) =>
-      this.channel.request(tabId, frameId, { type: 'gate-hide', hidden }, 1_000).catch(() => undefined)));
-  }
-
   async capture(tab: SpaceTab, args: CaptureArgs, signal: AbortSignal) {
     const { tabId } = tab;
-    const command = (method: string, params: JsonObject = {}) => this.sessions.gate(tab, method, params, signal) as Promise<any>;
+    // An interrupted queue job can finish before its overlay has been restored.
+    let previous: Promise<void> | undefined;
+    while ((previous = this.inFlight.get(tabId))) await interruptible(previous, signal);
+    signal.throwIfAborted();
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.inFlight.set(tabId, promise);
+    const command = <T>(method: string, params: JsonObject = {}) => this.sessions.gate<T>(tab, method, params, signal);
     const preview = args.preview === true;
-    const hide = !preview && args.includeOverlay !== true;
-    if (hide) await this.hideOverlay(tabId, true);
+    let restoreOverlay = false;
     try {
-      const metrics = await command('Page.getLayoutMetrics');
+      const metrics = await command<LayoutMetrics>('Page.getLayoutMetrics');
       const visual = metrics.cssVisualViewport ?? metrics.visualViewport;
-      const page = (await command('Runtime.evaluate', {
-        expression: '[window.devicePixelRatio, innerWidth, innerHeight, Math.max(document.body?.scrollWidth ?? 0, innerWidth), Math.max(document.body?.scrollHeight ?? 0, innerHeight)]', returnByValue: true,
-      })).result?.value as number[] | undefined;
-      const dpr = Number(page?.[0] ?? 1) || 1;
-      const zoom = Number(visual.scale ?? 1) || 1;
-      const sessionRatio = dpr;
+      const layout = metrics.cssLayoutViewport ?? metrics.layoutViewport;
+      const size = metrics.cssContentSize ?? metrics.contentSize;
+      const contentSize = { width: size.width, height: size.height };
+      const page = (await command<{ result?: { value?: [number, number, number, number, number] } }>('Runtime.evaluate', {
+        expression: `[window.devicePixelRatio, innerWidth, innerHeight,
+          Math.max(document.body?.scrollWidth ?? 0, innerWidth),
+          Math.max(document.body?.scrollHeight ?? 0, innerHeight)]`,
+        returnByValue: true,
+      })).result?.value;
+      const dpr = page?.[0] || 1;
+      const zoom = visual.scale || 1;
       const viewport = { width: Math.round(page?.[1] ?? visual.clientWidth), height: Math.round(page?.[2] ?? visual.clientHeight) };
       const format = preview ? 'jpeg' : args.format ?? 'png';
       const params: JsonObject = { format };
-      if ((format === 'jpeg' || format === 'webp') && (args.quality !== undefined || preview)) params.quality = preview ? 55 : args.quality!;
-      let outputScale = args.hiDpi && !preview ? dpr : 1;
-      if (zoom !== 1 && !args.clip && !args.fullPage && !preview) {
-        // A pinch-zoomed viewport is captured as it is; the page scale is reported so the zoom is not silently reset.
-        outputScale = zoom;
-      }
-      let clip = args.clip;
-      if (args.fullPage) {
-        const size = metrics.cssContentSize ?? metrics.contentSize;
+      if (preview) params.quality = 55;
+      else if (format !== 'png' && args.quality !== undefined) params.quality = args.quality;
+      const fullPage = !preview && args.fullPage === true;
+      const target = preview ? undefined : args.clip;
+      const viewportShot = !fullPage && !target;
+      const outputScale = (args.hiDpi && !preview ? dpr : 1) * (viewportShot ? zoom : 1);
+      let clip;
+      if (fullPage) {
         clip = { x: 0, y: 0, width: page?.[3] ?? size.width, height: page?.[4] ?? size.height };
         params.captureBeyondViewport = true;
-      } else if (!clip) {
-        clip = { x: visual.pageX ?? 0, y: visual.pageY ?? 0, width: viewport.width / zoom, height: viewport.height / zoom };
+      } else if (target) {
+        clip = { ...target, x: target.x + layout.pageX, y: target.y + layout.pageY };
+        params.captureBeyondViewport = true;
       } else {
-        clip = { x: clip.x + (visual.pageX ?? 0), y: clip.y + (visual.pageY ?? 0), width: clip.width, height: clip.height };
+        clip = { x: visual.pageX, y: visual.pageY, width: viewport.width / zoom, height: viewport.height / zoom };
       }
       // Chrome multiplies `scale` by the ratio this session emulates, so divide it out to get the size asked for.
-      const scale = (preview ? Math.min(1, PREVIEW_WIDTH / clip.width) : outputScale) / sessionRatio;
+      const scale = (preview ? Math.min(zoom, PREVIEW_WIDTH / clip.width) : outputScale) / dpr;
       params.clip = { ...clip, scale };
-      const shot = await command('Page.captureScreenshot', params);
-      if (typeof shot.data !== 'string') throw failure('CDP_ERROR', 'Chrome returned no image.');
+      if (!preview && args.includeOverlay !== true && this.channel.frameIds(tabId).includes(0)) {
+        restoreOverlay = true;
+        await this.channel.request(tabId, 0, { type: 'capture-visibility', hidden: true }, 1_000, signal);
+      }
+      const shot = await command<{ data?: string }>('Page.captureScreenshot', params);
+      if (typeof shot?.data !== 'string') throw failure('CDP_ERROR', 'Chrome returned no image.');
       return {
-        data: shot.data, mimeType: `image/${format}`, scale: preview ? undefined : outputScale, viewport,
-        fullPage: args.fullPage === true, ...(args.clip ? { clip: { width: args.clip.width, height: args.clip.height } } : {}),
+        data: shot.data, mimeType: `image/${format}`, scale: preview ? undefined : outputScale, viewport, contentSize,
+        fullPage, ...(target && !fullPage ? { clip: { width: target.width, height: target.height } } : {}),
       };
     } finally {
-      if (hide) await this.hideOverlay(tabId, false);
+      if (restoreOverlay) {
+        await this.channel.request(tabId, 0, { type: 'capture-visibility', hidden: false }, 1_000).catch(() => undefined);
+      }
+      this.inFlight.delete(tabId);
+      resolve();
     }
   }
 }

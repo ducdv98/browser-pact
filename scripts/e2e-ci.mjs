@@ -9,12 +9,13 @@ import { parseArgs } from 'node:util';
 import { shardFiles } from './e2e-shard.mjs';
 import { g1E2eFiles, harnessSmokeFile } from './g1-files.ts';
 import { g2E2eFiles } from './g2-files.ts';
+import { g3E2eFiles } from './g3-files.ts';
 
-const classifiedFiles = new Set([...g1E2eFiles, ...g2E2eFiles]);
+const classifiedFiles = new Set([...g1E2eFiles, ...g2E2eFiles, ...g3E2eFiles]);
 
 const gate = fileURLToPath(new URL('./check-g0.ts', import.meta.url));
 
-/** @param {string} file @param {'g0' | 'g1' | undefined} check */
+/** @param {string} file @param {'g0' | 'strict' | undefined} check */
 function runFile(file, check) {
   console.log(`Running ${file}`);
   const env = { ...process.env };
@@ -30,7 +31,7 @@ function runFile(file, check) {
     fd = openSync(log, 'w');
   }
 
-  const args = check === 'g1' ? [gate, '--g1-file', file] : [check === 'g0' ? gate : '--test', file];
+  const args = check === 'strict' ? [gate, '--e2e-file', file] : [check === 'g0' ? gate : '--test', file];
   const result = spawnSync(process.execPath, args, {
     env,
     stdio: fd === undefined ? 'inherit' : ['inherit', fd, fd],
@@ -48,6 +49,8 @@ const { values, positionals } = parseArgs({
   options: {
     g0: { type: 'boolean', default: false },
     g1: { type: 'boolean', default: false },
+    g2: { type: 'boolean', default: false },
+    g3: { type: 'boolean', default: false },
     retry: { type: 'boolean' },
     shard: { type: 'string', default: '1/1' },
     'write-timings': { type: 'string' },
@@ -59,10 +62,18 @@ const count = Number(shard?.[2]);
 if (!Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index < 1 || index > count) {
   throw new Error('--shard must specify a 1-based index and count, such as 1/3');
 }
-if (values.g1 && (values.g0 || positionals.length || count !== 1)) {
-  throw new Error('--g1 always runs the full G1 e2e set and the harness smoke test');
+const selectedGates = /** @type {const} */ (['g1', 'g2', 'g3']).filter((name) => values[name]);
+const selectedGate = selectedGates[0];
+if (selectedGates.length > 1) throw new Error('Choose one gate');
+if (selectedGate && (values.g0 || positionals.length || count !== 1)) {
+  throw new Error(`--${selectedGate} always runs its full e2e set and the harness smoke test`);
 }
-const available = values.g1 ? [...g1E2eFiles, harnessSmokeFile] : globSync('tests/e2e/*.test.ts');
+const gateFiles = {
+  g1: [...g1E2eFiles, harnessSmokeFile],
+  g2: [...g1E2eFiles, ...g2E2eFiles, harnessSmokeFile],
+  g3: [...classifiedFiles, harnessSmokeFile],
+};
+const available = selectedGate ? gateFiles[selectedGate] : globSync('tests/e2e/*.test.ts');
 if (values.g0) {
   for (const file of classifiedFiles) {
     if (!available.includes(file)) available.push(file);
@@ -84,7 +95,7 @@ console.log(`E2E shard ${index}/${count} has ${chosen.length} file(s)`);
 /** @type {Record<string, number>} */
 const measured = {};
 for (const file of chosen) {
-  const check = values.g1 ? 'g1' : values.g0 && classifiedFiles.has(file) ? 'g0' : undefined;
+  const check = selectedGate ? 'strict' : values.g0 && classifiedFiles.has(file) ? 'g0' : undefined;
   let start = performance.now();
   if (runFile(file, check)) {
     measured[file] = Math.ceil(performance.now() - start);

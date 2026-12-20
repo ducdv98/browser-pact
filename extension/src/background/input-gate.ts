@@ -132,6 +132,14 @@ export class InputGate {
       gateClosed = true;
       if (dragging) await command('Input.setInterceptDrags', { enabled: true });
       await arm(0);
+      requireControl();
+      if (!deadline.expired) {
+        if (args.label !== undefined && space.summary.statusText !== args.label) {
+          space.summary.statusText = args.label;
+          this.registry.changed(space);
+        }
+        this.channel.post(tabId, 0, { type: 'action-label', label: args.label });
+      }
       for (const original of steps) {
         let step = original;
         requireControl();
@@ -172,18 +180,23 @@ export class InputGate {
             throw failure('TIMEOUT', 'The input permit expired before the step was sent.');
           }
           requireControl();
-          if (step.method === 'Input.dispatchMouseEvent') {
-            this.channel.post(tabId, 0, { type: 'cursor', x: Number(step.params.x ?? 0), y: Number(step.params.y ?? 0), label: args.label });
-          }
           await command('Input.setIgnoreInputEvents', { ignore: false });
           nativeOpen = true;
-          progress.dispatched += 1;
           try {
+            requireControl();
+            if (deadline.expired) break;
+            if (!permitHasTime(installedAt + permit.lifetimeMs, performance.now())) {
+              throw failure('TIMEOUT', 'The input permit expired before the step was sent.');
+            }
+            progress.dispatched += 1;
             const sent = command(step.method, step.params, step.sessionId);
-            void sent.catch(() => undefined);
             await Promise.race([sent, dialogOpened.promise]);
           } finally {
             await closeNative();
+          }
+          if (step.method === 'Input.dispatchMouseEvent' && isPoint(step) && typeof step.params.type === 'string'
+            && !signal.aborted && !navigated && this.registry.decision(space, agent).kind === 'run') {
+            this.channel.post(tabId, 0, { type: 'cursor', x: step.params.x, y: step.params.y, eventType: step.params.type });
           }
         } finally {
           // The page of an open dialog cannot answer; its permit lapses on its own.

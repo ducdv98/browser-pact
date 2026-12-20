@@ -221,3 +221,37 @@ G2 holds when the e2e files `acceptance`, `navigate-input`, `human-input-race`, 
 - Suggested ticket order: G2 tests and test-site pages first; shared focus module and input deadline; service worker `input.batch` with permits, frame routing and the race rules; `INPUT_BLOCKED`; drags; engine core with per-tab state, element resolution and snapshot; waits, settle and receipts; click, hover, type, select, press, scroll, dialog; screenshots and preview capture; network, console, events, frames; upload and downloads; intercept and emulate; trace and debug; `browser_cdp` `Input.*` routing and capabilities; G2 gate.
 - Record start and end dates of this phase. After G2 the remaining phases are estimated from how long Phases 0 to 2 took.
 - Risks: Linux window and focus behaviour can make e2e flaky (retry-once flaky report); MV3 service worker restarts during a burst must leave the shield restored.
+
+## Phase 3 follow-up review
+
+Reviewed `git diff ef252a6...b0bc78e`, from the final Phase 1 review fix through the Phase 2 close. The focused review covered capture (ticket 13), the cursor and label relay (ticket 04), and the input gate (tickets 04–09 and 12).
+
+### Standards review
+
+- The overlay message types mixed visual updates with gate requests, and the permit handler owned screenshot visibility. Cursor and label updates now have explicit one-way handlers in the top-frame overlay. The overlay also owns capture visibility and clears it on disconnect.
+- Overlay replies and disconnects matched requests by frame or request number alone. Requests now match the exact overlay connection, with one cleanup path for replies, timeouts, aborts and send failures.
+- Capture treated all CDP results as `any`. The capture path now declares the response shapes it reads.
+
+### Spec review
+
+- Ticket 04 required cursor coordinates and labels to reach the top frame. The overlay discarded mouse updates, which lacked the event type needed for press ripples, and keyboard-only bursts supplied no label. The relay now sends top-frame coordinates and event type after dispatch, publishes a separate label for each burst, and updates the Dock status from a supplied label. The gate rechecks control, deadline and permit time after opening native input.
+- Ticket 13 required hiding the overlay for capture. Hiding it also hid the Shield blocker and started before layout measurement. Capture now hides the top-frame visuals after measurement, leaves the Shield in place, and finishes restoring visibility before a successor capture starts. Debugger detach waits up to five seconds for native capture to settle. Preview remains a small viewport JPEG and keeps the overlay visible.
+- Ticket 13 also required preserving pinch zoom and HiDPI. Viewport capture now combines the requested device scale with pinch scale, includes content size in screenshot metadata, and uses the layout viewport offset for element clips. Full-page image sizing remains a follow-up.
+
+### Hosted G2 status
+
+On 2026-12-20, `gh run list` returned an empty list for `ducdv98/browser-pact`. The Actions API reported zero runs and zero registered workflows. The checked-in CI sharding includes the G2 e2e files, and the unit job includes the G2 unit files. G2 has no hosted results for Linux x64 Chrome, macOS or Brave.
+
+### Local verification
+
+`npm run typecheck`, `npm test` (380 tests) and `npm run check:g2` (including G1) passed with the review changes applied to the committed suite, using headless Chromium 161 on Linux arm64 for browser tests. Additional Chromium checks covered keyboard-only Dock labels, viewport-only preview options, and combined HiDPI and pinch zoom.
+
+Typecheck also passed in the shared worktree. The shared-worktree unit run failed in the G0 classification test after it picked up concurrent Phase 3 fixtures for features still in development.
+
+### Follow-up items
+
+- **Capture and Overview (ticket 13).** Reconcile full-page clip sizing with the document content size in the Technical specification. Chrome includes a collapsed top margin in the test page’s document bounds (1621 px), while the existing assertion expects the body height (1600 px). Preserve the established capture dimensions until that discrepancy is resolved. Add the Person-authorized preview entry point for unowned Spaces when wiring the Overview. Check the full emulation lift and reapply sequence across Take over and Give back during capture.
+- **Permit and deadline lifecycle (tickets 04 and 09).** Revoke and restore documents that received a request even if their acknowledgement timed out. Bind cleanup to the original document, burst and debugger attachment. Cap retries at the remaining deadline and report a timeout after partial dispatch as `INPUT_INTERRUPTED`.
+- **Input routing and races (tickets 05, 07 and 12).** Finish document-scoped routing, transformed frame coordinates and ongoing touch routing. Remove the unused frame claim map and expire unconsumed claims. Tighten permit event matching and treat a missing revoke report during a button race as an unconfirmed click. Enforce the cross-site drag rule at the extension’s dispatch boundary.
+- **Focus and blocked-input judgement (tickets 06 and 08).** Recheck focus before the first text step after clearing, and report interruption if focus moved. Exclude scrollbars and borders from blocked-input judgement, and complete the retry wording across multiple batches.
+- **Action settlement (ticket 10).** Install the action-scoped text watcher so `waitForText` measures new text associated with the action.

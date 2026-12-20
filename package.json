@@ -10,7 +10,7 @@
   "scripts": {
     "build": "node scripts/build-extension.ts",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test tests/unit/*.test.ts",
+    "test": "node scripts/check-g0.ts --ci-unit",
     "test:ci": "npm test",
     "pretest:e2e": "npm run build",
     "test:e2e": "node scripts/e2e-ci.mjs",
@@ -22,6 +22,8 @@
     "check:g1": "node scripts/check-g0.ts --g1 --retry-e2e",
     "precheck:g2": "npm run build",
     "check:g2": "node scripts/check-g0.ts --g2 --retry-e2e",
+    "precheck:g3": "npm run build",
+    "check:g3": "node scripts/check-g0.ts --g3 --retry-e2e",
     "check:tool-schemas": "node scripts/check-tool-schemas.ts",
     "generate:cdp-known-methods": "node scripts/cdp-protocol-diff.mjs --history",
     "check:cdp-known-methods": "node scripts/cdp-protocol-diff.mjs --check"
