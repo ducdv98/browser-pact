@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>CDP site scope fixture</title>
+<p>This page sets a cookie for its own host.</p>
+<script>
+  document.cookie = `fixture=${location.hostname}; Path=/; SameSite=Lax`;
+</script>
+</html>

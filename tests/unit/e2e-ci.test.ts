@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const runner = fileURLToPath(new URL('../../scripts/e2e-ci.mjs', import.meta.url));
+
+function fixture(t: TestContext) {
+  const cwd = mkdtempSync(join(tmpdir(), 'e2e-ci-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(join(cwd, 'tests/e2e'), { recursive: true });
+  mkdirSync(join(cwd, 'tests/unit'));
+  const summary = join(cwd, 'summary.md');
+  const logs = join(cwd, 'logs');
+  const visits = join(cwd, 'visits');
+
+  function addFile(name: string, body: string, suite = 'e2e') {
+    writeFileSync(join(cwd, 'tests', suite, `${name}.test.ts`), `
+      import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+      import { test } from 'node:test';
+      appendFileSync('visits', ${JSON.stringify(name + '\n')});
+      ${body}
+    `);
+  }
+
+  function run(args: string[], env: NodeJS.ProcessEnv = {}) {
+    const childEnv: NodeJS.ProcessEnv = {
+      ...process.env, E2E_TIMINGS: '{}', E2E_LOG_DIR: logs, GITHUB_STEP_SUMMARY: summary, ...env,
+    };
+    delete childEnv.NODE_TEST_CONTEXT;
+    return spawnSync(process.execPath, [runner, ...args], {
+      cwd, encoding: 'utf8', timeout: 10_000, env: childEnv,
+    });
+  }
+
+  return { addFile, run, summary, visits, logs, cwd };
+}
+
+test('retries only the failing file and reports a passing retry as flaky', (t) => {
+  const { addFile, run, summary, visits, logs } = fixture(t);
+  addFile('clean', `test('passes', () => {});`);
+  addFile('flaky', `test('passes on retry', () => {
+    if (!existsSync('retried')) {
+      writeFileSync('retried', '');
+      throw new Error('failed on first attempt');
+    }
+  });`);
+
+  const result = run(['--retry']);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(readFileSync(visits, 'utf8'), 'clean\nflaky\nflaky\n');
+  assert.match(result.stdout, /::warning::Flaky e2e file tests\/e2e\/flaky\.test\.ts/);
+  assert.match(readFileSync(summary, 'utf8'), /Flaky[\s\S]+tests\/e2e\/flaky\.test\.ts/);
+  const saved = globSync('flaky.test.ts/**/test.log', { cwd: logs });
+  assert.equal(saved.length, 1);
+  assert.match(readFileSync(join(logs, saved[0]), 'utf8'), /failed on first attempt/);
+});
+
+test('fails after two attempts, runs the remaining files and reports a skip reason', (t) => {
+  const { addFile, run, visits } = fixture(t);
+  addFile('broken', `test('fails', () => { throw new Error('still broken'); });`);
+  addFile('skipped', `test('requires a window manager', { skip: 'No window manager in this fixture' }, () => {});`);
+
+  const result = run(['--retry']);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(readFileSync(visits, 'utf8'), 'broken\nbroken\nskipped\n');
+  assert.match(result.stdout, /No window manager in this fixture/);
+  assert.doesNotMatch(result.stdout, /::warning::Flaky/);
+});
+
+test('never passes unit files to the retry runner and runs a selected local e2e file once', (t) => {
+  const { addFile, run, visits } = fixture(t);
+  addFile('unit', `test('fails', () => { throw new Error('unit failure'); });`, 'unit');
+  addFile('broken', `test('fails', () => { throw new Error('e2e failure'); });`);
+  addFile('other', `test('passes', () => {});`);
+
+  const unit = run(['--retry', 'tests/unit/unit.test.ts']);
+  assert.equal(unit.status, 1);
+  assert.match(unit.stderr, /Unknown e2e file/);
+  assert.equal(run(['broken.test.ts']).status, 1);
+  assert.equal(readFileSync(visits, 'utf8'), 'broken\n');
+});
+
+test('runs the requested shard using past durations and records new measurements', (t) => {
+  const { addFile, run, visits, cwd } = fixture(t);
+  for (const file of ['a', 'b', 'c']) addFile(file, `test('passes', () => {});`);
+  const result = run(['--shard', '2/2', '--write-timings', 'timings.json'], {
+    E2E_TIMINGS: JSON.stringify({ 'tests/e2e/a.test.ts': 10, 'tests/e2e/b.test.ts': 6, 'tests/e2e/c.test.ts': 3 }),
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(readFileSync(visits, 'utf8'), 'b\nc\n');
+  const timings = JSON.parse(readFileSync(join(cwd, 'timings.json'), 'utf8'));
+  assert.deepEqual(Object.keys(timings), ['tests/e2e/b.test.ts', 'tests/e2e/c.test.ts']);
+  assert.ok(Object.values(timings).every((ms) => typeof ms === 'number' && ms > 0));
+});
+
+test('an empty shard succeeds without running another shard’s files', (t) => {
+  const { addFile, run, visits } = fixture(t);
+  addFile('only', `test('passes', () => {});`);
+  const result = run(['--shard', '3/3']);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.throws(() => readFileSync(visits), { code: 'ENOENT' });
+});

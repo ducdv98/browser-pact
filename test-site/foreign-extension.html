@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Foreign frame fixture</title>
+<iframe id="web-frame" src="/" title="Web frame"></iframe>
+<script>
+  window.addEventListener('message', ({ data, origin, source }) => {
+    const frame = document.querySelector('#extension-frame');
+    if (frame && source === frame.contentWindow && origin.startsWith('chrome-extension://') && data === 'fixture-frame-loaded') {
+      document.documentElement.dataset.extensionFrameLoaded = 'true';
+    }
+  });
+</script>
+</html>

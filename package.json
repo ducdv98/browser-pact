@@ -12,7 +12,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --test tests/unit/*.test.ts",
     "pretest:e2e": "npm run build",
-    "test:e2e": "node --test --test-concurrency=1 tests/e2e/*.test.ts",
+    "test:e2e": "node scripts/e2e-ci.mjs",
     "test-site": "node test-site/server.ts",
     "mcp": "node mcp/server.ts",
     "check:tool-schemas": "node scripts/check-tool-schemas.ts",

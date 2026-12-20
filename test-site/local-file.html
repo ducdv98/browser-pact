@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Local file guard fixture</title>
+<p>Local file guard fixture.</p>
+<script>
+  if (location.protocol === 'file:') document.title = 'Local-only fixture title';
+</script>
+</html>

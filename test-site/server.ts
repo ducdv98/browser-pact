@@ -9,6 +9,8 @@ const origins = {
   extra2: ['E2E_EXTRA_PORT_2', 8768],
 } as const;
 
+const pageNames = ['index.html', 'cdp-scope.html', 'foreign-extension.html', 'local-file.html'];
+
 export type SiteUrls = Record<keyof typeof origins | 'localhost', string>;
 
 function getPort(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
@@ -27,7 +29,9 @@ async function stopServers(servers: Server[]) {
 }
 
 export async function startTestSite(env = process.env) {
-  const page = await readFile(new URL('./index.html', import.meta.url));
+  const pages = new Map<string, Buffer>(await Promise.all(pageNames.map(async (name) => (
+    [`/${name}`, await readFile(new URL(name, import.meta.url))] as const
+  ))));
   const servers: Server[] = [];
   const ports = Object.fromEntries(Object.entries(origins).map(([origin, [name, fallback]]) => (
     [origin, getPort(env, name, fallback)]
@@ -35,8 +39,9 @@ export async function startTestSite(env = process.env) {
 
   async function listen(port: number, host: string) {
     const server = createServer((request, response) => {
-      const path = request.url?.split('?')[0];
-      if (path === '/' || path === '/index.html') {
+      const path = request.url?.split('?')[0] ?? '';
+      const page = pages.get(path === '/' ? '/index.html' : path);
+      if (page) {
         response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(page);
       } else {
         response.writeHead(404).end();

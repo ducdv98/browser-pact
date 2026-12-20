@@ -22,6 +22,7 @@ export class HarnessError extends Error {
 interface Options {
   agents?: number;
   env?: NodeJS.ProcessEnv;
+  fixtureExtensions?: readonly string[];
 }
 
 interface Harness {
@@ -124,7 +125,7 @@ async function connectBroker(chrome: ChromePipe, directory: string, signal: Abor
     const pid = await readBrokerPid(directory);
     if (pid && (await readFile(join(directory, 'broker.log'), 'utf8')).includes('Broker ready\n')) {
       if (!signalProcess(pid)) throw new Error('Broker exited during setup');
-      return pid;
+      return { pid, panel };
     }
     await delay(25, undefined, { signal });
   }
@@ -169,25 +170,30 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
       : 'google-chrome');
     const chromeBinary = binary.includes('/') ? resolve(binary) : binary;
     const headless = settings.E2E_HEADLESS ?? (process.platform === 'linux' ? '1' : '0');
+    const ozonePlatform = settings.E2E_OZONE_PLATFORM;
     const args = [
       `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
       '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
       '--password-store=basic', '--use-mock-keychain', '--disable-breakpad',
       '--disable-dev-shm-usage', '--enable-logging=stderr', '--window-size=1280,900',
       ...(headless === '1' ? ['--headless'] : []),
+      ...(ozonePlatform ? [`--ozone-platform=${ozonePlatform}`] : []),
       ...(settings.E2E_CHROME_NO_SANDBOX === '1' ? ['--no-sandbox'] : []),
       'about:blank',
     ];
     const chromeLog = await open(join(directory, 'chrome.log'), 'a');
     const startSignal = AbortSignal.timeout(startTimeout);
     try {
-      chrome = new ChromePipe(chromeBinary, args, env, directory, chromeLog.fd);
+      const chromeEnv = ozonePlatform === 'wayland'
+        ? { ...env, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS }
+        : env;
+      chrome = new ChromePipe(chromeBinary, args, chromeEnv, directory, chromeLog.fd);
     } finally {
       await chromeLog.close();
     }
 
     let extensionId: string;
-    let brokerPid: number;
+    let broker: Awaited<ReturnType<typeof connectBroker>>;
     try {
       await chrome.send('Browser.getVersion', {}, undefined, startSignal);
       ({ id: extensionId } = await chrome.send<{ id: string }>(
@@ -196,7 +202,10 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
       if (extensionId !== EXTENSION_ID) {
         throw new Error(`Chrome loaded extension ${extensionId}; expected ${EXTENSION_ID}`);
       }
-      brokerPid = await connectBroker(chrome, directory, startSignal);
+      for (const path of options.fixtureExtensions ?? []) {
+        await chrome.send('Extensions.loadUnpacked', { path }, undefined, startSignal);
+      }
+      broker = await connectBroker(chrome, directory, startSignal);
     } catch (error) {
       if (startSignal.aborted) {
         throw new Error(`Chrome setup timed out after ${startTimeout} ms`, { cause: error });
@@ -221,15 +230,15 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
     }
     // An Agent may take time to initialize after the browser and broker start.
     await chrome.send('Browser.getVersion');
-    if (!signalProcess(brokerPid)) throw new Error('Broker exited during setup');
+    if (!signalProcess(broker.pid)) throw new Error('Broker exited during setup');
     for (const pid of agentPids) {
       if (!signalProcess(pid)) throw new Error('Agent exited during setup');
     }
 
     setup = false;
     return await run({
-      extensionId, directory, urls: site.urls, agents: clients, person: createPerson(chrome),
-      pids: { chrome: chrome.pid, broker: brokerPid, agents: agentPids },
+      extensionId, directory, urls: site.urls, agents: clients, person: createPerson(chrome, broker.panel),
+      pids: { chrome: chrome.pid, broker: broker.pid, agents: agentPids },
       async callTool(index, name, args = {}) {
         const agent = clients[index];
         if (!agent) throw new RangeError(`No Agent at index ${index}`);

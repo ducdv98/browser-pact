@@ -1,0 +1,88 @@
+import { spawnSync } from 'node:child_process';
+import {
+  appendFileSync, closeSync, globSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { basename, join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { shardFiles } from './e2e-shard.mjs';
+
+/** @param {string} file */
+function runFile(file) {
+  console.log(`Running ${file}`);
+  const env = { ...process.env };
+  let log;
+  let logDir;
+  let fd;
+  if (env.E2E_LOG_DIR) {
+    const parent = join(env.E2E_LOG_DIR, basename(file));
+    mkdirSync(parent, { recursive: true });
+    logDir = mkdtempSync(join(parent, 'attempt-'));
+    env.E2E_LOG_DIR = logDir;
+    log = join(logDir, 'test.log');
+    fd = openSync(log, 'w');
+  }
+
+  const result = spawnSync(process.execPath, ['--test', file], {
+    env,
+    stdio: fd === undefined ? 'inherit' : ['inherit', fd, fd],
+  });
+  if (fd !== undefined) closeSync(fd);
+  if (log) process.stdout.write(readFileSync(log));
+  if (result.error) console.error(result.error);
+  if (result.signal) console.error(`${file} was killed by ${result.signal}`);
+  if (result.status === 0 && logDir) rmSync(logDir, { recursive: true });
+  return result.status === 0;
+}
+
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    retry: { type: 'boolean' },
+    shard: { type: 'string', default: '1/1' },
+    'write-timings': { type: 'string' },
+  },
+});
+const shard = /^(\d+)\/(\d+)$/.exec(values.shard);
+const index = Number(shard?.[1]);
+const count = Number(shard?.[2]);
+if (!Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index < 1 || index > count) {
+  throw new Error('--shard must specify a 1-based index and count, such as 1/3');
+}
+const available = globSync('tests/e2e/*.test.ts');
+const files = positionals.length ? [...new Set(positionals.map((name) => {
+  const file = available.find((path) => basename(path) === name || resolve(path) === resolve(name));
+  if (!file) throw new Error(`Unknown e2e file: ${name}`);
+  return file;
+}))] : available;
+if (!files.length) throw new Error('No e2e files found');
+
+const timings = JSON.parse(process.env.E2E_TIMINGS ?? '{}');
+if (!timings || typeof timings !== 'object' || Array.isArray(timings)) {
+  throw new Error('E2E_TIMINGS must be a JSON object keyed by e2e file path');
+}
+const chosen = shardFiles(files, count, timings)[index - 1];
+console.log(`E2E shard ${index}/${count} has ${chosen.length} file(s)`);
+/** @type {Record<string, number>} */
+const measured = {};
+for (const file of chosen) {
+  let start = performance.now();
+  if (runFile(file)) {
+    measured[file] = Math.ceil(performance.now() - start);
+    continue;
+  }
+  start = performance.now();
+  if (values.retry && runFile(file)) {
+    measured[file] = Math.ceil(performance.now() - start);
+    const escaped = file.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+    console.log(`::warning::Flaky e2e file ${escaped} passed on retry`);
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- Flaky e2e file \`${file}\` passed on retry.\n`);
+    }
+  } else {
+    process.exitCode = 1;
+  }
+}
+if (values['write-timings']) {
+  writeFileSync(values['write-timings'], JSON.stringify(measured) + '\n');
+}
