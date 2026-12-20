@@ -11,7 +11,8 @@ import { tools } from './tool-schemas.ts';
 import { mergeEmulation } from './emulation.ts';
 import type { Emulation } from './emulation.ts';
 import { buildDragPaths } from '../shared/drag-paths.ts';
-import { mkdir, open as openFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, open as openFile, stat } from 'node:fs/promises';
+import { checkHostPath } from './evaluation-file.ts';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve as resolvePath } from 'node:path';
 import { resolveStateFolder } from '../shared/identity.ts';
@@ -85,6 +86,14 @@ const SETTLE_SCRIPT = () => new Promise<boolean>((resolve) => {
 export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine: Engine) {
   const lastPoint = new Map<number, { x: number; y: number }>();
 
+  /** A page that opens a JavaScript dialog is frozen until it is answered; give up on a page call once one is open. */
+  async function unlessDialog<T>(tabId: number, promise: Promise<T>): Promise<T | undefined> {
+    const state = engine.tab(tabId);
+    const frozen = (async () => { while (!state.dialog) await sleep(10); return undefined; })();
+    void promise.catch(() => undefined);
+    return Promise.race([promise, frozen]);
+  }
+
   async function spaceOfTab(tabId: number) {
     const { spaces } = await broker.request<{ spaces: SpaceSummary[] }>('spaces.list', {});
     return spaces.find((space) => space.tabs.some((tab) => tab.tabId === tabId));
@@ -117,6 +126,15 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
   }
 
   async function runAction(options: ActionOptions, perform: (state: TabState) => Promise<JsonObject>) {
+    const watch = engine.watchControl(options.tabId);
+    try {
+      return await Promise.race([runActionBody(options, perform), watch.failed]);
+    } finally {
+      watch.dispose();
+    }
+  }
+
+  async function runActionBody(options: ActionOptions, perform: (state: TabState) => Promise<JsonObject>) {
     const { tabId } = options;
     const state = await engine.ensureTab(tabId);
     const before = await engine.pageState(tabId).catch(() => ({ url: state.lastUrl ?? '', title: state.lastTitle ?? '' }));
@@ -125,13 +143,25 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     const startedAt = performance.now();
     const navigations = state.navigations;
     const sameDocument = state.sameDocument;
+    const windowOpens = state.windowOpens;
     const spaceBefore = await spaceOfTab(tabId);
     const tabsBefore = new Set(spaceBefore?.tabs.map((tab) => tab.tabId));
     const modalBefore = await engine.evaluate(tabId, expression(MODAL_SCRIPT)).catch(() => null);
     let baseline = 0;
     if (options.waitForText) baseline = await engine.evaluate<number>(tabId, expression(COUNT_TEXT_SCRIPT, [options.waitForText])).catch(() => 0);
-
     const result = await perform(state);
+
+    // A JavaScript dialog freezes the page: report it and touch nothing else until it is answered.
+    // Either the page answers a probe, or a dialog it opened has frozen it.
+    const answered = engine.evaluate(tabId, '0').then(() => true, () => true);
+    const frozen = (async () => { for (let i = 0; i < 400 && !state.dialog; i += 1) await sleep(10); return false; })();
+    await Promise.race([answered, frozen]);
+    const openDialog = state.dialog as TabState['dialog'];
+    if (openDialog) {
+      const receipt: JsonObject = { ...result, dialog: { type: openDialog.type, message: openDialog.message } };
+      if (options.snapshot) return new Blocks([json(receipt), text('snapshot skipped: a JavaScript dialog is open')]);
+      return receipt;
+    }
 
     // Wait up to one second for the requests the action started to finish.
     const waitEnd = performance.now() + 1_000;
@@ -162,7 +192,13 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     else if (state.sameDocument > sameDocument) receipt.navigated = 'same-document';
     const modalAfter = await engine.evaluate<{ name: string; buttons: string[] } | null>(tabId, expression(MODAL_SCRIPT)).catch(() => null);
     if (modalAfter && !modalBefore) receipt.modal = modalAfter;
-    const spaceAfter = await spaceOfTab(tabId);
+    // A popup joins the Space a moment after the page opens it.
+    const opened = state.windowOpens - windowOpens;
+    let spaceAfter = await spaceOfTab(tabId);
+    for (let wait = 0; opened > 0 && wait < 40 && (spaceAfter?.tabs.filter((tab) => !tabsBefore.has(tab.tabId)).length ?? 0) < opened; wait += 1) {
+      await sleep(50);
+      spaceAfter = await spaceOfTab(tabId);
+    }
     const popups = spaceAfter?.tabs.filter((tab) => !tabsBefore.has(tab.tabId)).map((tab) => ({ tabId: tab.tabId, url: tab.url ?? '' })) ?? [];
     if (popups.length) receipt.popups = popups;
     if (state.dialog) receipt.dialog = { type: state.dialog.type, message: state.dialog.message };
@@ -236,7 +272,8 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       receipt.note = 'The control is disabled, so the click had no effect.';
     }
     if (resolved.objectId) {
-      const state = await engine.callOn<Record<string, boolean | undefined>>(args.tabId, resolved.objectId, declaration(elementState), [], resolved.sessionId).catch(() => undefined);
+      await sleep(60);
+      const state = await unlessDialog(args.tabId, engine.callOn<Record<string, boolean | undefined>>(args.tabId, resolved.objectId, declaration(elementState), [], resolved.sessionId).catch(() => undefined));
       const toggles = Object.fromEntries(Object.entries(state ?? {}).filter(([, value]) => value !== undefined));
       if (Object.keys(toggles).length) receipt.state = toggles as JsonObject;
     }
@@ -433,6 +470,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     if (args.path !== undefined) {
       if (!isAbsolute(args.path)) fail('BAD_REQUEST', 'Pass an absolute path for the screenshot.');
       savedTo = resolvePath(args.path);
+      await checkHostPath(savedTo, 'write');
     } else if (bytes.length > INLINE_LIMIT && !args.inline) {
       const folder = join(resolveStateFolder(homedir(), process.env), 'captures');
       await mkdir(folder, { recursive: true, mode: 0o700 });
@@ -484,6 +522,72 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     return { rules: state.rules as unknown as JsonObject[] };
   });
 
+  handle(definition('browser_upload'), async ({ tabId, target, files, label }) => {
+    const paths: string[] = [];
+    for (const file of files) {
+      const resolved = await checkHostPath(file, 'read');
+      const info = await stat(resolved).catch(() => undefined);
+      if (!info?.isFile()) fail('BAD_REQUEST', `${file} is not a file.`);
+      paths.push(resolved);
+    }
+    const resolved = await engine.resolve(tabId, target, { force: true });
+    const isInput = await engine.callOn<boolean>(tabId, resolved.objectId!,
+      'function() { return this instanceof HTMLInputElement && this.type === "file"; }', [], resolved.sessionId);
+    if (isInput) {
+      await engine.cdp(tabId, 'DOM.setFileInputFiles', { files: paths, objectId: resolved.objectId! }, resolved.sessionId);
+      return { uploaded: paths.length, via: 'input' };
+    }
+    await engine.cdp(tabId, 'Page.setInterceptFileChooserDialog', { enabled: true });
+    try {
+      const opened = engine.waitForEvent(tabId, 'Page.fileChooserOpened', 8_000);
+      void opened.catch(() => undefined);
+      await clickTarget(tabId, resolved, { button: 'left', clickCount: 1, label: labelFor(label, `upload ${resolved.desc}`) });
+      const chooser = await opened as { backendNodeId?: number; frameId?: string };
+      if (chooser.backendNodeId === undefined) fail('CDP_ERROR', 'Chrome did not say which input opened the chooser.');
+      const frame = (await engine.frames(tabId)).find((item) => item.frameId === chooser.frameId);
+      await engine.cdp(tabId, 'DOM.setFileInputFiles', { files: paths, backendNodeId: chooser.backendNodeId }, frame?.sessionId);
+    } finally {
+      await engine.cdp(tabId, 'Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => undefined);
+    }
+    return { uploaded: paths.length, via: 'chooser' };
+  });
+
+  const seenDownloads = new Map<number, number>();
+  handle(definition('browser_downloads'), async ({ spaceId, action, downloadId, sinceMs, timeoutMs, path, overwrite }) => {
+    type Item = { id: number; filename: string; url: string; state: string; bytes: number; startedAt: number };
+    const list = async () => (await broker.request<{ downloads: Item[] }>('downloads.list', { spaceId })).downloads;
+    if (action === 'list') return { downloads: await list() as unknown as JsonObject[] };
+    if (action === 'wait') {
+      const deadline = performance.now() + timeoutMs;
+      const since = Date.now() - (sinceMs ?? 15_000);
+      for (;;) {
+        const items = await list();
+        const match = downloadId !== undefined ? items.find((item) => item.id === downloadId)
+          : [...items].reverse().find((item) => item.startedAt >= since && item.id > (seenDownloads.get(spaceId) ?? -1));
+        if (match && match.state !== 'in_progress') {
+          seenDownloads.set(spaceId, Math.max(match.id, seenDownloads.get(spaceId) ?? -1));
+          return match as unknown as JsonObject;
+        }
+        if (performance.now() > deadline) fail('TIMEOUT', 'No download finished in time. Use action list to see what exists.');
+        await sleep(100);
+      }
+    }
+    if (downloadId === undefined || path === undefined) fail('BAD_REQUEST', 'Pass downloadId and path to save a download.');
+    const item = (await list()).find((entry) => entry.id === downloadId);
+    if (!item) fail('BAD_REQUEST', `Space ${spaceId} has no download ${downloadId}.`);
+    if (item.state !== 'complete') fail('BAD_REQUEST', `Download ${downloadId} is ${item.state}, not complete.`);
+    if (!isAbsolute(path)) fail('BAD_REQUEST', 'Pass an absolute path.');
+    const target = resolvePath(path);
+    await checkHostPath(target, 'write');
+    await mkdir(dirname(target), { recursive: true });
+    await copyFile(item.filename, target, overwrite ? 0 : 1).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'EEXIST') fail('BAD_REQUEST', `${target} already exists. Pass overwrite: true to replace it.`);
+      fail('BAD_REQUEST', `Could not save the download: ${error.code ?? 'error'}.`);
+    });
+    await chmod(target, 0o600);
+    return { saved: target, bytes: item.bytes };
+  });
+
   handle(definition('browser_dialog'), async ({ tabId, accept, promptText }) => {
     const state = engine.tab(tabId);
     if (!state.dialog) fail('BAD_REQUEST', 'No JavaScript dialog is open on this tab.');
@@ -514,6 +618,11 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     if (GATED.has(method)) {
       await engine.inputBatch(tabId, [{ method: method as InputStep['method'], params: params as JsonObject, ...(sessionId ? { sessionId } : {}) }]);
       return {};
+    }
+    if (method === 'DOM.setFileInputFiles') {
+      const files = (params as { files?: unknown }).files;
+      if (!Array.isArray(files)) fail('BAD_REQUEST', 'Pass files as an array of absolute paths.');
+      for (const file of files) await checkHostPath(String(file), 'read');
     }
     return engine.mask(await broker.request('cdp', { ...rest, tabId, sessionId, method, params: params as JsonObject }));
   });

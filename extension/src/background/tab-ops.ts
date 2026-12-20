@@ -155,6 +155,7 @@ export class TabOperations {
         throw failure('BAD_REQUEST', 'frameId is only supported for Runtime.evaluate without sessionId.');
       }
     }
+    if (args.method === 'Page.handleJavaScriptDialog') return this.answerDialog(agent, args);
     return this.onTab(agent, args.tabId,
       (tab, signal) => this.debuggerSessions.command(tab, args.method, args.params, {
         sessionId: args.sessionId, frameId: args.frameId, evaluate: args.evaluate, signal,
@@ -174,6 +175,17 @@ export class TabOperations {
     const deadlineMs = args.deadlineMs ?? 10_000;
     return this.onTab(agent, args.tabId, (tab, signal) => this.gate.batch(agent, tab, { ...args, deadlineMs }, signal),
       { method: 'input.batch', deadlineMs: deadlineMs + 3_000 });
+  }
+
+  /** A JavaScript dialog blocks its page, so the command that answers it cannot wait behind the command that opened it. */
+  private async answerDialog(agent: Agent, args: OperationArgs['cdp']) {
+    const tab = await this.registry.getTab(args.tabId, agent);
+    const { space } = tab;
+    const decision = this.registry.decision(space, agent);
+    if (decision.kind === 'reject') throw failure(decision.code, decision.message);
+    this.registry.requireOwner(space, agent);
+    const signal = AbortSignal.any([space.commands.signal, tab.lifetime.signal, AbortSignal.timeout(15_000)]);
+    return this.debuggerSessions.command(tab, args.method, args.params, { sessionId: args.sessionId, signal });
   }
 
   capabilities(agent: Agent, tabId: number) {

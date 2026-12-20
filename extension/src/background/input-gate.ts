@@ -52,10 +52,15 @@ export class InputGate {
     const state: { pressed?: { frameId: number; chain: Box[]; path: number[] }; dragData?: JsonObject; kind: 'pointer' | 'html5'; dropped?: boolean; last?: Point } = { kind: 'pointer' };
     const secret = crypto.randomUUID();
     const dragging = steps.some((step) => step.drag);
-    const onDebugger = (source: chrome.debugger.Debuggee, method: string, params?: object) => {
-      if (source.tabId === tabId && method === 'Input.dragIntercepted') state.dragData = (params as { data: JsonObject }).data;
+    let dialogOpen = false;
+    const dialogOpened = Promise.withResolvers<void>();
+    const onDebugger = (source: chrome.debugger.DebuggerSession, method: string, params?: object) => {
+      if (source.tabId !== tabId) return;
+      if (method === 'Input.dragIntercepted') state.dragData = (params as { data: JsonObject }).data;
+      // A JavaScript dialog freezes its page, so a step that opens one cannot finish until the dialog is answered.
+      if (method === 'Page.javascriptDialogOpening' && !source.sessionId) { dialogOpen = true; dialogOpened.resolve(); }
     };
-    if (dragging) chrome.debugger.onEvent.addListener(onDebugger);
+    chrome.debugger.onEvent.addListener(onDebugger);
     const results: JsonObject[] = [];
     let nativeOpen = false;
     let failureError: unknown;
@@ -113,10 +118,14 @@ export class InputGate {
       }
     };
 
+    // A frozen page (an open JavaScript dialog) cannot answer; its queued commands run once it is answered.
+    const bounded = (promise: Promise<unknown>, ms = 1_500) => Promise.race([
+      promise.catch(() => undefined), new Promise((resolve) => setTimeout(resolve, ms)),
+    ]);
     const closeNative = async () => {
       if (!nativeOpen) return;
       nativeOpen = false;
-      await command('Input.setIgnoreInputEvents', { ignore: true }, undefined, AbortSignal.timeout(2_000)).catch(() => undefined);
+      await bounded(command('Input.setIgnoreInputEvents', { ignore: true }, undefined, AbortSignal.timeout(2_000)), dialogOpen ? 100 : 2_000);
     };
 
     try {
@@ -172,12 +181,21 @@ export class InputGate {
           nativeOpen = true;
           progress.dispatched += 1;
           try {
-            await command(step.method, step.params, step.sessionId);
+            const sent = command(step.method, step.params, step.sessionId);
+            void sent.catch(() => undefined);
+            await Promise.race([sent, dialogOpened.promise]);
           } finally {
             await closeNative();
           }
         } finally {
-          report = await ask<PermitReport>(destination.frameId, { type: 'gate-revoke' }).catch(() => undefined);
+          // The page of an open dialog cannot answer; its permit lapses on its own.
+          if (!dialogOpen) report = await ask<PermitReport>(destination.frameId, { type: 'gate-revoke' }).catch(() => undefined);
+        }
+        if (dialogOpen) {
+          // What the step started is as far as the input goes; the rest waits for the dialog to be answered.
+          progress.total = progress.dispatched;
+          progress.confirmed = progress.dispatched;
+          break;
         }
         if (step.drag === 'native' && step.params.type === 'drop') {
           state.dropped = true;
@@ -209,7 +227,7 @@ export class InputGate {
     } finally {
       clearTimeout(timer);
       chrome.webNavigation.onCommitted.removeListener(onCommitted);
-      if (dragging) chrome.debugger.onEvent.removeListener(onDebugger);
+      chrome.debugger.onEvent.removeListener(onDebugger);
       if (dragging && state.dragData && !state.dropped && state.last) {
         const cancel = AbortSignal.timeout(2_000);
         await command('Input.setIgnoreInputEvents', { ignore: false }, undefined, cancel).catch(() => undefined);
@@ -217,13 +235,17 @@ export class InputGate {
         await command('Input.dispatchMouseEvent', { type: 'mouseReleased', x: state.last.x, y: state.last.y, button: 'left', buttons: 0, clickCount: 1 }, undefined, cancel).catch(() => undefined);
         await command('Input.setIgnoreInputEvents', { ignore: true }, undefined, cancel).catch(() => undefined);
       }
-      if (dragging) await command('Input.setInterceptDrags', { enabled: false }, undefined, AbortSignal.timeout(2_000)).catch(() => undefined);
+      if (dragging) await bounded(command('Input.setInterceptDrags', { enabled: false }, undefined, AbortSignal.timeout(2_000)), dialogOpen ? 100 : 2_000);
       await closeNative();
       // Restore the shield in every document that was opened, then reopen native input.
       const restore = AbortSignal.timeout(3_000);
-      await Promise.all([...touched].map((frameId) =>
-        this.channel.request(tabId, frameId, { type: 'gate-arm', inert: false }, 1_000, restore).catch(() => undefined)));
-      if (gateClosed) await command('Input.setIgnoreInputEvents', { ignore: false }, undefined, restore).catch(() => undefined);
+      if (dialogOpen) {
+        for (const frameId of touched) this.channel.post(tabId, frameId, { type: 'gate-arm', id: 0, inert: false });
+      } else {
+        await Promise.all([...touched].map((frameId) =>
+          this.channel.request(tabId, frameId, { type: 'gate-arm', inert: false }, 1_000, restore).catch(() => undefined)));
+      }
+      if (gateClosed) await bounded(command('Input.setIgnoreInputEvents', { ignore: false }, undefined, restore), dialogOpen ? 100 : 3_000);
     }
 
     progress.expired = deadline.expired;

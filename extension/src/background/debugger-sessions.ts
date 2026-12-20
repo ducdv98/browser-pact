@@ -76,6 +76,7 @@ function chromeMessage(error: unknown) {
 
 export class DebuggerSessions {
   readonly guard: LocalFileGuard;
+  downloadListener?: (tab: SpaceTab, params: JsonObject) => void;
   private readonly sessions = new Map<number, Session>();
   private readonly detaching = new Map<number, Promise<void>>();
 
@@ -265,7 +266,10 @@ export class DebuggerSessions {
       }
       paused.set(params.requestId, stage);
     }
-    if (method === 'Page.downloadWillBegin') session.tab.downloadStartedAt = performance.now();
+    if (method === 'Page.downloadWillBegin') {
+      session.tab.downloadStartedAt = performance.now();
+      this.downloadListener?.(session.tab, params);
+    }
     if (method === 'Runtime.executionContextCreated') {
       const context = params.context as { id?: number; auxData?: { frameId?: string; isDefault?: boolean } } | undefined;
       if (context?.id !== undefined && context.auxData?.isDefault && context.auxData.frameId) {
@@ -320,9 +324,6 @@ export class DebuggerSessions {
     let { sessionId } = options;
     const first = await this.inspect(tab);
     checkCdpPolicy(method, params, first.url ?? '');
-    if (method === 'DOM.setFileInputFiles') {
-      throw failure('UNSUPPORTED', 'Attaching host files requires the guarded upload tool.');
-    }
     if (method.startsWith('Target.') && (params.targetId !== undefined || method === 'Target.setDiscoverTargets'
       || method === 'Target.autoAttachRelated' || method === 'Target.detachFromTarget')) {
       throw failure('CDP_METHOD_DENIED', `${method} is not allowed: target access is limited to this tab’s guarded sessions.`);

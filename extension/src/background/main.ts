@@ -12,6 +12,7 @@ import { TabOperations } from './tab-ops.ts';
 import { registerPersonControls } from './person-controls.ts';
 import { InputGate } from './input-gate.ts';
 import { Capture } from './capture.ts';
+import { Downloads } from './downloads.ts';
 import { OverlayChannel } from './overlay-channel.ts';
 
 const registry = new SpaceRegistry({
@@ -23,6 +24,8 @@ const registry = new SpaceRegistry({
 const debuggerSessions = new DebuggerSessions(registry);
 const checkpoint = new Checkpoint(registry);
 const channel = new OverlayChannel();
+const downloads = new Downloads(registry);
+debuggerSessions.downloadListener = (tab, params) => downloads.begin(tab, params as { url?: string });
 const tabs = new TabOperations(registry, debuggerSessions, new InputGate(registry, debuggerSessions, channel), new Capture(debuggerSessions, channel));
 let port: chrome.runtime.Port | undefined;
 let retry: ReturnType<typeof setTimeout> | undefined;
@@ -82,6 +85,11 @@ async function operate(agent: Agent, request: BrokerRequest) {
     case 'cdp': return tabs.cdp(agent, args);
     case 'input.batch': return tabs.inputBatch(agent, args);
     case 'screenshot': return tabs.screenshot(agent, args);
+    case 'downloads.list': {
+      const space = registry.getSpace(args.spaceId, agent);
+      registry.requireOwner(space, agent);
+      return downloads.list(space.summary.spaceId);
+    }
     case 'capabilities': return tabs.capabilities(agent, args.tabId);
     case 'tabs.list':
     case 'tabs.create':

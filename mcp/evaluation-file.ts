@@ -116,3 +116,30 @@ export async function readEvaluationFile(path: string) {
     await file.close();
   }
 }
+
+/** The host file rules for a path an agent names, for reading (upload) or writing (saves). */
+export async function checkHostPath(path: string, mode: 'read' | 'write') {
+  if (!isAbsolute(path)) badFile('Pass absolute paths.');
+  const home = homedir();
+  const state = resolveStateFolder(home, process.env);
+  const canonical = (value: string) => realpath(value).catch(() => value);
+  const [realHome, realState, allowed] = await Promise.all([
+    canonical(home), canonical(state),
+    Promise.all((process.env.BROWSER_PACT_ALLOW_PATHS ?? '').split(delimiter).filter(isAbsolute).map(canonical)),
+  ]);
+  // A file that does not exist yet is checked through the folder that will hold it.
+  const resolved = await realpath(path).catch(async () => join(await canonical(dirname(path)), path.slice(dirname(path).length + 1)));
+  if (blocked(path, home, state, allowed) || blocked(resolved, realHome, realState, allowed)
+      || await blockedByIdentity(resolved, realHome, realState, allowed).catch(() => true)) {
+    badFile('That path is in a protected folder.');
+  }
+  if (mode === 'write') {
+    if (within(realState, resolved) || within(state, path)) badFile('Nothing may be written to the state folder.');
+    for (const [base, value] of [[realHome, resolved], [home, path]] as const) {
+      if (within(base, value) && relativePath(base, value).split(sep).some((part) => part.startsWith('.') && part !== '.' && part !== '..')) {
+        badFile('Writing into a folder or file whose name starts with a dot is refused.');
+      }
+    }
+  }
+  return resolved;
+}

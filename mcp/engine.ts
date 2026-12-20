@@ -59,6 +59,7 @@ export interface TabState {
   control?: string;
   applying?: Promise<void>;
   ruleCounter: number;
+  windowOpens: number;
 }
 
 export function fail(code: ErrorCode, message: string, data?: JsonObject): never {
@@ -121,7 +122,7 @@ export class Engine {
     if (!state) {
       state = {
         tabId, refs: createSnapshotRefs(), net: new Map(), console: [], events: [], frameSessions: new Map(),
-        navigations: 0, sameDocument: 0, popups: [], controlChanged: 0, extra: new Map(), rules: [], ruleCounter: 0,
+        navigations: 0, sameDocument: 0, popups: [], controlChanged: 0, extra: new Map(), rules: [], ruleCounter: 0, windowOpens: 0,
       };
       this.tabs.set(tabId, state);
     }
@@ -170,6 +171,8 @@ export class Engine {
             code: event.space.control === 'STOPPED' ? 'STOPPED' : 'USER_IN_CONTROL',
             message: 'The Person took control of this Space. Stop and wait for control to return.',
           }));
+        } else if (event.type === 'tab-closed' && event.tabId === tabId) {
+          reject(new ProtocolFailure({ code: event.code ?? 'TAB_CLOSED', message: event.reason ?? `Tab ${tabId} closed.` }));
         } else if (event.type === 'space-closed') {
           reject(new ProtocolFailure({ code: 'SPACE_CLOSED', message: event.reason ?? 'The Space closed.' }));
         }
@@ -255,6 +258,7 @@ export class Engine {
         state.dialog = { type: p.type, message: p.message, defaultPrompt: p.defaultPrompt, url: p.url };
         break;
       case 'Page.javascriptDialogClosed': state.dialog = undefined; break;
+      case 'Page.windowOpen': state.windowOpens += 1; break;
       case 'Fetch.requestPaused': void this.onPaused(state, sessionId, p); break;
       case 'Target.attachedToTarget':
         if (p.targetInfo?.type === 'iframe' && typeof p.sessionId === 'string') {
@@ -358,6 +362,22 @@ export class Engine {
     if (reply.exceptionDetails) fail('BAD_REQUEST', String(reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text).split('\n')[0]);
     return (byValue ? reply.result?.value : reply.result) as T;
   }
+
+  /** Waits for the next raw CDP event of a method on the tab, after this call. */
+  async waitForEvent(tabId: number, method: string, timeoutMs: number, signal?: AbortSignal): Promise<JsonObject> {
+    const state = this.tab(tabId);
+    const mark = this.seq;
+    const deadline = performance.now() + timeoutMs;
+    for (;;) {
+      signal?.throwIfAborted();
+      const found = state.events.find((event) => event.seq > mark && event.method === method);
+      if (found) return found.params;
+      if (performance.now() > deadline) fail('TIMEOUT', `Chrome did not report ${method} in time.`);
+      await sleep(25);
+    }
+  }
+
+  get eventMark() { return this.seq; }
 
   async pageState(tabId: number) {
     const info = await this.evaluate<{ url: string; title: string }>(tabId, '({url: location.href, title: document.title})');
