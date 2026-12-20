@@ -38,6 +38,7 @@ export function createGate(options: {
   // A script injected after the document began loading may have missed input that came before it.
   const lateOverlay = document.readyState !== 'loading';
   let permit: (Permit & { until: number }) | undefined;
+  let armed = false;
   let saw = 0;
   let seenSinceArm = 0;
   let clicked = false;
@@ -73,6 +74,14 @@ export function createGate(options: {
 
   function human(event: Event) {
     return event.type === 'mousedown' || event.type === 'mouseup' || event.type === 'pointerdown' || event.type === 'pointerup';
+  }
+
+  function isAgentInput(event: Event) {
+    if (!permit || performance.now() > permit.until) return false;
+    if (matches(event, permit)) return true;
+    if (!(event instanceof MouseEvent)) return false;
+    if (permit.kind === 'key') return event.type === 'click' && event.detail === 0;
+    return permit.kind === 'touch' && near(event.clientX, permit.x) && near(event.clientY, permit.y);
   }
 
   /** Called for every trusted input event the shield sees. Returns true when the event is admitted. */
@@ -177,6 +186,7 @@ export function createGate(options: {
   function handle(message: GateRequest) {
     switch (message.type) {
       case 'gate-arm':
+        armed = message.inert;
         blocker.style.pointerEvents = message.inert ? 'none' : '';
         blocker.style.visibility = message.inert ? 'hidden' : '';
         if (!message.inert) { agentButtonDown = false; dragSecret = undefined; permit = undefined; }
@@ -223,8 +233,9 @@ export function createGate(options: {
   });
 
   return {
-    admits, handle,
+    admits, handle, isAgentInput,
+    get armed() { return armed; },
     lateOverlay,
-    release() { permit = undefined; agentButtonDown = false; dragSecret = undefined; },
+    release() { armed = false; permit = undefined; agentButtonDown = false; dragSecret = undefined; },
   };
 }

@@ -6,7 +6,7 @@ import { assignReclaim, mayReclaim } from '../../../shared/reclaim.ts';
 import { ProtocolFailure } from '../../../shared/protocol-error.ts';
 import { failure, integer, string } from './failure.ts';
 import { interruptible, SpaceQueue } from './space-queue.ts';
-import { expireDormant, openSavedWindow } from './dormant.ts';
+import { expireDormant, restoreSavedTabs } from './dormant.ts';
 import type { SavedSpace, SavedTab } from './checkpoint-model.ts';
 
 export type Agent = Extract<BrokerToExtension, { t: 'agent' }>;
@@ -17,6 +17,7 @@ export interface SpaceTab {
   tabId: number;
   openedBy: TabSummary['openedBy'];
   managed: boolean;
+  recording?: boolean;
   local: boolean;
   blockedLocal?: boolean;
   downloadStartedAt?: number;
@@ -110,6 +111,8 @@ export class SpaceRegistry {
   private readonly spaces = new Map<number, Space>();
   private readonly dormant = new Map<number, SavedSpace>();
   private readonly restoring = new Map<number, Promise<Space>>();
+  private readonly creatingRestoreWindows = new Set<Promise<unknown>>();
+  private readonly restoringWindows = new Set<number>();
   private readonly windows = new Map<number, Space>();
   private readonly tabs = new Map<number, SpaceTab>();
   private readonly closedSpaces = new Map<number, { error: ProtocolFailure; owner?: Agent }>();
@@ -189,9 +192,21 @@ export class SpaceRegistry {
 
   liveSpace(id: number) { return this.spaces.get(id); }
 
+  setRecording(tabId: number, recording: boolean) {
+    const tab = this.tabs.get(tabId);
+    if (tab) {
+      tab.recording = recording;
+      this.effects.overlayChanged(tabId);
+    }
+  }
+
   spaceInWindow(id: number) { return this.windows.get(id); }
 
-  isSpaceWindow(id: number) { return this.windows.has(id); }
+  isSpaceWindow(id: number) { return this.windows.has(id) || this.restoringWindows.has(id); }
+
+  async waitForRestoreWindowIds() {
+    await Promise.allSettled(this.creatingRestoreWindows);
+  }
 
   restoreCounter(id: unknown) {
     if (typeof id === 'number' && Number.isSafeInteger(id)) this.nextSpaceId = Math.max(this.nextSpaceId, id);
@@ -248,7 +263,9 @@ export class SpaceRegistry {
 
   forgetSaved(id: number) {
     integer(id, 'spaceId');
+    const saved = this.dormant.get(id);
     if (this.dormant.delete(id)) this.effects.changed();
+    return saved;
   }
 
   async restoreSaved(id: number, focused: boolean) {
@@ -259,13 +276,25 @@ export class SpaceRegistry {
     const existing = this.restoring.get(id);
     if (existing) return existing;
     const opening = (async () => {
-      const { windowId, tabs, known } = await openSavedWindow(saved, focused);
-      if (this.dormant.get(id) !== saved) {
-        await chrome.windows.remove(windowId).catch(() => undefined);
-        throw failure('SPACE_NOT_FOUND', `Saved Space ${id} was forgotten.`);
+      const created = chrome.windows.create({ url: 'about:blank', focused, type: 'normal' }).then((window) => {
+        if (window?.id === undefined) throw failure('INTERNAL', 'Chrome did not return the restored Space window.');
+        const windowId = window.id;
+        this.restoringWindows.add(windowId);
+        return { ...window, id: windowId };
+      }).finally(() => this.creatingRestoreWindows.delete(created));
+      this.creatingRestoreWindows.add(created);
+      const window = await created;
+      try {
+        const { tabs, known } = await restoreSavedTabs(saved, window);
+        if (this.dormant.get(id) !== saved) {
+          await chrome.windows.remove(window.id).catch(() => undefined);
+          throw failure('SPACE_NOT_FOUND', `Saved Space ${id} was forgotten.`);
+        }
+        this.dormant.delete(id);
+        return this.adoptSaved(saved, window.id, tabs, known);
+      } finally {
+        this.restoringWindows.delete(window.id);
       }
-      this.dormant.delete(id);
-      return this.adoptSaved(saved, windowId, tabs, known);
     })();
     this.restoring.set(id, opening);
     try {

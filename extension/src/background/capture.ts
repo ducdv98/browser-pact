@@ -42,16 +42,27 @@ export class Capture {
 
   async preview(tab: SpaceTab, agentControlled: boolean) {
     const { tabId, space, info } = tab;
+    if (space.closed || space.summary.userReason === 'takeover') return null;
     const url = info.url;
     if (!url || !/^(https?:\/\/|about:blank$)/i.test(url)) return null;
+    // Keep the cancellation signal from the same control state as the session choice.
+    const control = new AbortController();
+    const signal = AbortSignal.any([tab.lifetime.signal, tab.localDocument.signal, space.commands.signal,
+      control.signal, AbortSignal.timeout(2_000)]);
+    space.controlChanges.addEventListener('change', () => control.abort(), { once: true, signal });
     const stillActive = async () => {
-      const live = await chrome.tabs.get(tabId);
-      return !tab.lifetime.signal.aborted && live.windowId === space.windowId && live.active && live.url === url && !live.pendingUrl;
+      const live = await interruptible(chrome.tabs.get(tabId), signal);
+      return !signal.aborted && live.windowId === space.windowId && live.active && live.url === url && !live.pendingUrl;
     };
-    if (!await stillActive()) return null;
-    const signal = AbortSignal.any([tab.lifetime.signal, tab.localDocument.signal, space.commands.signal, AbortSignal.timeout(2_000)]);
-    const shot = await this.capture(tab, { tabId, preview: true }, signal, !agentControlled);
-    return await stillActive() ? `data:${shot.mimeType};base64,${shot.data}` : null;
+    try {
+      if (!await stillActive() || signal.aborted) return null;
+      const shot = await this.capture(tab, { tabId, preview: true }, signal, !agentControlled);
+      if (signal.aborted) return null;
+      if (!await stillActive() || signal.aborted) return null;
+      return `data:${shot.mimeType};base64,${shot.data}`;
+    } finally {
+      control.abort();
+    }
   }
 
   async capture(tab: SpaceTab, args: CaptureArgs, signal: AbortSignal, temporaryPreview = false) {

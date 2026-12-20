@@ -84,7 +84,6 @@ const SETTLE_SCRIPT = () => new Promise<boolean>((resolve) => {
 });
 
 export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine: Engine) {
-  const lastPoint = new Map<number, { x: number; y: number }>();
 
   /** A page that opens a JavaScript dialog is frozen until it is answered; give up on a page call once one is open. */
   async function unlessDialog<T>(tabId: number, promise: Promise<T>): Promise<T | undefined> {
@@ -248,10 +247,11 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
   async function clickTarget(tabId: number, resolved: Resolved, args: {
     button: 'left' | 'right' | 'middle'; clickCount: number; humanlike?: boolean; label?: string; mark?: boolean;
   }) {
-    const steps = stepsForClick(resolved.point, args.button, args.clickCount, args.humanlike ?? false, lastPoint.get(tabId));
+    const state = engine.tab(tabId);
+    const steps = stepsForClick(resolved.point, args.button, args.clickCount, args.humanlike ?? false, state.lastPointer);
     if (args.mark) steps[steps.length - 1].focus = { mark: true };
     await engine.inputBatch(tabId, steps, labelFor(args.label, 'Clicking'));
-    lastPoint.set(tabId, resolved.point);
+    state.lastPointer = resolved.point;
   }
 
   handle(definition('browser_snapshot'), async ({ tabId, scope, maxLines, root }) => {
@@ -281,9 +281,10 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
 
   handle(definition('browser_hover'), async ({ tabId, target, label }) => {
     const resolved = await engine.resolve(tabId, target, { force: true });
+    const state = engine.tab(tabId);
     await engine.inputBatch(tabId, [{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: resolved.point.x, y: resolved.point.y, button: 'none', buttons: 0 } }],
       labelFor(label, 'Hovering'));
-    lastPoint.set(tabId, resolved.point);
+    state.lastPointer = resolved.point;
     return { hovered: resolved.desc, at: { x: resolved.point.x, y: resolved.point.y } };
   });
 
@@ -441,8 +442,9 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       fail('ELEMENT_NOT_ACTIONABLE', 'Drag events cannot reach a cross-site iframe, so this drag was not started. Use browser_evaluate or click-based controls inside that frame.');
     }
     const { pointer, native } = buildDragPaths(from.point, to.point);
+    const state = engine.tab(args.tabId);
     const result = await engine.inputBatch(args.tabId, [...pointer, ...native], labelFor(args.label, 'Dragging'), 15_000);
-    lastPoint.set(args.tabId, to.point);
+    state.lastPointer = to.point;
     return { dragged: from.desc, to: to.desc, kind: result.kind ?? 'pointer' };
   }));
 

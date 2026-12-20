@@ -1,4 +1,4 @@
-import { clampDockPosition, clampFraction, defaultDockPosition, dockView, tuckFor } from './dock.ts';
+import { clampDockPosition, clampFraction, defaultDockPosition, dockRevealMs, dockView, dockVisibility, tuckFor } from './dock.ts';
 import type { DockPosition, DockState } from './dock.ts';
 import type { OverlayRequest } from './overlay-messages.ts';
 
@@ -9,7 +9,8 @@ function button(label: string) {
   return element;
 }
 
-export function createDock(send: (request: OverlayRequest) => void) {
+export function createDock(send: (request: OverlayRequest) => void, isAgentInput: (event: Event) => boolean,
+    inputArmed: () => boolean) {
   const element = document.createElement('aside');
   element.className = 'dock';
   element.dataset.testid = 'dock';
@@ -33,9 +34,16 @@ export function createDock(send: (request: OverlayRequest) => void) {
   content.append(heading, line2, controls);
   const tab = button('Controls');
   tab.dataset.testid = 'dock-tab';
-  element.append(grip, content, tab);
+  const rec = document.createElement('span');
+  rec.textContent = 'REC';
+  rec.className = 'rec';
+  rec.hidden = true;
+  element.append(grip, content, tab, rec);
 
   let view: ReturnType<typeof dockView> | undefined;
+  let controlState: DockState['control'] | undefined;
+  let recording = false;
+  let revealTimer: number | undefined;
   let position = defaultDockPosition;
   let drag: { id: number; offsetX: number; offsetY: number; original: DockPosition; moved: boolean } | undefined;
 
@@ -60,15 +68,31 @@ export function createDock(send: (request: OverlayRequest) => void) {
     send({ type: 'position', position });
   }
 
+  function updateVisibility() {
+    const { hidden, recordingMark } = dockVisibility(recording, revealTimer !== undefined);
+    if (hidden) cancelDrag();
+    element.hidden = hidden;
+    rec.hidden = !recordingMark;
+    if (!hidden) place();
+  }
+
+  function setRecording(active: boolean) {
+    if (active === recording) return;
+    recording = active;
+    clearTimeout(revealTimer);
+    revealTimer = undefined;
+    updateVisibility();
+  }
+
   tab.addEventListener('click', (event) => {
-    if (!event.isTrusted) return;
+    if (!event.isTrusted || isAgentInput(event)) return;
     position = { ...position, tucked: null };
     place();
     save();
   });
 
   grip.addEventListener('pointerdown', (event) => {
-    if (!event.isTrusted || !event.isPrimary || event.button !== 0) return;
+    if (!event.isTrusted || inputArmed() || isAgentInput(event) || !event.isPrimary || event.button !== 0) return;
     const rect = element.getBoundingClientRect();
     drag = { id: event.pointerId, offsetX: event.clientX - rect.left, offsetY: event.clientY - rect.top, original: position, moved: false };
     grip.setPointerCapture(event.pointerId);
@@ -84,7 +108,7 @@ export function createDock(send: (request: OverlayRequest) => void) {
 
   // Follow the active pointer across the viewport even when Chrome drops capture.
   window.addEventListener('pointermove', (event) => {
-    if (!event.isTrusted || event.pointerId !== drag?.id) return;
+    if (!event.isTrusted || inputArmed() || isAgentInput(event) || event.pointerId !== drag?.id) return;
     if (!(event.buttons & 1)) {
       cancelDrag();
       return;
@@ -100,7 +124,7 @@ export function createDock(send: (request: OverlayRequest) => void) {
     place();
   }, true);
   window.addEventListener('pointerup', (event) => {
-    if (!event.isTrusted || event.pointerId !== drag?.id) return;
+    if (!event.isTrusted || inputArmed() || isAgentInput(event) || event.pointerId !== drag?.id) return;
     event.stopImmediatePropagation();
     event.preventDefault();
     const { moved } = drag;
@@ -115,7 +139,7 @@ export function createDock(send: (request: OverlayRequest) => void) {
     save();
   }, true);
   window.addEventListener('pointercancel', (event) => {
-    if (event.isTrusted && event.pointerId === drag?.id) cancelDrag();
+    if (event.isTrusted && !inputArmed() && !isAgentInput(event) && event.pointerId === drag?.id) cancelDrag();
   }, true);
   window.addEventListener('blur', cancelDrag);
 
@@ -123,6 +147,17 @@ export function createDock(send: (request: OverlayRequest) => void) {
     element,
     place,
     cancelDrag,
+    setRecording,
+    revealRecording() {
+      if (!recording) return;
+      const wasHidden = revealTimer === undefined;
+      clearTimeout(revealTimer);
+      revealTimer = window.setTimeout(() => {
+        revealTimer = undefined;
+        updateVisibility();
+      }, dockRevealMs);
+      if (wasHidden) updateVisibility();
+    },
     dragging(event: Event) {
       return event instanceof PointerEvent && drag?.id === event.pointerId;
     },
@@ -132,9 +167,11 @@ export function createDock(send: (request: OverlayRequest) => void) {
       place();
     },
     render(state: DockState) {
+      setRecording(state.recording === true);
       const next = dockView(state);
-      if (JSON.stringify(view) === JSON.stringify(next)) return;
-      const swap = view?.line1 !== next.line1;
+      const swap = controlState !== state.control || view?.line1 !== next.line1;
+      controlState = state.control;
+      if (!swap && JSON.stringify(view) === JSON.stringify(next)) return;
       const buttonsChanged = view?.buttons.join() !== next.buttons.join();
       view = next;
       mark.textContent = next.mark ?? '';
@@ -145,7 +182,7 @@ export function createDock(send: (request: OverlayRequest) => void) {
         controls.replaceChildren(...next.buttons.map((action) => {
           const control = button(action);
           control.addEventListener('click', (event) => {
-            if (event.isTrusted) send({ type: 'action', action });
+            if (event.isTrusted && !isAgentInput(event)) send({ type: 'action', action });
           });
           return control;
         }));
@@ -175,8 +212,9 @@ export const overlayStyles = `
     pointer-events: none !important;
   }
   :host::backdrop { pointer-events: none !important; background: transparent !important; }
-  :host([data-capture]) :not(.blocker) { visibility: hidden !important; }
+  :host([data-capture]) :not(.blocker, .modal-probe) { visibility: hidden !important; }
   .blocker { position: absolute; inset: 0; pointer-events: auto; touch-action: none; }
+  .modal-probe { position: absolute; z-index: 1; inset: 0; pointer-events: auto; }
   .dock {
     color-scheme: light dark;
     position: absolute;
@@ -199,6 +237,7 @@ export const overlayStyles = `
   }
   .dock.tucked { padding: 3px; }
   .heading { display: flex; gap: 6px; font-weight: 650; }
+  .rec { color: light-dark(#b91c1c, #fca5a5); font-weight: 650; }
   .line2 { overflow-wrap: anywhere; max-width: 320px; }
   .controls { display: flex; flex-wrap: wrap; gap: 4px; }
   .controls:not(:empty) { margin-top: 5px; }

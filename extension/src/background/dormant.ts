@@ -9,10 +9,8 @@ export function expireDormant<T extends Pick<SavedSpace, 'windowId' | 'dormantSi
     windowId !== null || dormantSince === undefined || now - dormantSince < lifetimeMs);
 }
 
-export async function openSavedWindow(saved: SavedSpace, focused: boolean) {
-  const window = await chrome.windows.create({ url: 'about:blank', focused, type: 'normal' });
-  const windowId = window?.id;
-  if (windowId === undefined) throw failure('INTERNAL', 'Chrome did not return the restored Space window.');
+export async function restoreSavedTabs(saved: SavedSpace, window: chrome.windows.Window & { id: number }) {
+  const windowId = window.id;
   try {
     const firstId = window?.tabs?.[0]?.id;
     if (firstId === undefined) throw failure('INTERNAL', 'Chrome did not return the restored Space tab.');
@@ -31,7 +29,7 @@ export async function openSavedWindow(saved: SavedSpace, focused: boolean) {
     const active = [...known].find(([, tab]) => tab.active)?.[0] ?? firstId;
     await chrome.tabs.update(active, { active: true });
     const tabs = await chrome.tabs.query({ windowId });
-    return { windowId, tabs, known };
+    return { tabs, known };
   } catch (error) {
     await chrome.windows.remove(windowId).catch(() => undefined);
     throw error;

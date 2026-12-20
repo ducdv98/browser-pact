@@ -39,6 +39,7 @@ export interface FrameInfo {
 }
 
 export interface TabState {
+  lastPointer?: { x: number; y: number };
   tabId: number;
   refs: SnapshotRefs;
   net: Map<string, NetRecord>;

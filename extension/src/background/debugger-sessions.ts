@@ -1,3 +1,4 @@
+import { shieldActive } from '../../../shared/control.ts';
 import { isLocalUrl } from '../../../shared/local-url.ts';
 import type { JsonObject } from '../../../shared/protocol.ts';
 import type { ProtocolFailure } from '../../../shared/protocol-error.ts';
@@ -96,16 +97,19 @@ export class DebuggerSessions {
       if (tabId === undefined) return;
       const session = this.sessions.get(tabId);
       const tab = session?.tab ?? this.previewTargets.get(tabId);
-      if (reason === 'canceled_by_user' && tab?.info.url) this.dismissedPreviews.set(tab, tab.info.url);
-      if (!session) return;
-      session.attached = false;
-      session.detachReason = reason;
-      this.sessions.delete(tabId);
-      const { space } = session.tab;
+      if (!tab) return;
+      const { space } = tab;
       const commands = space.commands.signal;
-      if (reason === 'canceled_by_user' && (space.summary.control === 'AGENT_CONTROL' || space.summary.control === 'AGENT_PAUSED')) {
-        registry.personControl(space, { type: 'HUMAN_TAKEOVER' });
+      if (session) {
+        session.attached = false;
+        session.detachReason = reason;
+        this.sessions.delete(tabId);
       }
+      if (reason === 'canceled_by_user') {
+        if (tab.info.url) this.dismissedPreviews.set(tab, tab.info.url);
+        if (!space.closed && shieldActive(space.summary)) registry.personControl(space, { type: 'HUMAN_TAKEOVER' });
+      }
+      if (!session) return;
       session.controller.abort(commands.reason
         ?? failure('DEBUGGER_DETACHED', 'Chrome detached the debugger. Check the tab, then retry once.'));
       if (!session.tab.local && !session.tab.blockedLocal) {
@@ -135,6 +139,7 @@ export class DebuggerSessions {
     const { tabId } = tab;
     const cleanup = this.detaching.get(tabId);
     if (cleanup) await cleanup;
+    signal.throwIfAborted();
     const current = await this.inspect(tab);
     const preview = this.previewing.get(tabId);
     if (preview) {
@@ -185,8 +190,9 @@ export class DebuggerSessions {
 
   async withPreview<T>(tab: SpaceTab, signal: AbortSignal, capture: (command: PreviewCommand) => Promise<T>) {
     const { tabId } = tab;
-    const pending = this.previewing.get(tabId);
-    if (pending) await interruptible(pending, signal);
+    let pending: Promise<void> | undefined;
+    while ((pending = this.previewing.get(tabId))) await interruptible(pending, signal);
+    signal.throwIfAborted();
     const { promise, resolve } = Promise.withResolvers<void>();
     this.previewing.set(tabId, promise);
     const destination = target(tabId);
@@ -194,6 +200,7 @@ export class DebuggerSessions {
     try {
       const cleanup = this.detaching.get(tabId);
       if (cleanup) await interruptible(cleanup, signal);
+      signal.throwIfAborted();
       const current = await this.inspect(tab);
       signal.throwIfAborted();
       if (protectedPage(current.url) || protectedPage(current.pendingUrl)) {
@@ -365,7 +372,14 @@ export class DebuggerSessions {
       if (typeof child !== 'string' || info?.type !== 'iframe') return;
       const ready = this.initializeChild(session, child);
       session.children.set(child, { ready, targetId: typeof info.targetId === 'string' ? info.targetId : undefined });
-      void ready.then(() => {
+      void ready.then(async () => {
+        // The Agent clears its frame map on debugger-attached. Publish that root
+        // notification before announcing any children Chrome auto-attached.
+        try {
+          await session.ready;
+        } catch {
+          return;
+        }
         if (!session.controller.signal.aborted && !session.tab.local && session.children.has(child)) {
           this.registry.emit(space, { type: 'cdp', tabId, sessionId, method, params }, session.owner);
         }

@@ -26,10 +26,11 @@ export function registerPersonControls(registry: SpaceRegistry, recovered: Promi
   const overlays = new Map<number, Set<chrome.runtime.Port>>();
 
   function stateFor(tabId: number): DockState | null {
-    const summary = registry.byTab(tabId)?.space.summary;
-    if (!summary) return null;
+    const tab = registry.byTab(tabId);
+    if (!tab) return null;
+    const { summary } = tab.space;
     const { control, ownerConnected, userReason, actionRequired, ownerName, statusText, error } = summary;
-    return { control, ownerConnected, userReason, actionRequired, ownerName, statusText, error };
+    return { control, ownerConnected, userReason, actionRequired, ownerName, statusText, error, recording: tab.recording };
   }
 
   function dockAction(tabId: number, action: DockAction) {

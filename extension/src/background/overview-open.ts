@@ -3,7 +3,8 @@ import type { SpaceRegistry } from './spaces.ts';
 
 const focusHistoryKey = 'overviewWindowFocusHistory';
 
-export function registerOverviewOpen(registry: SpaceRegistry, recovered: Promise<unknown>) {
+export function registerOverviewOpen(registry: Pick<SpaceRegistry, 'isSpaceWindow'>, recovered: Promise<unknown>,
+    waitForRestoreWindowIds?: () => Promise<void>) {
   const url = chrome.runtime.getURL(OVERVIEW_PAGE);
   const focusHistory = new Set<number>();
   const historyLoaded = chrome.storage.session.get(focusHistoryKey).then((stored) => {
@@ -47,6 +48,7 @@ export function registerOverviewOpen(registry: SpaceRegistry, recovered: Promise
   async function open() {
     await Promise.all([recovered, historyLoaded]);
     const windows = await chrome.windows.getAll({ populate: true, windowTypes: ['normal', 'popup'] });
+    await waitForRestoreWindowIds?.();
     const ordinary = windows.filter((window): window is chrome.windows.Window & { id: number } =>
       window.id !== undefined && !registry.isSpaceWindow(window.id));
     const lastFocused = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => undefined);
@@ -58,6 +60,7 @@ export function registerOverviewOpen(registry: SpaceRegistry, recovered: Promise
       || recency(b) - recency(a) || lastAccess(b) - lastAccess(a));
 
     for (const window of ordinary) {
+      if (registry.isSpaceWindow(window.id)) continue;
       const overview = window.tabs?.find((tab) => tab.url === url || tab.pendingUrl === url);
       if (overview?.id === undefined) continue;
       try {

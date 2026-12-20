@@ -31,7 +31,7 @@ const rows = {
   idle: { label: 'Idle / No agent', line: (space) => activeTab(space)?.title ?? '', primary: 'open' },
 } satisfies Record<string, CardRow>;
 
-export type OverviewSpace = SpaceSummary & { lastActivityAt?: number };
+export type OverviewSpace = SpaceSummary & { lastActivityAt?: number; address?: string };
 
 export function activeTab(space: SpaceSummary) {
   return space.tabs.find((tab) => tab.active);
@@ -82,7 +82,7 @@ export function cardModel(space: OverviewSpace, now = Date.now()) {
     secondary: row.secondary,
     primaryAction: cardActions[row.primary],
     secondaryActions: row.secondary ? [cardActions[row.secondary]] : [],
-    address: hostAndPath(activeTab(space)?.url),
+    address: space.address ?? hostAndPath(activeTab(space)?.url),
     agent: space.owner === null ? 'No agent' : agentLabel(space.ownerName).label,
     activitySeconds: Math.max(0, Math.floor((now - (space.lastActivityAt ?? space.createdAt)) / 1_000)),
   };

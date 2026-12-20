@@ -22,14 +22,13 @@ shadow.append(blocker);
 if (field) shadow.append(field.canvas);
 const cursor = topFrame ? createAgentCursor() : undefined;
 if (cursor) shadow.append(cursor.element);
-const dock = topFrame ? createDock(send) : undefined;
-if (dock) shadow.append(dock.element);
-
 const gate = createGate({
   host, blocker,
   reply: (id, result) => send({ type: 'gate-reply', id, result }),
   claim: (nonce) => send({ type: 'claimed', nonce }),
 });
+const dock = topFrame ? createDock(send, gate.isAgentInput, () => gate.armed) : undefined;
+if (dock) shadow.append(dock.element);
 let state: DockState | null = null;
 let shield = false;
 let connection: chrome.runtime.Port | undefined;
@@ -65,14 +64,28 @@ function expire() {
 }
 
 function targetsDock(event: Event) {
-  if (!dock || event.target !== host) return false;
+  if (!dock) return false;
+  let target: Node = host;
+  for (let root = target.getRootNode(); root instanceof ShadowRoot; root = target.getRootNode()) target = root.host;
+  if (event.target !== target) return false;
   const point = event instanceof MouseEvent ? event
     : event instanceof TouchEvent ? event.changedTouches[0] : undefined;
   return dock.element.contains(point ? shadow.elementFromPoint(point.clientX, point.clientY) : shadow.activeElement);
 }
 
 function filterInput(event: Event) {
-  if (!shield || !event.isTrusted) return;
+  if (!event.isTrusted) return;
+  if (event instanceof PointerEvent && event.pointerType === 'mouse'
+    && (event.type === 'pointermove' || event.type === 'pointerover') && !gate.armed && !gate.isAgentInput(event)) {
+    dock?.revealRecording();
+  }
+  const overDock = targetsDock(event);
+  if (overDock && gate.isAgentInput(event)) {
+    event.stopImmediatePropagation();
+    if (event.type !== 'pointerdown') event.preventDefault();
+    return;
+  }
+  if (!shield) return;
   if (performance.now() >= leaseUntil) {
     // A busy page can starve the heartbeat; only a dead runtime or port means the worker is gone.
     if (alive()) renewLease();
@@ -82,7 +95,7 @@ function filterInput(event: Event) {
       return;
     }
   }
-  if (dock?.dragging(event) || targetsDock(event)) return;
+  if (dock?.dragging(event) || overDock) return;
   if (gate.admits(event)) return;
   event.stopImmediatePropagation();
   // A cancelled pointerdown would make Chrome hold back the Agent's mousedown too.
@@ -91,14 +104,57 @@ function filterInput(event: Event) {
 
 for (const type of inputEvents) window.addEventListener(type, filterInput, { capture: true, passive: false });
 
-function raise() {
-  if (!state || (!shield && !dock) || !document.documentElement) return;
-  const fullscreen = document.fullscreenElement ?? document.documentElement;
-  const modal = Array.from(fullscreen.querySelectorAll('dialog:modal')).at(-1);
-  const parent = modal ?? fullscreen;
+function raiseInto(parent: Element) {
   if (host.parentElement !== parent) parent.append(host);
   if (host.matches(':popover-open')) host.hidePopover();
   host.showPopover();
+}
+
+let observed = new WeakSet<ShadowRoot>();
+let shadowListeners: AbortController | undefined;
+const observerOptions = { subtree: true, childList: true, attributes: true, attributeFilter: ['src', 'srcdoc', 'open'] };
+
+function collectModals(root: Element | ShadowRoot, modals: Element[]) {
+  if (root instanceof Element && root.matches('dialog:modal')) modals.push(root);
+  modals.push(...root.querySelectorAll('dialog:modal'));
+  const visitShadow = (element: Element) => {
+    if (element === host || !(element instanceof HTMLElement)) return;
+    const shadowRoot = chrome.dom.openOrClosedShadowRoot(element);
+    if (!shadowRoot) return;
+    if (!observed.has(shadowRoot)) {
+      observer.observe(shadowRoot, observerOptions);
+      shadowListeners ??= new AbortController();
+      shadowRoot.addEventListener('focusin', checkShadowFocus, { capture: true, signal: shadowListeners.signal });
+      observed.add(shadowRoot);
+    }
+    collectModals(shadowRoot, modals);
+  };
+  if (root instanceof Element) visitShadow(root);
+  for (const element of root.querySelectorAll('*')) visitShadow(element);
+}
+
+function raise() {
+  if (!state || (!shield && !dock) || !document.documentElement) return;
+  const fullscreen = document.fullscreenElement ?? document.documentElement;
+  const modals: Element[] = [];
+  collectModals(document.documentElement, modals);
+  if (modals.length < 2) {
+    raiseInto(modals[0] ?? fullscreen);
+  } else {
+    // Only descendants of the active modal are hit-testable. Probe the top
+    // layer because DOM order and the last focused element can both differ.
+    const probe = document.createElement('div');
+    probe.className = 'modal-probe';
+    shadow.append(probe);
+    try {
+      for (const modal of modals.reverse()) {
+        raiseInto(modal);
+        if (shadow.elementFromPoint(0, 0) === probe) break;
+      }
+    } finally {
+      probe.remove();
+    }
+  }
   dock?.place();
 }
 
@@ -128,13 +184,26 @@ const observer = new MutationObserver((records) => {
       }
     }
     for (const node of record.addedNodes) {
-      if (node instanceof Element && node !== host) removeForeignFrames(node);
+      if (node instanceof Element && node !== host) {
+        removeForeignFrames(node);
+        const modals: Element[] = [];
+        collectModals(node, modals);
+        if (modals.length) repair = true;
+      }
     }
   }
   if (repair) raise();
 });
 
 document.addEventListener('fullscreenchange', raise);
+function checkShadowFocus(event: Event) {
+  // A newly attached shadow root can open a modal before the observer sees it.
+  if (!state || !(event.target instanceof HTMLElement) || event.target === host) return;
+  const root = chrome.dom.openOrClosedShadowRoot(event.target);
+  if (!root || observed.has(root)) return;
+  queueMicrotask(raise);
+}
+document.addEventListener('focusin', checkShadowFocus, true);
 document.addEventListener('toggle', (event) => {
   if (event.target === host) {
     if (!host.matches(':popover-open')) raise();
@@ -160,13 +229,17 @@ function setState(next: DockState | null) {
     field?.setVisible(true);
     cursor?.setVisible(true);
     observer.disconnect();
+    observed = new WeakSet();
+    shadowListeners?.abort();
+    shadowListeners = undefined;
     dock?.cancelDrag();
+    dock?.setRecording(false);
     host.remove();
     return;
   }
   if (entering) {
     if (dock) send({ type: 'position-get' });
-    observer.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['src', 'srcdoc', 'open'] });
+    observer.observe(document, observerOptions);
     removeForeignFrames(document);
   }
   if (shield || dock) {
@@ -235,7 +308,10 @@ function connect() {
       } else reply();
       return;
     }
-    if (message.type !== 'state') return gate.handle(message);
+    if (message.type !== 'state') {
+      if (message.type === 'gate-arm' && message.inert) dock?.cancelDrag();
+      return gate.handle(message);
+    }
     clearTimeout(expiry);
     if (message.state) {
       leaseUntil = performance.now() + HEARTBEAT_MS;

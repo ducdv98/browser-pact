@@ -239,7 +239,7 @@ const recovered = checkpoint.recover(() => browserStarting).catch((error) => {
 });
 void recovered.then(badge.changed);
 const overviewFeed = registerOverviewFeed(registry, recovered, capture);
-registerOverviewOpen(registry, recovered);
+registerOverviewOpen(registry, recovered, () => registry.waitForRestoreWindowIds());
 registerOverviewActions(registry, recovered);
 registerOverviewApi(registry, checkpoint, recovered);
 const notifyHandoff = registerHandoffNotice(registry, recovered);

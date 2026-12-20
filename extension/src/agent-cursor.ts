@@ -82,6 +82,24 @@ export function createAgentCursor() {
     label.hidden = !text;
     label.textContent = text?.slice(0, 60) ?? '';
     if (text) {
+      if (!position && driving()) {
+        let focused = document.activeElement;
+        while (focused instanceof HTMLElement) {
+          const inner = chrome.dom.openOrClosedShadowRoot(focused)?.activeElement;
+          if (!inner) break;
+          focused = inner;
+        }
+        const rect = focused?.getBoundingClientRect();
+        const point = focused !== document.body && rect?.width && rect.height
+          ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+          : { x: innerWidth / 2, y: innerHeight / 2 };
+        target = position = {
+          x: Math.max(0, Math.min(innerWidth - 1, point.x)),
+          y: Math.max(0, Math.min(innerHeight - 1, point.y)),
+        };
+        place();
+        sync();
+      }
       labelTimer = window.setTimeout(() => label.classList.add('fading'), 2600);
     }
   }

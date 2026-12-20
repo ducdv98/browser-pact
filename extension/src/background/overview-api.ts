@@ -23,9 +23,16 @@ export function registerOverviewApi(registry: SpaceRegistry, checkpoint: Checkpo
         case 'restore':
           await registry.restoreSaved(spaceId, true);
           break;
-        case 'forget':
-          registry.forgetSaved(spaceId);
-          break;
+        case 'forget': {
+          const saved = registry.forgetSaved(spaceId);
+          try {
+            await checkpoint.flush();
+          } catch (error) {
+            if (saved) registry.saveDormant(saved, Date.now());
+            throw error;
+          }
+          return { ok: true };
+        }
         case 'assign':
           await registry.assign(spaceId, agentKey);
           break;

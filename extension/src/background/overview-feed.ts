@@ -1,5 +1,6 @@
 import { shieldActive } from '../../../shared/control.ts';
 import type { BrowserIdentity, JsonObject } from '../../../shared/protocol.ts';
+import { activeTab, hostAndPath } from '../overview/cards.ts';
 import { OVERVIEW_PORT, isOverviewSender } from '../overview/messages.ts';
 import type { OverviewRequest, OverviewUpdate } from '../overview/messages.ts';
 import type { Capture } from './capture.ts';
@@ -28,7 +29,14 @@ export function registerOverviewFeed(registry: SpaceRegistry, recovered: Promise
   function state(): OverviewUpdate {
     return {
       type: 'state', brokerConnected, browser, version, update,
-      spaces: Array.from(registry.liveSpaces(), (space) => ({ ...registry.snapshot(space), lastActivityAt: space.lastActivityAt })),
+      spaces: Array.from(registry.liveSpaces(), (space) => {
+        const snapshot = registry.snapshot(space);
+        return {
+          ...snapshot, lastActivityAt: space.lastActivityAt,
+          address: hostAndPath(activeTab(snapshot)?.url),
+          tabs: snapshot.tabs.map(({ url: _url, ...tab }) => tab),
+        };
+      }),
       savedSpaces: registry.listSaved(),
     };
   }

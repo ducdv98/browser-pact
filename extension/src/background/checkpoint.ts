@@ -2,6 +2,7 @@ import { reclaimForSave } from '../../../shared/reclaim.ts';
 import { readCheckpoint, serializeCheckpoint } from './checkpoint-model.ts';
 import type { SavedSpace } from './checkpoint-model.ts';
 import { DebuggerSessions } from './debugger-sessions.ts';
+import { failure } from './failure.ts';
 import { decideRecovery } from './recovery.ts';
 import type { SpaceRegistry } from './spaces.ts';
 
@@ -18,21 +19,24 @@ export class Checkpoint {
   }
 
   async recover(isBrowserStartup = () => false) {
+    let publishReloadEpoch = false;
     try {
       await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
       const [{ spaceEpoch }, { spaceCheckpoint }] = await Promise.all([
         chrome.storage.session.get('spaceEpoch'), chrome.storage.local.get('spaceCheckpoint'),
       ]);
       const checkpoint = readCheckpoint(spaceCheckpoint);
-      const canReconcile = typeof spaceEpoch === 'string' && !!spaceEpoch;
-      // Session storage is also cleared on extension reload. Only a reload may
-      // validate old ids against the current windows without a session epoch.
-      this.epoch = canReconcile ? spaceEpoch : crypto.randomUUID();
-      if (!canReconcile) await chrome.storage.session.set({ spaceEpoch: this.epoch });
+      const browserStartup = isBrowserStartup();
+      const canReconcile = !browserStartup && typeof spaceEpoch === 'string' && !!spaceEpoch;
+      // Keep using match-based recovery across interrupted reloads until the
+      // reconciled checkpoint is durable and its epoch can be published.
+      const reloadEpoch = !canReconcile && !browserStartup ? checkpoint?.epoch : undefined;
+      this.epoch = canReconcile ? spaceEpoch : reloadEpoch ?? crypto.randomUUID();
+      if (!canReconcile && !reloadEpoch) await chrome.storage.session.set({ spaceEpoch: this.epoch });
       if (!checkpoint) return;
       this.registry.restoreCounter(checkpoint.nextSpaceId);
       const liveWindows = new Map<number, chrome.windows.Window>();
-      if (!isBrowserStartup() && (!canReconcile || checkpoint.epoch === this.epoch)) {
+      if (!browserStartup && checkpoint.epoch === this.epoch) {
         await Promise.all(checkpoint.spaces.map(async ({ windowId }) => {
           if (windowId === null) return;
           const live = await chrome.windows.get(windowId, { populate: true }).catch(() => undefined);
@@ -41,7 +45,7 @@ export class Checkpoint {
       }
       const decisions = decideRecovery({
         saved: checkpoint.spaces, liveWindows: [...liveWindows.values()], storedEpoch: checkpoint.epoch,
-        currentEpoch: { epoch: !canReconcile && !isBrowserStartup() ? checkpoint.epoch : this.epoch, canReconcile },
+        currentEpoch: { epoch: this.epoch, canReconcile },
       });
       const now = Date.now();
       for (const [index, saved] of checkpoint.spaces.entries()) {
@@ -55,6 +59,7 @@ export class Checkpoint {
       }
       this.registry.expireSaved(now);
       this.changed();
+      publishReloadEpoch = reloadEpoch !== undefined;
     } finally {
       try {
         await DebuggerSessions.detachStale().catch(() => undefined);
@@ -62,23 +67,28 @@ export class Checkpoint {
       } finally {
         this.ready = true;
         await this.flush();
+        if (publishReloadEpoch) await chrome.storage.session.set({ spaceEpoch: this.epoch });
       }
     }
   }
 
   changed() {
     this.dirty = true;
-    void this.flush();
+    if (this.ready && !this.writing) void this.flush().catch((error) => console.warn('Space checkpoint write failed', error));
   }
 
-  flush() {
-    if (!this.ready || !this.epoch || !this.dirty) return this.writing;
+  async flush() {
+    if (!this.dirty) return this.writing;
+    if (!this.ready || !this.epoch) throw failure('INTERNAL', 'The Space checkpoint is unavailable.');
     this.writing ??= Promise.resolve().then(async () => {
       try {
         while (this.dirty) {
           this.dirty = false;
           await this.save();
         }
+      } catch {
+        this.dirty = true;
+        throw failure('INTERNAL', 'Could not save the Space checkpoint.');
       } finally {
         this.writing = undefined;
       }
@@ -98,6 +108,6 @@ export class Checkpoint {
       };
     });
     const model = serializeCheckpoint({ version: 1, epoch: this.epoch, nextSpaceId, spaces: [...saved, ...dormant] });
-    await chrome.storage.local.set({ spaceCheckpoint: model }).catch(() => undefined);
+    await chrome.storage.local.set({ spaceCheckpoint: model });
   }
 }

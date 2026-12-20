@@ -1,7 +1,13 @@
 import type { SpaceSummary } from '../../shared/protocol.ts';
 
 export type DockState = Pick<SpaceSummary, 'control' | 'ownerConnected' | 'userReason' | 'actionRequired'
-  | 'ownerName' | 'statusText' | 'error'>;
+  | 'ownerName' | 'statusText' | 'error'> & { recording?: boolean };
+
+export const dockRevealMs = 2_000;
+
+export function dockVisibility(recording: boolean, revealed: boolean) {
+  return { hidden: recording && !revealed, recordingMark: recording && revealed };
+}
 
 export const dockActions = ['Take over', 'Pause', 'Resume', 'Stop', 'Give back', 'Side panel', 'Dismiss'] as const;
 export type DockAction = typeof dockActions[number];
