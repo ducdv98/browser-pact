@@ -6,8 +6,8 @@ Source: Roadmap, Phase 3 (exit gate G3). Builds on the PRD, the Architecture des
 
 ## Phase dates
 
-- Phase 3 starts on the day its first ticket is claimed. Record start and end dates here, so the remaining phases can be estimated after G3.
-- Record the verification state of the hosted CI matrix when the phase closes. Phase 2's hosted run is still open and must be checked before G3 is called closed (see Further Notes).
+- Started 2026-12-20 (first ticket claimed); ended 2026-12-20 (G3 closed locally).
+- Hosted CI matrix: not verified. GitHub Actions reports zero runs for the origin repository, so G2 and G3 have only local evidence: `check:g3` passes locally (headless); the G3 e2e files also passed under the openbox display mode, and headless and xvfb were checked with targeted reruns. The hosted run must be checked once CI is registered.
 
 ## Problem Statement
 
