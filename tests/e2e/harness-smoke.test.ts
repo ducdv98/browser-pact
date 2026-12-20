@@ -31,7 +31,7 @@ test('a Person and two Agents use the isolated stack and it shuts down cleanly',
         assert.deepEqual(listed.find((tool) => tool.name === name)?.inputSchema, expected, name);
       }
     }
-    assert.equal(await harness.callTool(0, 'spaces_list'), 'INTERNAL: Not implemented in this build.');
+    assert.equal(await harness.callTool(0, 'browser_snapshot', { tabId: 1 }), 'INTERNAL: Not implemented in this build.');
 
     const page = await harness.person.open(harness.urls.main);
     const button = 'document.querySelector("button")';

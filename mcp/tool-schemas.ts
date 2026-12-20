@@ -29,7 +29,7 @@ export const tools = [
   tool('spaces_list', {},
     'List all Spaces and their owners, control states, and tabs. Also returns your agent key and name and the connected browser’s key and name.'),
   tool('spaces_create', {
-    name: textLength(80, 1),
+    name: z.string().min(1, 'Space name must not be empty.').max(80),
     url: z.string().optional(),
   }, 'Create an unfocused Space with one tab and return its summary and tabId. Choose a unique name of 1–80 Unicode code points. Local URLs are refused.'),
   tool('spaces_close', { spaceId },

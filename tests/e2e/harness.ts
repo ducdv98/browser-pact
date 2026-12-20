@@ -110,23 +110,12 @@ async function stopBroker(directory: string) {
   throw new HarnessError(`Broker process ${pid} is still present after teardown`);
 }
 
-async function connectBroker(chrome: ChromePipe, directory: string, signal: AbortSignal) {
-  // The empty service worker leaves this native connection to the harness.
-  const panel = await chrome.open(`chrome-extension://${EXTENSION_ID}/panel.html`, signal);
-  await panel.evaluate(`(() => {
-    const port = chrome.runtime.connectNative(${JSON.stringify(NATIVE_HOST_NAME)});
-    globalThis.brokerPort = port;
-    port.onDisconnect.addListener(() => {
-      globalThis.brokerError = chrome.runtime.lastError?.message ?? 'Broker disconnected';
-    });
-  })()`, signal);
+async function waitForBroker(directory: string, signal: AbortSignal) {
   while (true) {
-    const error = await panel.evaluate<string | undefined>('globalThis.brokerError', signal);
-    if (error) throw new Error(error);
     const pid = await readBrokerPid(directory);
     if (pid && (await readFile(join(directory, 'broker.log'), 'utf8')).includes('Broker ready\n')) {
       if (!signalProcess(pid)) throw new Error('Broker exited during setup');
-      return { pid, panel };
+      return pid;
     }
     await delay(25, undefined, { signal });
   }
@@ -196,7 +185,8 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
     }
 
     let extensionId: string;
-    let broker: Awaited<ReturnType<typeof connectBroker>>;
+    let brokerPid: number;
+    let panel: Awaited<ReturnType<ChromePipe['open']>>;
     try {
       await chrome.send('Browser.getVersion', {}, undefined, startSignal);
       ({ id: extensionId } = await chrome.send<{ id: string }>(
@@ -208,7 +198,8 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
       for (const path of options.fixtureExtensions ?? []) {
         await chrome.send('Extensions.loadUnpacked', { path }, undefined, startSignal);
       }
-      broker = await connectBroker(chrome, directory, startSignal);
+      brokerPid = await waitForBroker(directory, startSignal);
+      panel = await chrome.open(`chrome-extension://${EXTENSION_ID}/panel.html`, startSignal);
     } catch (error) {
       if (startSignal.aborted) {
         throw new Error(`Chrome setup timed out after ${startTimeout} ms`, { cause: error });
@@ -233,15 +224,15 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
     }
     // An Agent may take time to initialize after the browser and broker start.
     await chrome.send('Browser.getVersion');
-    if (!signalProcess(broker.pid)) throw new Error('Broker exited during setup');
+    if (!signalProcess(brokerPid)) throw new Error('Broker exited during setup');
     for (const pid of agentPids) {
       if (!signalProcess(pid)) throw new Error('Agent exited during setup');
     }
 
     setup = false;
     return await run({
-      extensionId, directory, urls: site.urls, agents: clients, person: createPerson(chrome, broker.panel),
-      pids: { chrome: chrome.pid, broker: broker.pid, agents: agentPids },
+      extensionId, directory, urls: site.urls, agents: clients, person: createPerson(chrome, panel),
+      pids: { chrome: chrome.pid, broker: brokerPid, agents: agentPids },
       async callTool(index, name, args = {}) {
         const agent = clients[index];
         if (!agent) throw new RangeError(`No Agent at index ${index}`);

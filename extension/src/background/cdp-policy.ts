@@ -1,3 +1,4 @@
+import { isLocalUrl, LOCAL_URL_MESSAGE } from '../../../shared/local-url.ts';
 import type { ErrorCode } from '../../../shared/protocol.ts';
 import { CDP_KNOWN_METHODS } from './cdp-known-methods.ts';
 
@@ -76,12 +77,6 @@ function deny(method: string, reason: string): never {
 
 function isObject(value: unknown): value is Params {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isLocalUrl(value: unknown): boolean {
-  if (typeof value !== 'string') return false;
-  const url = value.replace(/[\t\r\n]/g, '').replace(/^[\u0000-\u0020]+/, '');
-  return /^(?:(?:view-source|filesystem|blob):[\u0000-\u0020]*)*(?:file|externalfile):/i.test(url);
 }
 
 function isTraceCategory(value: unknown): value is string {
@@ -273,7 +268,7 @@ export function checkCdpPolicy(method: unknown, params: unknown, currentTabUrl: 
   if (deniedDomains.has(domain)) deny(method, 'every method acts on the profile or browser');
 
   if (method === 'Page.navigate' && isLocalUrl(params.url)) {
-    fail('BAD_REQUEST', 'Local pages are unavailable to agents. Serve a local folder over http instead.');
+    fail('BAD_REQUEST', LOCAL_URL_MESSAGE);
   }
   let checkedParams = method === 'Tracing.start' ? checkTracing(params) : params;
 

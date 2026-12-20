@@ -27,6 +27,9 @@ export function createPerson(chrome: ChromePipe, browserPage: Awaited<ReturnType
     tabsInWindow(windowId: number) {
       return browserPage.evaluate<chrome.tabs.Tab[]>(`chrome.tabs.query(${JSON.stringify({ windowId })})`);
     },
+    window(windowId: number) {
+      return browserPage.evaluate<chrome.windows.Window>(`chrome.windows.get(${JSON.stringify(windowId)})`);
+    },
     async open(url: string) {
       const page = await chrome.open(url);
       const mouse = (type: string, point: Point, buttons: number, button = 'left') => (
