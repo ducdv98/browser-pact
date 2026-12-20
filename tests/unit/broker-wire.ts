@@ -74,7 +74,7 @@ async function* lines(socket: Socket): AsyncGenerator<Message> {
 
 async function* nativeFrames(output: Readable): AsyncGenerator<Message> {
   let pending = Buffer.alloc(0);
-  for await (const chunk of output) {
+  for await (const chunk of output.iterator({ destroyOnReturn: false })) {
     pending = Buffer.concat([pending, chunk]);
     while (pending.length >= 4) {
       const size = pending.readUInt32LE(0);
@@ -100,6 +100,10 @@ async function receive(messages: AsyncGenerator<Message>, type?: string): Promis
 
 export function nativePeer(output: Readable, input: Writable) {
   const messages = nativeFrames(output);
+  // Drain unread native messages at shutdown so the child can emit close.
+  input.once('finish', () => {
+    void messages.return(undefined).then(() => output.resume());
+  });
   // A broker can exit while stdin still has a write queued.
   let writeError: Error | undefined;
   input.on('error', (error: Error) => { writeError = error; });

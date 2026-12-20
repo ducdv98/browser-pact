@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-// @ts-expect-error Phase 1 provides extension/src/background/cdp-policy.ts.
 import { CDP_POLICY_KEYS } from '../../extension/src/background/cdp-policy.ts';
 
 const expected = {

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { CDP_KNOWN_METHODS } from '../../extension/src/background/cdp-known-methods.ts';
-// @ts-expect-error Phase 1 provides extension/src/background/cdp-policy.ts.
 import { checkCdpPolicy } from '../../extension/src/background/cdp-policy.ts';
 
 const tabUrl = 'https://shop.example.test/cart';
