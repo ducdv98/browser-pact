@@ -45,9 +45,10 @@ export class Capture {
       })).result?.value as number[] | undefined;
       const dpr = Number(page?.[0] ?? 1) || 1;
       const zoom = Number(visual.scale ?? 1) || 1;
+      const sessionRatio = dpr;
       const viewport = { width: Math.round(page?.[1] ?? visual.clientWidth), height: Math.round(page?.[2] ?? visual.clientHeight) };
       const format = preview ? 'jpeg' : args.format ?? 'png';
-      const params: JsonObject = { format, fromSurface: true };
+      const params: JsonObject = { format };
       if ((format === 'jpeg' || format === 'webp') && (args.quality !== undefined || preview)) params.quality = preview ? 55 : args.quality!;
       let outputScale = args.hiDpi && !preview ? dpr : 1;
       if (zoom !== 1 && !args.clip && !args.fullPage && !preview) {
@@ -64,13 +65,9 @@ export class Capture {
       } else {
         clip = { x: clip.x + (visual.pageX ?? 0), y: clip.y + (visual.pageY ?? 0), width: clip.width, height: clip.height };
       }
-      // `scale` multiplies the device-pixel size, so dividing by the ratio gives CSS pixels.
-      const scale = preview ? Math.min(1, PREVIEW_WIDTH / clip.width) / dpr : outputScale / dpr;
-      if (zoom !== 1 && !args.clip && !args.fullPage && !preview) {
-        delete params.clip;
-      } else {
-        params.clip = { ...clip, scale };
-      }
+      // Chrome multiplies `scale` by the ratio this session emulates, so divide it out to get the size asked for.
+      const scale = (preview ? Math.min(1, PREVIEW_WIDTH / clip.width) : outputScale) / sessionRatio;
+      params.clip = { ...clip, scale };
       const shot = await command('Page.captureScreenshot', params);
       if (typeof shot.data !== 'string') throw failure('CDP_ERROR', 'Chrome returned no image.');
       return {

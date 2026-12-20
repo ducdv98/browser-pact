@@ -8,6 +8,8 @@ import type { Resolved, TabState } from './engine.ts';
 import { chordSteps, keyDescriptor } from './keys.ts';
 import { declaration, elementState, expression, focusDeps, focusElement, focusReport } from './page-scripts.ts';
 import { tools } from './tool-schemas.ts';
+import { mergeEmulation } from './emulation.ts';
+import type { Emulation } from './emulation.ts';
 import { buildDragPaths } from '../shared/drag-paths.ts';
 import { mkdir, open as openFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -450,6 +452,36 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     };
     const withImage = savedTo === undefined || args.inline === true;
     return new Blocks([...(withImage ? [{ type: 'image' as const, data: shot.data, mimeType: shot.mimeType }] : []), json(meta)]);
+  });
+
+  handle(definition('browser_emulate'), async ({ tabId, reset, ...request }) => {
+    const state = await engine.ensureTab(tabId);
+    if (reset) {
+      state.emulation = undefined;
+    } else {
+      try { state.emulation = mergeEmulation(state.emulation, request); } catch (error) { fail('BAD_REQUEST', (error as Error).message); }
+    }
+    await engine.applyEmulation(state);
+    await engine.evaluate(tabId, 'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))', { awaitPromise: true }).catch(() => undefined);
+    return { emulation: (state.emulation ?? null) as Emulation | null as unknown as JsonObject };
+  });
+
+  handle(definition('browser_intercept'), async (args) => {
+    const state = await engine.ensureTab(args.tabId);
+    if (args.action === 'list') return { rules: state.rules as unknown as JsonObject[] };
+    if (args.action === 'add') {
+      if (!args.urlPattern) fail('BAD_REQUEST', 'Pass urlPattern to add a rule.');
+      const id = `rule-${++state.ruleCounter}`;
+      state.rules.push({ id, urlPattern: args.urlPattern, block: args.block, status: args.status, body: args.body, contentType: args.contentType, headers: args.headers });
+    } else if (args.action === 'remove') {
+      const before = state.rules.length;
+      state.rules = state.rules.filter((rule) => rule.id !== args.ruleId && rule.urlPattern !== args.urlPattern);
+      if (state.rules.length === before) fail('BAD_REQUEST', 'No rule matches that ruleId or urlPattern.');
+    } else {
+      state.rules = [];
+    }
+    await engine.applyRules(state);
+    return { rules: state.rules as unknown as JsonObject[] };
   });
 
   handle(definition('browser_dialog'), async ({ tabId, accept, promptText }) => {

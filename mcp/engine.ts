@@ -10,6 +10,8 @@ import { ambiguousTarget, checkSelectorSyntax, coveredTarget, notFoundTarget, re
 import type { TargetError } from './selector-errors.ts';
 import { buildSnapshot, createSnapshotRefs } from './snapshot.ts';
 import type { DomInfo, SnapshotDocument, SnapshotRefs } from './snapshot.ts';
+import { emulationCommands, matchRule } from './emulation.ts';
+import type { Emulation, InterceptRule } from './emulation.ts';
 
 export const NETWORK_LIMIT = 400;
 export const CONSOLE_LIMIT = 400;
@@ -52,6 +54,11 @@ export interface TabState {
   popups: number[];
   controlChanged: number;
   extra: Map<string, unknown>;
+  emulation?: Emulation;
+  rules: InterceptRule[];
+  control?: string;
+  applying?: Promise<void>;
+  ruleCounter: number;
 }
 
 export function fail(code: ErrorCode, message: string, data?: JsonObject): never {
@@ -114,7 +121,7 @@ export class Engine {
     if (!state) {
       state = {
         tabId, refs: createSnapshotRefs(), net: new Map(), console: [], events: [], frameSessions: new Map(),
-        navigations: 0, sameDocument: 0, popups: [], controlChanged: 0, extra: new Map(),
+        navigations: 0, sameDocument: 0, popups: [], controlChanged: 0, extra: new Map(), rules: [], ruleCounter: 0,
       };
       this.tabs.set(tabId, state);
     }
@@ -126,10 +133,25 @@ export class Engine {
       case 'cdp': this.onCdp(event.tabId, event.sessionId, event.method, event.params); break;
       case 'debugger-attached': {
         const state = this.tabs.get(event.tabId);
+        if (state) { state.enabled = undefined; state.frameSessions.clear(); void this.reapply(state); }
+        break;
+      }
+      case 'debugger-detached': {
+        const state = this.tabs.get(event.tabId);
         if (state) { state.enabled = undefined; state.frameSessions.clear(); }
         break;
       }
       case 'tab-closed': this.tabs.delete(event.tabId); break;
+      case 'control':
+        for (const tab of event.space.tabs) {
+          const state = this.tabs.get(tab.tabId);
+          if (!state) continue;
+          const returned = event.space.control === 'AGENT_CONTROL' && state.control !== undefined && state.control !== 'AGENT_CONTROL';
+          state.control = event.space.control;
+          // Emulation and interception are lifted while the Person drives; put them back when control returns.
+          if (returned) void this.reapply(state);
+        }
+        break;
       default: break;
     }
   }
@@ -233,15 +255,66 @@ export class Engine {
         state.dialog = { type: p.type, message: p.message, defaultPrompt: p.defaultPrompt, url: p.url };
         break;
       case 'Page.javascriptDialogClosed': state.dialog = undefined; break;
+      case 'Fetch.requestPaused': void this.onPaused(state, sessionId, p); break;
       case 'Target.attachedToTarget':
         if (p.targetInfo?.type === 'iframe' && typeof p.sessionId === 'string') {
           state.frameSessions.set(String(p.targetInfo.targetId), { sessionId: p.sessionId, parentId: p.targetInfo.parentFrameId });
+          if (state.rules.length) {
+            void this.cdp(state.tabId, 'Fetch.enable', { patterns: state.rules.map((rule) => ({ urlPattern: rule.urlPattern, requestStage: 'Request' })) }, p.sessionId).catch(() => undefined);
+          }
         }
         break;
       case 'Target.detachedFromTarget':
         for (const [frame, session] of state.frameSessions) if (session.sessionId === p.sessionId) state.frameSessions.delete(frame);
         break;
       default: break;
+    }
+  }
+
+  private async onPaused(state: TabState, sessionId: string | undefined, p: Record<string, any>) {
+    const rule = matchRule(state.rules, p.request.url);
+    const send = (method: string, params: JsonObject) => this.cdp(state.tabId, method, params, sessionId).catch(() => undefined);
+    if (p.responseStatusCode !== undefined || p.responseErrorReason !== undefined) {
+      await send('Fetch.continueResponse', { requestId: p.requestId });
+    } else if (!rule) {
+      await send('Fetch.continueRequest', { requestId: p.requestId });
+    } else if (rule.block) {
+      await send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'BlockedByClient' });
+    } else {
+      const headers = { ...(rule.contentType ? { 'Content-Type': rule.contentType } : {}), ...rule.headers };
+      await send('Fetch.fulfillRequest', {
+        requestId: p.requestId, responseCode: rule.status ?? 200,
+        responseHeaders: Object.entries(headers).map(([name, value]) => ({ name, value })),
+        body: Buffer.from(rule.body ?? '').toString('base64'),
+      });
+    }
+  }
+
+  /** Sends the emulation and interception the tab should have, to the tab and each cross-site frame. */
+  reapply(state: TabState): Promise<void> {
+    if (!state.emulation && !state.rules.length) return Promise.resolve();
+    const run = async () => {
+      await this.ensureTab(state.tabId);
+      await this.applyEmulation(state);
+      await this.applyRules(state);
+    };
+    state.applying = (state.applying ?? Promise.resolve()).then(run, run).catch(() => undefined);
+    return state.applying;
+  }
+
+  async applyEmulation(state: TabState) {
+    for (const { method, params } of emulationCommands(state.emulation)) await this.cdp(state.tabId, method, params);
+  }
+
+  async applyRules(state: TabState) {
+    const sessions = [undefined, ...[...state.frameSessions.values()].map((entry) => entry.sessionId)];
+    for (const sessionId of sessions) {
+      if (!state.rules.length) await this.cdp(state.tabId, 'Fetch.disable', {}, sessionId).catch(() => undefined);
+      else {
+        await this.cdp(state.tabId, 'Fetch.enable', {
+          patterns: state.rules.map((rule) => ({ urlPattern: rule.urlPattern, requestStage: 'Request' })),
+        }, sessionId).catch(() => undefined);
+      }
     }
   }
 
