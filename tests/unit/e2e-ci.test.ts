@@ -121,10 +121,48 @@ test('G0 mode checks required files even when they are absent and retries ordina
   const result = run(['--g0', '--retry']);
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stdout, /isolation\.test\.ts.+feature missing/);
-  assert.equal(result.stdout.match(/close-space\.test\.ts.+harness error.+missing/g)?.length, 1);
+  assert.equal(result.stdout.match(/close-space\.test\.ts.+harness error.+missing/g)?.length, 2);
   assert.match(result.stdout, /Flaky e2e file tests\/e2e\/smoke\.test\.ts/);
   assert.equal(readFileSync(visits, 'utf8'), 'isolation\nsmoke\nsmoke\n');
   const report = globSync('isolation.test.ts/**/test.log', { cwd: logs });
   assert.equal(report.length, 1);
   assert.match(readFileSync(join(logs, report[0]), 'utf8'), /feature missing/);
+});
+
+test('G0 reruns the gate once and reports a recovered file as flaky', (t) => {
+  const { addFile, run, summary, visits, logs } = fixture(t);
+  addFile('isolation', `test('checks space creation', () => {
+    if (!existsSync('retried')) {
+      writeFileSync('retried', '');
+      throw Object.assign(new Error('Chrome setup failed on first attempt'), { name: 'HarnessError' });
+    }
+    throw Object.assign(new Error('INTERNAL: Not implemented in this build.'), { placeholderReply: true });
+  });`);
+
+  const result = run(['--g0', '--retry', 'isolation.test.ts']);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(readFileSync(visits, 'utf8'), 'isolation\nisolation\n');
+  assert.match(result.stdout, /harness error.+Chrome setup failed on first attempt/);
+  assert.match(result.stdout, /feature missing/);
+  assert.match(result.stdout, /::warning::Flaky e2e file tests\/e2e\/isolation\.test\.ts/);
+  assert.match(readFileSync(summary, 'utf8'), /Flaky.+tests\/e2e\/isolation\.test\.ts/);
+  const reports = globSync('isolation.test.ts/**/test.log', { cwd: logs });
+  assert.equal(reports.length, 2);
+  const output = reports.map((file) => readFileSync(join(logs, file), 'utf8')).join('\n');
+  assert.match(output, /harness error.+Chrome setup failed on first attempt/);
+  assert.match(output, /feature missing/);
+});
+
+test('G0 still fails when the retry encounters a harness error', (t) => {
+  const { addFile, run, summary, visits } = fixture(t);
+  addFile('isolation', `test('checks space creation', () => {
+    throw Object.assign(new Error('Chrome setup still failed'), { name: 'HarnessError' });
+  });`);
+
+  const result = run(['--g0', '--retry', 'isolation.test.ts']);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(readFileSync(visits, 'utf8'), 'isolation\nisolation\n');
+  assert.equal(result.stdout.match(/harness error.+Chrome setup still failed/g)?.length, 2);
+  assert.doesNotMatch(result.stdout, /::warning::Flaky/);
+  assert.throws(() => readFileSync(summary), { code: 'ENOENT' });
 });

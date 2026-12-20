@@ -91,15 +91,7 @@ function parseType(annotation: string, path: string, commonTypes: CommonTypes): 
   }
 
   const { minimum, maximum } = limits ? range(limits) : {};
-  if (type === 'string') {
-    return {
-      type,
-      minLength: minimum === undefined ? undefined : Math.ceil(minimum / 2),
-      maxLength: maximum,
-      'x-utf16-minLength': minimum,
-      'x-utf16-maxLength': maximum,
-    };
-  }
+  if (type === 'string') return { type, minLength: minimum, maxLength: maximum };
   return { type: type === 'number' ? 'number' : 'integer', minimum, maximum };
 }
 
@@ -160,6 +152,9 @@ function parseSpecification(markdown: string) {
   const instructions = /^### Agent instructions\r?\n[\s\S]*?^```text\r?\n([\s\S]*?)\r?\n^```$/m.exec(section)?.[1];
   if (instructions === undefined) diagnostics.push('Agent instructions: missing text block');
 
+  const lengthUnit = /^.*\bString length limits count ([^.\r\n]+)\./m.exec(section)?.[1];
+  compare('MCP tools', 'string length unit', 'Unicode code points', lengthUnit);
+
   const commonTypes = new Map<string, string>();
   const common = /Common parameter types: (.*?) are (strings|integers|numbers|booleans); a \*\*(\w+)\*\* is an? (string|integer|number|boolean)\b/.exec(section);
   if (common) {
@@ -195,7 +190,7 @@ function parseSpecification(markdown: string) {
   return { instructions, schemas };
 }
 
-const attributes = {
+const attributes: Readonly<Record<string, string>> = {
   type: 'type', default: 'default', enum: 'enum', const: 'allowed value', pattern: 'pattern',
   minimum: 'minimum', maximum: 'maximum',
   exclusiveMinimum: 'exclusive minimum', exclusiveMaximum: 'exclusive maximum',
@@ -203,7 +198,11 @@ const attributes = {
   minLength: 'minimum code points', maxLength: 'maximum code points',
   'x-utf16-minLength': 'minimum UTF-16 units', 'x-utf16-maxLength': 'maximum UTF-16 units',
   minProperties: 'minimum properties', maxProperties: 'maximum properties',
-} satisfies Partial<Record<keyof Schema, string>>;
+};
+const specialKeywords = new Set([
+  '$schema', '$ref', '$defs', 'properties', 'required', 'items', 'additionalProperties',
+  'propertyNames', 'anyOf', 'title', 'description', 'examples', '$comment',
+]);
 
 function compare(path: string, setting: string, expected: unknown, actual: unknown) {
   if (!isDeepStrictEqual(expected, actual)) {
@@ -226,14 +225,16 @@ function compareSchemas(path: string, expectedRoot: Schema, actualRoot: Schema) 
     if (ancestors.some(([left, right]) => left === expected && right === actual)) return;
     const next = [...ancestors, [expected, actual] as [Schema, Schema]];
 
-    for (const key of Object.keys(attributes) as (keyof typeof attributes)[]) {
+    const keywords = new Set([...Object.keys(expected), ...Object.keys(actual)]);
+    for (const key of keywords) {
+      if (specialKeywords.has(key)) continue;
       const value = (schema: Schema) => {
         if (key === 'enum') return schema.enum?.toSorted();
         if (schema.type === 'integer' && key === 'minimum' && schema.minimum === Number.MIN_SAFE_INTEGER) return undefined;
         if (schema.type === 'integer' && key === 'maximum' && schema.maximum === Number.MAX_SAFE_INTEGER) return undefined;
         return schema[key];
       };
-      compare(location, attributes[key], value(expected), value(actual));
+      compare(location, attributes[key] ?? key, value(expected), value(actual));
     }
 
     const expectedProps = expected.properties ?? {};

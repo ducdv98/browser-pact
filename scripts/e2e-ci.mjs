@@ -83,7 +83,7 @@ for (const file of chosen) {
     continue;
   }
   start = performance.now();
-  if (!checkG0 && values.retry && runFile(file, false)) {
+  if (values.retry && runFile(file, checkG0)) {
     measured[file] = Math.ceil(performance.now() - start);
     const escaped = file.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
     console.log(`::warning::Flaky e2e file ${escaped} passed on retry`);

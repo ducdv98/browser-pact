@@ -1,18 +1,8 @@
 import { z } from 'zod';
 
 function textLength(maximum: number, minimum = 0) {
-  // Publish compatible code-point bounds, then enforce the exact UTF-16 bounds.
-  const string = minimum ? z.string().min(Math.ceil(minimum / 2)) : z.string();
-  return string.max(maximum)
-    .refine((value) => value.length >= minimum && value.length <= maximum, {
-      error: minimum
-        ? `Expected ${minimum}–${maximum} UTF-16 units`
-        : `Expected at most ${maximum} UTF-16 units`,
-    })
-    .meta({
-      'x-utf16-minLength': minimum || undefined,
-      'x-utf16-maxLength': maximum,
-    });
+  const string = minimum ? z.string().min(minimum) : z.string();
+  return string.max(maximum);
 }
 
 const tabId = z.int();
@@ -41,19 +31,19 @@ export const tools = [
   tool('spaces_create', {
     name: textLength(80, 1),
     url: z.string().optional(),
-  }, 'Create an unfocused Space with one tab and return its summary and tabId. Choose a unique name of 1–80 UTF-16 units. Local URLs are refused.'),
+  }, 'Create an unfocused Space with one tab and return its summary and tabId. Choose a unique name of 1–80 Unicode code points. Local URLs are refused.'),
   tool('spaces_close', { spaceId },
     'Close your Space and its agent-opened tabs. When the Space contains tabs opened by the person, release it and keep their tabs. Returns whether it closed or released and may include kept tabs, open tabs, or a note.'),
   tool('spaces_switch', { spaceId },
     'Focus the Space window. Returns whether the switch succeeded and may include a note.'),
   tool('spaces_rename', { spaceId, name: textLength(80, 1) },
-    'Rename the Space with a unique name of 1–80 UTF-16 units and return its summary.'),
+    'Rename the Space with a unique name of 1–80 Unicode code points and return its summary.'),
   tool('space_claim', { spaceId },
     'Claim a Space only when the person asks. A Space the person took over cannot be claimed.'),
   tool('space_release', { spaceId },
     'Give up ownership of this Space and leave its tabs open for the person.'),
   tool('space_handoff', { spaceId, reason: textLength(200) },
-    'Unblock the person’s input and show “Need your action” in the Dock with a reason of up to 200 UTF-16 units.'),
+    'Unblock the person’s input and show “Need your action” in the Dock with a reason of up to 200 Unicode code points.'),
   tool('space_resume', { spaceId },
     'Resume control after your own hand-off.'),
   tool('space_wait_for_control', {
@@ -61,9 +51,9 @@ export const tools = [
     timeoutMs: z.int().min(0).max(600_000).default(60_000),
   }, 'Wait up to timeoutMs for control without claiming the Space. Returns inControl and the Space.'),
   tool('space_status', { spaceId, text: textLength(120) },
-    'Set the Space status shown in the Dock and Overview, up to 120 UTF-16 units. Returns ok.'),
+    'Set the Space status shown in the Dock and Overview, up to 120 Unicode code points. Returns ok.'),
   tool('space_mark_error', { spaceId, message: textLength(300) },
-    'Show a failure on the Space, up to 300 UTF-16 units, and return its summary.'),
+    'Show a failure on the Space, up to 300 Unicode code points, and return its summary.'),
 
   tool('browser_tabs', {
     action: z.enum(['list', 'new', 'close', 'select', 'adopt']),
@@ -229,7 +219,7 @@ export const tools = [
     timeoutMs: z.int().min(1000).max(600_000).default(120_000),
     maxSteps: z.int().min(1).max(5000).default(1000),
     ...snapshotOpts,
-  }, 'Run a script file or up to 100,000 UTF-16 units of inline script using the browser script API. Pass optional JSON args. A failed run includes a snapshot unless paused.'),
+  }, 'Run a script file or up to 100,000 Unicode code points of inline script using the browser script API. Pass optional JSON args. A failed run includes a snapshot unless paused.'),
   tool('browser_report', {
     tabId,
     action: z.enum(['start', 'step', 'note', 'update', 'get', 'export']),

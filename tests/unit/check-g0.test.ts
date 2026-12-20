@@ -66,7 +66,7 @@ test('the gate reports planned module failures and failures against the placehol
       throw Object.assign(new Error('INTERNAL: Not implemented in this build.'), { placeholderReply: true });
     });
     test('space creation assertion', () => {
-      try { assert.equal('string', 'object'); }
+      try { assert.match('INTERNAL: Not implemented in this build.', /^NOT_OWNER:/); }
       catch (error) { throw Object.assign(error, { placeholderReply: true }); }
     });
   `);
@@ -118,4 +118,19 @@ test('the gate rejects harness errors, missing or skipped files, and unexpected 
   assert.match(output, /skipped scope case.+harness error.+display unavailable/);
   assert.match(output, /close-space\.test\.ts.+harness error.+passed unexpectedly/);
   assert.match(output, /local-files\.test\.ts.+harness error.+file is missing/);
+});
+
+test('the gate fails on an unrelated assertion after a placeholder reply', (t) => {
+  const { cases, run } = fixture(t);
+  const isolation = 'tests/e2e/isolation.test.ts';
+  cases(isolation, `
+    test('unrelated assertion', () => {
+      try { assert.equal(0, 1, 'expected the tab to be open'); }
+      catch (error) { throw Object.assign(error, { placeholderReply: true }); }
+    });
+  `);
+
+  const { status, output } = run(isolation);
+  assert.equal(status, 1, output);
+  assert.match(output, /unrelated assertion.+harness error.+expected the tab to be open/);
 });

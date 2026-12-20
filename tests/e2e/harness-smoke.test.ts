@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { access, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { z } from 'zod';
 import { tools } from '../../mcp/tool-schemas.ts';
-import { EXTENSION_ID } from '../../shared/identity.ts';
+import { EXTENSION_ID, STATE_FOLDER_ENV } from '../../shared/identity.ts';
 import { HarnessError, withHarness } from './harness.ts';
 
 const specification = await readFile(
@@ -96,9 +96,18 @@ test('a taken test-site port reports a harness error and releases the earlier li
 
 test('Chrome startup times out, stops the process and retains its logs', async () => {
   const fixture = await mkdtemp(join(tmpdir(), 'harness-smoke-timeout-'));
+  const previousTemp = process.env.TMPDIR;
   try {
+    const longTemp = join(fixture, 'long-tmpdir-'.repeat(8));
+    await mkdir(longTemp);
+    process.env.TMPDIR = longTemp;
     const chrome = join(fixture, 'chrome');
-    await writeFile(chrome, '#!/bin/sh\necho "Waiting for Chrome ($$)" >&2\nexec sleep 60\n', { mode: 0o700 });
+    await writeFile(chrome, [
+      '#!/bin/sh',
+      'echo "Waiting for Chrome ($$)" >&2',
+      `echo "Broker socket: $${STATE_FOLDER_ENV}/run/broker.sock" >&2`,
+      'exec sleep 60',
+    ].join('\n'), { mode: 0o700 });
     const logs = join(fixture, 'logs');
     await assert.rejects(withHarness({ env: {
       E2E_CHROME_BIN: chrome, E2E_CHROME_START_TIMEOUT_MS: '250', E2E_LOG_DIR: logs,
@@ -109,11 +118,16 @@ test('Chrome startup times out, stops the process and retains its logs', async (
     });
     const [failure] = await readdir(logs);
     const output = await readFile(join(logs, failure, 'chrome.log'), 'utf8');
-    const stalled = output.match(/^Waiting for Chrome \((\d+)\)\n$/);
+    const stalled = output.match(/^Waiting for Chrome \((\d+)\)$/m);
     assert.ok(stalled, output);
     assert.throws(() => process.kill(Number(stalled[1]), 0), { code: 'ESRCH' });
+    const socket = output.match(/^Broker socket: (.+)$/m)?.[1];
+    assert.ok(socket, output);
+    assert.ok(Buffer.byteLength(socket) < 100, `Broker socket path exceeds the byte budget: ${socket}`);
     await access(join(logs, failure, 'broker.log'));
   } finally {
+    if (previousTemp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previousTemp;
     await rm(fixture, { recursive: true, force: true });
   }
 });

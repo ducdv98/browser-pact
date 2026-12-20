@@ -1,11 +1,17 @@
-import assert from 'node:assert/strict';
+import assert, { AssertionError } from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { withHarness } from './harness.ts';
 
 type Harness = Parameters<Parameters<typeof withHarness>[1]>[0];
 
 export function toolResult<T extends object>(result: unknown): T {
-  assert.ok(result !== null && typeof result === 'object', `Expected a successful tool result, received ${String(result)}`);
+  if (result === null || typeof result !== 'object') {
+    throw new AssertionError({
+      actual: result, expected: 'a successful tool result',
+      message: `Expected a successful tool result, received ${String(result)}`,
+      stackStartFn: toolResult,
+    });
+  }
   return result as T;
 }
 

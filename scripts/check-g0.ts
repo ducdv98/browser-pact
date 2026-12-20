@@ -4,9 +4,9 @@ import { resolve } from 'node:path';
 import { run } from 'node:test';
 import type { TestEvent } from 'node:test/reporters';
 import { parseArgs } from 'node:util';
+import { isPlaceholderFailure } from '../tests/e2e/placeholder.ts';
 import { g1E2eFiles, g1UnitFiles } from './g1-files.ts';
 
-const placeholderToolError = 'INTERNAL: Not implemented in this build.';
 const placeholderBrokerAssertion = 'Not implemented in this build. The broker did not serve its socket.';
 
 type TestError = Error & {
@@ -49,8 +49,7 @@ function classify(file: string, name: string, runnerError: TestError, stderr: st
   }
   const brokerAssertion = file === 'tests/unit/broker.test.ts' &&
     error.code === 'ERR_ASSERTION' && error.message === placeholderBrokerAssertion;
-  const toolFailure = g1E2eFiles.has(file) && error.placeholderReply &&
-    (error.code === 'ERR_ASSERTION' || error.message.includes(placeholderToolError));
+  const toolFailure = g1E2eFiles.has(file) && error.placeholderReply && isPlaceholderFailure(error);
   if (brokerAssertion || toolFailure) {
     return { ...failure, label: 'feature missing' };
   }

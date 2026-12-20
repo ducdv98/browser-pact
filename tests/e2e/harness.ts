@@ -10,6 +10,7 @@ import { startTestSite } from '../../test-site/server.ts';
 import type { SiteUrls } from '../../test-site/server.ts';
 import { ChromePipe } from './chrome-pipe.ts';
 import { createPerson } from './person.ts';
+import { isPlaceholderFailure, placeholderToolError } from './placeholder.ts';
 
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 const logFiles = ['chrome.log', 'broker.log'] as const;
@@ -146,7 +147,7 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
   let site: Awaited<ReturnType<typeof startTestSite>> | undefined;
   const clients: Client[] = [];
   let setup = true;
-  let placeholderReply = false;
+  let receivedPlaceholder = false;
   let failed = false;
   let failure: unknown;
 
@@ -160,7 +161,8 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
       throw new Error('The harness needs at least one Agent');
     }
 
-    const temporaryDirectory = await mkdtemp(join(tmpdir(), 'browser-pact-e2e-'));
+    // macOS can set TMPDIR to a path too long for the broker's Unix socket.
+    const temporaryDirectory = await mkdtemp('/tmp/bp-e2e-');
     directory = temporaryDirectory;
     await Promise.all(logFiles.map((file) => writeFile(join(temporaryDirectory, file), '')));
     const { profile, hostDir, env } = await makeEnvironment(temporaryDirectory);
@@ -248,14 +250,16 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
         if (!Array.isArray(reply.content)) throw new Error(`${name} returned no tool content`);
         const text = reply.content.find((part) => part.type === 'text')?.text;
         if (typeof text !== 'string') throw new Error(`${name} returned no text result`);
-        if (reply.isError && text === 'INTERNAL: Not implemented in this build.') placeholderReply = true;
+        if (reply.isError && text === placeholderToolError) receivedPlaceholder = true;
         return reply.isError ? text : JSON.parse(text);
       },
     });
   } catch (error) {
     failed = true;
     failure = setup ? new HarnessError(`E2E setup failed: ${String(error)}`, { cause: error }) : error;
-    if (placeholderReply && failure instanceof Error) Object.assign(failure, { placeholderReply: true });
+    if (receivedPlaceholder && failure instanceof Error && isPlaceholderFailure(failure)) {
+      Object.assign(failure, { placeholderReply: true });
+    }
     throw failure;
   } finally {
     const cleanup = await Promise.allSettled([
