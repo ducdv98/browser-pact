@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] Standards and spec review of the Phase 2 diff done and findings recorded
 - [ ] Hosted-matrix status for G2 recorded in the Phase 2 spec

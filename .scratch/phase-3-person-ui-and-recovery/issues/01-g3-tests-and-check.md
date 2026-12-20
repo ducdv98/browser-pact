@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] Every G3 file named in the spec exists and fails only because its feature is missing
 - [ ] New test-site pages exist and are served

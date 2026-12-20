@@ -1,6 +1,6 @@
 # Phase 3 — Person UI and recovery
 
-Status: ready-for-agent
+Status: resolved
 
 Source: Roadmap, Phase 3 (exit gate G3). Builds on the PRD, the Architecture design and the Technical specification (frozen for 1.0), and on Phase 2 (G2), which left the Automation engine, the Input gate, screenshot and preview capture, the Shield, a basic Dock and a minimal checkpoint in place.
 
