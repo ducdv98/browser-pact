@@ -11,6 +11,7 @@ import { checkedFailure, failure, string } from './failure.ts';
 import { TabOperations } from './tab-ops.ts';
 import { registerPersonControls } from './person-controls.ts';
 import { InputGate } from './input-gate.ts';
+import { Capture } from './capture.ts';
 import { OverlayChannel } from './overlay-channel.ts';
 
 const registry = new SpaceRegistry({
@@ -22,7 +23,7 @@ const registry = new SpaceRegistry({
 const debuggerSessions = new DebuggerSessions(registry);
 const checkpoint = new Checkpoint(registry);
 const channel = new OverlayChannel();
-const tabs = new TabOperations(registry, debuggerSessions, new InputGate(registry, debuggerSessions, channel));
+const tabs = new TabOperations(registry, debuggerSessions, new InputGate(registry, debuggerSessions, channel), new Capture(debuggerSessions, channel));
 let port: chrome.runtime.Port | undefined;
 let retry: ReturnType<typeof setTimeout> | undefined;
 let retryDelay = 1_000;
@@ -80,6 +81,7 @@ async function operate(agent: Agent, request: BrokerRequest) {
     case 'tabs.navigate': return tabs.navigate(agent, args);
     case 'cdp': return tabs.cdp(agent, args);
     case 'input.batch': return tabs.inputBatch(agent, args);
+    case 'screenshot': return tabs.screenshot(agent, args);
     case 'capabilities': return tabs.capabilities(agent, args.tabId);
     case 'tabs.list':
     case 'tabs.create':

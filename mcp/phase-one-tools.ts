@@ -61,12 +61,13 @@ async function waitForControl(broker: BrokerClient, spaceId: number, timeoutMs: 
   }
 }
 
-export function registerPhaseOne(handle: Register, broker: BrokerClient) {
+export function registerPhaseOne(handle: Register, broker: BrokerClient, onTab: (tabId: number) => Promise<void> | void = () => undefined) {
   const request = <Op extends Operation>(op: Op) => (args: OperationArgs[Op]) => broker.request(op, args);
 
   handle(definition('spaces_create'), async (args) => {
     rejectLocal(args.url);
     const space = await broker.request<SpaceSummary>('spaces.create', args);
+    await onTab(space.tabs[0].tabId);
     return { ...space, tabId: space.tabs[0].tabId };
   });
   handle(definition('spaces_list'), async () => {

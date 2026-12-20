@@ -39,8 +39,10 @@ function parseInput<Schema extends z.ZodType>(schema: Schema, input: unknown): z
   return parsed.data;
 }
 
-registerPhaseOne(handle, broker);
-registerPhaseTwo(handle, broker, new Engine(broker));
+const engine = new Engine(broker);
+// Watching a tab from its first moment lets the engine see requests that start before the first tool call.
+registerPhaseOne(handle, broker, async (tabId) => { await engine.ensureTab(tabId).catch(() => undefined); });
+registerPhaseTwo(handle, broker, engine);
 
 function toolError({ code, message }: ProtocolError): CallToolResult {
   return { isError: true, content: [{ type: 'text', text: `${code}: ${message}` }] };

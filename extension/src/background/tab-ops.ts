@@ -6,6 +6,7 @@ import { failure, integer, string } from './failure.ts';
 import { localFailure } from './local-file-guard.ts';
 import type { Agent, Space, SpaceRegistry, SpaceTab } from './spaces.ts';
 import type { InputGate } from './input-gate.ts';
+import type { Capture } from './capture.ts';
 
 function assertNavigationUrl(url: unknown) {
   string(url, 'URL');
@@ -62,9 +63,11 @@ export class TabOperations {
   private readonly debuggerSessions: DebuggerSessions;
 
   private readonly gate: InputGate;
+  private readonly capture: Capture;
 
-  constructor(registry: SpaceRegistry, debuggerSessions: DebuggerSessions, gate: InputGate) {
+  constructor(registry: SpaceRegistry, debuggerSessions: DebuggerSessions, gate: InputGate, capture: Capture) {
     this.gate = gate;
+    this.capture = capture;
     this.registry = registry;
     this.debuggerSessions = debuggerSessions;
   }
@@ -157,6 +160,10 @@ export class TabOperations {
         sessionId: args.sessionId, frameId: args.frameId, evaluate: args.evaluate, signal,
       }),
       { method: args.method, deadlineMs: args.deadlineMs });
+  }
+
+  screenshot(agent: Agent, args: OperationArgs['screenshot']) {
+    return this.onTab(agent, args.tabId, (tab, signal) => this.capture.capture(tab, args, signal), { method: 'screenshot', deadlineMs: 30_000 });
   }
 
   inputBatch(agent: Agent, args: OperationArgs['input.batch']) {

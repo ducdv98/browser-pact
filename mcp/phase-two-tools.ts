@@ -9,6 +9,10 @@ import { chordSteps, keyDescriptor } from './keys.ts';
 import { declaration, elementState, expression, focusDeps, focusElement, focusReport } from './page-scripts.ts';
 import { tools } from './tool-schemas.ts';
 import { buildDragPaths } from '../shared/drag-paths.ts';
+import { mkdir, open as openFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, resolve as resolvePath } from 'node:path';
+import { resolveStateFolder } from '../shared/identity.ts';
 import { isLocalUrl, LOCAL_URL_MESSAGE } from '../shared/local-url.ts';
 
 type Register = <Schema extends z.ZodType>(
@@ -403,6 +407,50 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     lastPoint.set(args.tabId, to.point);
     return { dragged: from.desc, to: to.desc, kind: result.kind ?? 'pointer' };
   }));
+
+  const INLINE_LIMIT = 700_000;
+  handle(definition('browser_screenshot'), async (args) => {
+    const { tabId } = args;
+    const state = await engine.ensureTab(tabId);
+    await settle(tabId, state);
+    let clip: { x: number; y: number; width: number; height: number } | undefined;
+    if (args.target !== undefined) {
+      const resolved = await engine.resolve(tabId, args.target, { force: true });
+      clip = resolved.box;
+      if (!clip || clip.width < 1 || clip.height < 1) fail('ELEMENT_NOT_ACTIONABLE', 'The element has no visible box to capture.');
+    }
+    const shot = await broker.request<{
+      data: string; mimeType: string; scale: number; viewport: { width: number; height: number }; fullPage: boolean; clip?: { width: number; height: number };
+    }>('screenshot', {
+      tabId, format: args.format, quality: args.quality, fullPage: args.fullPage, hiDpi: args.hiDpi,
+      includeOverlay: args.includeOverlay, ...(clip ? { clip } : {}),
+    });
+    const bytes = Buffer.from(shot.data, 'base64');
+    const extension = shot.mimeType.split('/')[1];
+    let savedTo: string | undefined;
+    if (args.path !== undefined) {
+      if (!isAbsolute(args.path)) fail('BAD_REQUEST', 'Pass an absolute path for the screenshot.');
+      savedTo = resolvePath(args.path);
+    } else if (bytes.length > INLINE_LIMIT && !args.inline) {
+      const folder = join(resolveStateFolder(homedir(), process.env), 'captures');
+      await mkdir(folder, { recursive: true, mode: 0o700 });
+      savedTo = join(folder, `capture-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${extension}`);
+    }
+    if (savedTo) {
+      await mkdir(dirname(savedTo), { recursive: true });
+      const handle = await openFile(savedTo, args.overwrite ? 'w' : 'wx', 0o600).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'EEXIST') fail('BAD_REQUEST', `${savedTo} already exists. Pass overwrite: true to replace it.`);
+        fail('BAD_REQUEST', `Could not write ${savedTo}: ${error.code ?? 'error'}.`);
+      });
+      try { await handle.chmod(0o600); await handle.writeFile(bytes); } finally { await handle.close(); }
+    }
+    const meta = {
+      mimeType: shot.mimeType, scale: shot.scale, bytes: bytes.length, ...(savedTo ? { savedTo } : {}),
+      viewport: shot.viewport, ...(shot.clip ? { clip: shot.clip } : {}), fullPage: shot.fullPage,
+    };
+    const withImage = savedTo === undefined || args.inline === true;
+    return new Blocks([...(withImage ? [{ type: 'image' as const, data: shot.data, mimeType: shot.mimeType }] : []), json(meta)]);
+  });
 
   handle(definition('browser_dialog'), async ({ tabId, accept, promptText }) => {
     const state = engine.tab(tabId);

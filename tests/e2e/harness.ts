@@ -174,7 +174,7 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
     const headless = settings.E2E_HEADLESS ?? (process.platform === 'linux' ? '1' : '0');
     const ozonePlatform = settings.E2E_OZONE_PLATFORM;
     const args = [
-      `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
+      `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging', '--silent-debugger-extension-api',
       '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
       '--password-store=basic', '--use-mock-keychain', '--disable-breakpad',
       '--disable-dev-shm-usage', '--enable-logging=stderr', '--window-size=1280,900',

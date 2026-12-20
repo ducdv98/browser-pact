@@ -49,6 +49,7 @@ export type GateRequest =
   | { type: 'gate-check'; id: number }
   | { type: 'gate-seen'; id: number }
   | { type: 'gate-reset'; id: number }
+  | { type: 'gate-hide'; id: number; hidden: boolean }
   | { type: 'cursor'; x: number; y: number; label?: string };
 
 export type GateReply = { type: 'gate-reply'; id: number; result?: unknown };

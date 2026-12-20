@@ -200,6 +200,10 @@ export function createGate(options: {
         options.reply(message.id, result);
         break;
       }
+      case 'gate-hide':
+        host.toggleAttribute('data-capture', message.hidden);
+        void paint().then(() => options.reply(message.id));
+        break;
       case 'gate-reset': seenSinceArm = 0; options.reply(message.id); break;
       case 'gate-seen': options.reply(message.id, { seenSinceArm, lateOverlay }); break;
       case 'gate-mark': {

@@ -94,6 +94,7 @@ export interface Resolved {
   disabled: boolean;
   tag: string;
   inFrame: boolean;
+  box?: { x: number; y: number; width: number; height: number };
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -257,7 +258,9 @@ export class Engine {
   ensureTab(tabId: number) {
     const state = this.tab(tabId);
     state.enabled ??= (async () => {
+      // Accessibility is switched on with the others so the page layout settles before the first action.
       await Promise.all(['Page', 'Network', 'Log', 'DOM'].map((domain) => this.cdp(tabId, `${domain}.enable`)));
+      await this.cdp(tabId, 'Accessibility.getFullAXTree', { depth: 0 }).catch(() => undefined);
       await this.cdp(tabId, 'Runtime.enable');
     })().catch((error) => { state.enabled = undefined; throw error; });
     return state.enabled.then(() => state);
@@ -413,6 +416,7 @@ export class Engine {
     return {
       point: { x: check.x + offset.x, y: check.y + offset.y }, desc: check.desc, target: targetText, frameId: frame?.frameId,
       sessionId, objectId, disabled: check.disabled, tag: check.tag, inFrame: check.inFrame || !!frame?.parentId,
+      box: { x: check.box.x + offset.x, y: check.box.y + offset.y, width: check.box.width, height: check.box.height },
     };
   }
 

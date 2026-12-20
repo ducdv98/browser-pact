@@ -163,6 +163,7 @@ export const overlayStyles = `
     pointer-events: none !important;
   }
   :host::backdrop { pointer-events: none !important; background: transparent !important; }
+  :host([data-capture]) * { visibility: hidden !important; }
   .blocker { position: absolute; inset: 0; pointer-events: auto; touch-action: none; }
   .dock {
     color-scheme: light dark;
