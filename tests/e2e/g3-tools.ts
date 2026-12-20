@@ -41,7 +41,19 @@ export const windows = (harness: Harness) =>
   harness.person.extension.evaluate<chrome.windows.Window[]>('chrome.windows.getAll({ populate: true })');
 
 export async function focusWindow(harness: Harness, id: number) {
-  await harness.person.extension.evaluate(`chrome.windows.update(${id}, { focused: true })`);
+  const headless = (process.env.E2E_HEADLESS ?? (process.platform === 'linux' ? '1' : '0')) === '1';
+  await harness.person.extension.evaluate(`(async () => {
+    // Headless Chrome can leave the old window focused when another activates.
+    if (${headless}) {
+      for (const window of await chrome.windows.getAll()) {
+        if (window.focused && window.id !== undefined && window.id !== ${id}) {
+          await chrome.windows.update(window.id, { focused: false });
+        }
+      }
+    }
+    await chrome.windows.update(${id}, { focused: true });
+  })()`);
+  await waitFor(() => harness.person.window(id), (window) => window.focused, 'Chrome should focus the requested window');
 }
 
 export const focusedWindow = (harness: Harness) =>

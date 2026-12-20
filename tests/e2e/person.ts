@@ -48,7 +48,19 @@ export function createPerson(chrome: ChromePipe, browserPage: Awaited<ReturnType
       const targets = await browserPage.evaluate<chrome.debugger.TargetInfo[]>('chrome.debugger.getTargets()');
       const target = targets.find((candidate) => candidate.tabId === tabId);
       if (!target) throw new Error(`Chrome has no debugging target for tab ${tabId}`);
-      return personPage(await chrome.attach(target.id));
+      const page = await chrome.attach(target.id);
+      // The harness panel can fully cover a new fixture in a headed browser.
+      // Give the Person a visible fixture when the panel is the foreground tab.
+      if (await page.evaluate<boolean>('document.hidden') && await browserPage.evaluate<boolean>(`(async () => {
+        const panel = await chrome.tabs.getCurrent();
+        const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+        return panel?.id !== undefined && panel.id === active?.id;
+      })()`)) {
+        await page.command('Page.bringToFront');
+        await waitFor(() => page.evaluate('document.visibilityState'), (state) => state === 'visible',
+          'The Person fixture should be visible');
+      }
+      return personPage(page);
     },
   };
 }
@@ -140,7 +152,23 @@ export function dockOn(tab: ReturnType<typeof personPage>) {
   return {
     find, button, center,
     async click(label: string) {
-      await tab.click(await center(await button(label)));
+      const point = await waitFor(async () => {
+        const node = await button(label);
+        try {
+          const point = await center(node);
+          const hit = await tab.command<{ nodeId?: number }>('DOM.getNodeForLocation', {
+            x: Math.floor(point.x), y: Math.floor(point.y), includeUserAgentShadowDOM: true,
+          });
+          return hit.nodeId === node.nodeId ? point : null;
+        } catch (error) {
+          // Moving the Dock into the fullscreen top layer can invalidate its node and hit target.
+          if (error instanceof Error && (error.message === 'DOM.getBoxModel: Could not find node with given id'
+            || error.message === 'DOM.getNodeForLocation: No node found at given location')) return null;
+          throw error;
+        }
+      }, Boolean, `The Dock's ${label} button should be hit-testable`);
+      assert.ok(point);
+      await tab.click(point);
     },
   };
 }

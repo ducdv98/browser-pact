@@ -300,16 +300,23 @@ const filterButtons = {
   paused: hook<HTMLButtonElement>(filters, 'filter-paused'),
 };
 
-function refreshPreviews(periodic = false) {
-  if (!port || !connected || document.hidden) return;
+async function refreshPreviews(periodic = false) {
+  const connection = port;
+  if (!connection || !connected || !cards.size) return;
   try {
-    for (const card of cards.values()) card.requestPreview(port, periodic);
+    // Chromium can mark an active Overview tab hidden when its window is covered.
+    if (document.hidden) {
+      const tab = await chrome.tabs.getCurrent();
+      if (!tab?.active || (await chrome.windows.get(tab.windowId)).state === 'minimized') return;
+    }
+    if (port !== connection) return;
+    for (const card of cards.values()) card.requestPreview(connection, periodic);
   } catch {
     // onDisconnect will reconnect the port.
   }
 }
 
-document.addEventListener('visibilitychange', () => refreshPreviews(true));
+document.addEventListener('visibilitychange', () => { void refreshPreviews(true); });
 
 function render() {
   const counts = filterCounts(spaces);
@@ -337,7 +344,7 @@ function render() {
   }
   element('empty').hidden = !connected || counts.all !== 0 || savedRows.size !== 0;
   element('no-matches').hidden = !connected || counts.all === 0 || counts[filter] !== 0;
-  refreshPreviews();
+  void refreshPreviews();
 }
 
 for (const kind of Object.keys(filterButtons) as CardFilter[]) {
@@ -470,6 +477,6 @@ function connect() {
 setInterval(() => {
   const now = Date.now();
   for (const card of cards.values()) card.updateActivity(now);
-  refreshPreviews(true);
+  void refreshPreviews(true);
 }, previewInterval);
 connect();

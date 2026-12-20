@@ -28,6 +28,27 @@ type CaptureArgs = OperationArgs['screenshot'] & {
 };
 
 const PREVIEW_WIDTH = 320;
+const PREVIEW_QUALITY = 0.55;
+
+async function encodePreview(data: string, viewportWidth: number) {
+  const source = await fetch(`data:image/png;base64,${data}`);
+  const bitmap = await createImageBitmap(await source.blob());
+  try {
+    const width = Math.min(PREVIEW_WIDTH, viewportWidth, bitmap.width);
+    const height = Math.max(1, Math.round(bitmap.height * width / bitmap.width));
+    const canvas = new OffscreenCanvas(width, height);
+    const context = canvas.getContext('2d');
+    if (!context) throw failure('INTERNAL', 'Could not resize the preview.');
+    context.drawImage(bitmap, 0, 0, width, height);
+    const jpeg = await canvas.convertToBlob({ type: 'image/jpeg', quality: PREVIEW_QUALITY });
+    const bytes = new Uint8Array(await jpeg.arrayBuffer());
+    let binary = '';
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    return btoa(binary);
+  } finally {
+    bitmap.close();
+  }
+}
 
 /** Screenshots and Space previews. Taken here so the overlay can be hidden for one frame. */
 export class Capture {
@@ -105,8 +126,12 @@ export class Capture {
       const viewport = { width: Math.round(page?.[1] ?? visual.clientWidth), height: Math.round(page?.[2] ?? visual.clientHeight) };
       const format = preview ? 'jpeg' : args.format ?? 'png';
       const params: JsonObject = { format };
-      if (preview) params.quality = 55;
-      else if (format !== 'png' && args.quality !== undefined) params.quality = args.quality;
+      if (preview) {
+        // A CDP clip resizes the compositor surface and can stall when the
+        // window is occluded. Capture its viewport and scale the image here.
+        params.format = 'png';
+        params.optimizeForSpeed = true;
+      } else if (format !== 'png' && args.quality !== undefined) params.quality = args.quality;
       const fullPage = !preview && args.fullPage === true;
       const target = preview ? undefined : args.clip;
       const viewportShot = !fullPage && !target;
@@ -122,16 +147,16 @@ export class Capture {
         clip = { x: visual.pageX, y: visual.pageY, width: viewport.width / zoom, height: viewport.height / zoom };
       }
       // Chrome multiplies `scale` by the ratio this session emulates, so divide it out to get the size asked for.
-      const scale = (preview ? Math.min(zoom, PREVIEW_WIDTH / clip.width) : outputScale) / dpr;
-      params.clip = { ...clip, scale };
+      if (!preview) params.clip = { ...clip, scale: outputScale / dpr };
       if (!preview && args.includeOverlay !== true && this.channel.frameIds(tabId).includes(0)) {
         restoreOverlay = true;
         await this.channel.request(tabId, 0, { type: 'capture-visibility', hidden: true }, 1_000, signal);
       }
       const shot = await command<{ data?: string }>('Page.captureScreenshot', params);
       if (typeof shot?.data !== 'string') throw failure('CDP_ERROR', 'Chrome returned no image.');
+      const data = preview ? await interruptible(encodePreview(shot.data, viewport.width), signal) : shot.data;
       return {
-        data: shot.data, mimeType: `image/${format}`, scale: preview ? undefined : outputScale, viewport, contentSize,
+        data, mimeType: `image/${format}`, scale: preview ? undefined : outputScale, viewport, contentSize,
         fullPage, ...(target && !fullPage ? { clip: { width: target.width, height: target.height } } : {}),
       };
     } finally {
