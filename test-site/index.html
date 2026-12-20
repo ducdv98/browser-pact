@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Harness smoke test</title>
+</head>
+<body>
+  <button type="button">Click me</button>
+  <output></output>
+  <script>
+    document.querySelector('button').addEventListener('click', (event) => {
+      document.querySelector('output').value = event.isTrusted ? 'trusted click' : 'untrusted click';
+    });
+  </script>
+</body>
+</html>

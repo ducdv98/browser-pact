@@ -8,8 +8,13 @@
     "node": "^24.15.0 || >=26"
   },
   "scripts": {
+    "build": "node scripts/build-extension.ts",
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --test tests/unit/*.test.ts",
+    "pretest:e2e": "npm run build",
+    "test:e2e": "node --test --test-concurrency=1 tests/e2e/*.test.ts",
+    "test-site": "node test-site/server.ts",
+    "mcp": "node mcp/server.ts",
     "check:tool-schemas": "node scripts/check-tool-schemas.ts",
     "generate:cdp-known-methods": "node scripts/cdp-protocol-diff.mjs --history",
     "check:cdp-known-methods": "node scripts/cdp-protocol-diff.mjs --check"

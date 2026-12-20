@@ -24,3 +24,35 @@ jobs:
       - if: runner.os == 'Linux' && matrix.script == 'typecheck'
         run: npm run check:tool-schemas
       - run: npm run ${{ matrix.script }}
+
+  e2e-headless:
+    name: E2E (Linux x86_64 headless)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      E2E_HEADLESS: '1'
+      E2E_CHROME_NO_SANDBOX: '1'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Install pinned Chrome
+        run: |
+          version=$(node --input-type=module -e 'import { PINNED_CHROME_VERSION } from "./shared/chrome-version.ts"; console.log(PINNED_CHROME_VERSION)')
+          curl --fail --silent --show-error --location --retry 3 --max-time 120 \
+            "https://storage.googleapis.com/chrome-for-testing-public/$version/linux64/chrome-linux64.zip" \
+            --output "$RUNNER_TEMP/chrome.zip"
+          unzip -q "$RUNNER_TEMP/chrome.zip" -d "$RUNNER_TEMP"
+          echo "E2E_CHROME_BIN=$RUNNER_TEMP/chrome-linux64/chrome" >> "$GITHUB_ENV"
+      - run: npm run test:e2e
+        env:
+          E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: e2e-headless-logs
+          path: ${{ runner.temp }}/e2e-logs
+          if-no-files-found: ignore

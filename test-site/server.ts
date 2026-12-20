@@ -1,0 +1,82 @@
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { Server } from 'node:http';
+
+const origins = {
+  main: ['E2E_SITE_PORT', 8765],
+  files: ['E2E_FILES_PORT', 8766],
+  extra: ['E2E_EXTRA_PORT', 8767],
+  extra2: ['E2E_EXTRA_PORT_2', 8768],
+} as const;
+
+export type SiteUrls = Record<keyof typeof origins | 'localhost', string>;
+
+function getPort(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
+  const value = Number(env[name] ?? fallback);
+  if (!Number.isInteger(value) || value < 1 || value > 65_535) {
+    throw new Error(`${name} must be a port from 1 to 65535`);
+  }
+  return value;
+}
+
+async function stopServers(servers: Server[]) {
+  await Promise.all(servers.map((server) => new Promise<void>((resolve) => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  })));
+}
+
+export async function startTestSite(env = process.env) {
+  const page = await readFile(new URL('./index.html', import.meta.url));
+  const servers: Server[] = [];
+  const ports = Object.fromEntries(Object.entries(origins).map(([origin, [name, fallback]]) => (
+    [origin, getPort(env, name, fallback)]
+  ))) as Record<keyof typeof origins, number>;
+
+  async function listen(port: number, host: string) {
+    const server = createServer((request, response) => {
+      const path = request.url?.split('?')[0];
+      if (path === '/' || path === '/index.html') {
+        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(page);
+      } else {
+        response.writeHead(404).end();
+      }
+    });
+    servers.push(server);
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, host, resolve);
+    });
+  }
+
+  try {
+    for (const port of Object.values(ports)) await listen(port, '127.0.0.1');
+    try {
+      await listen(ports.main, '::1');
+    } catch (error) {
+      if (!['EADDRNOTAVAIL', 'EAFNOSUPPORT'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+        throw error;
+      }
+    }
+  } catch (error) {
+    await stopServers(servers);
+    throw error;
+  }
+
+  const urls: SiteUrls = {
+    main: `http://127.0.0.1:${ports.main}`,
+    localhost: `http://localhost:${ports.main}`,
+    files: `http://127.0.0.1:${ports.files}`,
+    extra: `http://127.0.0.1:${ports.extra}`,
+    extra2: `http://127.0.0.1:${ports.extra2}`,
+  };
+  return { urls, stop: () => stopServers(servers) };
+}
+
+if (import.meta.main) {
+  const site = await startTestSite();
+  console.log(Object.values(site.urls).join('\n'));
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    process.once(signal, () => void site.stop());
+  }
+}
