@@ -377,6 +377,19 @@ export class DebuggerSessions {
     }
   }
 
+  /** Internal commands of the input gate; the CDP policy does not apply because only the extension sends them. */
+  async gate(tab: SpaceTab, method: string, params: JsonObject, signal: AbortSignal, sessionId?: string) {
+    const session = await this.attach(tab, signal);
+    try {
+      const result = await this.send(session, method, params, sessionId);
+      signal.throwIfAborted();
+      return result ?? {};
+    } catch (error) {
+      signal.throwIfAborted();
+      this.rethrow(session, error);
+    }
+  }
+
   private async continuePaused(session: Session, sessionId: string | undefined, requestId: string, stage: 'request' | 'response' | 'auth') {
     if (session.controller.signal.aborted) return;
     const method = stage === 'auth' ? 'Fetch.continueWithAuth'

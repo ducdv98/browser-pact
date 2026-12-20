@@ -2,13 +2,66 @@ import type { DockAction, DockPosition, DockState } from './dock.ts';
 
 export const OVERLAY_PORT = 'overlay';
 export const HEARTBEAT_MS = 2_000;
+export const CLAIM_KEY = 'browser-pact-claim';
+
+export interface Permit {
+  kind: 'mouse' | 'wheel' | 'key' | 'text' | 'touch' | 'drag';
+  x?: number;
+  y?: number;
+  key?: string;
+  /** Lifetime in milliseconds from the moment the permit is installed. */
+  lifetimeMs: number;
+  /** Step types the permit admits, for mouse permits. */
+  press?: 'down' | 'up' | 'move';
+  /** The secret carried by agent drag events. */
+  secret?: string;
+}
+
+export interface Box { width: number; height: number; quad: { x: number; y: number }[] }
+
+export type HitResult =
+  | { kind: 'page'; tag: string; interactive: boolean }
+  | { kind: 'frame'; nonce: string; box: Box }
+  | { kind: 'none' };
+
+export interface PermitReport {
+  /** Trusted input events of any origin seen since the permit was installed. */
+  saw: number;
+  /** Trusted input events of any origin seen since the gate was armed. */
+  seenSinceArm: number;
+  clicked: boolean;
+  pressTarget?: string;
+  releaseTarget?: string;
+  humanButtons: number;
+  /** The document may not report blocked input (injected late). */
+  lateOverlay: boolean;
+  /** Whether the step is a kind whose delivery the destination can judge. */
+  judged: boolean;
+}
+
+export type GateRequest =
+  | { type: 'gate-arm'; id: number; inert: boolean; paint?: boolean }
+  | { type: 'gate-hit'; id: number; x: number; y: number }
+  | { type: 'gate-focus'; id: number }
+  | { type: 'gate-permit'; id: number; permit: Permit }
+  | { type: 'gate-revoke'; id: number }
+  | { type: 'gate-mark'; id: number }
+  | { type: 'gate-check'; id: number }
+  | { type: 'gate-seen'; id: number }
+  | { type: 'gate-reset'; id: number }
+  | { type: 'cursor'; x: number; y: number; label?: string };
+
+export type GateReply = { type: 'gate-reply'; id: number; result?: unknown };
 
 export type OverlayRequest =
   | { type: 'heartbeat' }
   | { type: 'foreign-frame-removed' }
   | { type: 'action'; action: DockAction }
-  | { type: 'position'; position: DockPosition };
+  | { type: 'position'; position: DockPosition }
+  | { type: 'claimed'; nonce: string }
+  | GateReply;
 
 export type OverlayUpdate =
   | { type: 'state'; state: DockState | null }
-  | { type: 'position'; position: DockPosition };
+  | { type: 'position'; position: DockPosition }
+  | GateRequest;

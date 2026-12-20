@@ -1,0 +1,285 @@
+import { createInputDeadline, inputOutcome, permitHasTime, PERMIT_ASK_TOTAL_MS, PERMIT_LIFETIME_MS, PERMIT_REASK_MS } from '../../../shared/input-deadline.ts';
+import type { InputProgress } from '../../../shared/input-deadline.ts';
+import { ProtocolFailure } from '../../../shared/protocol-error.ts';
+import type { ErrorCode, InputStep, JsonObject, OperationArgs } from '../../../shared/protocol.ts';
+import type { Box, HitResult, Permit, PermitReport } from '../overlay-messages.ts';
+import type { DebuggerSessions } from './debugger-sessions.ts';
+import { failure } from './failure.ts';
+import { toFramePoint } from './frame-input-routing.ts';
+import type { OverlayChannel } from './overlay-channel.ts';
+import type { Agent, SpaceRegistry, SpaceTab } from './spaces.ts';
+
+interface Point { x: number; y: number }
+interface Destination { frameId: number; point: Point; chain: Box[]; interactive: boolean }
+
+const ASK_TIMEOUT_MS = 1_000;
+const MAX_FRAME_DEPTH = 10;
+
+function code(error: unknown): ErrorCode | undefined {
+  return error && typeof error === 'object' && 'code' in error ? (error as { code: ErrorCode }).code : undefined;
+}
+
+function isPoint(step: InputStep): step is InputStep & { params: { x: number; y: number } } {
+  return typeof step.params.x === 'number' && typeof step.params.y === 'number';
+}
+
+function printable(step: InputStep) {
+  const { key, modifiers = 0 } = step.params as { key?: string; modifiers?: number };
+  return step.method === 'Input.dispatchKeyEvent' && typeof key === 'string' && Array.from(key).length === 1
+    && (modifiers & ~8) === 0 && (step.params.type === 'keyDown' || step.params.type === 'rawKeyDown');
+}
+
+export class InputGate {
+  private readonly registry: SpaceRegistry;
+  private readonly sessions: DebuggerSessions;
+  private readonly channel: OverlayChannel;
+
+  constructor(registry: SpaceRegistry, sessions: DebuggerSessions, channel: OverlayChannel) {
+    this.registry = registry;
+    this.sessions = sessions;
+    this.channel = channel;
+  }
+
+  async batch(agent: Agent, tab: SpaceTab, args: OperationArgs['input.batch'], signal: AbortSignal) {
+    const { tabId } = tab;
+    const { space } = tab;
+    const steps = args.steps;
+    const deadline = createInputDeadline(args.deadlineMs ?? 10_000);
+    const timer = setTimeout(() => deadline.expire(), deadline.remainingMs());
+    const progress: InputProgress = { dispatched: 0, confirmed: 0, total: steps.length };
+    const touched = new Set<number>();
+    const inert = new Set<number>();
+    const state: { pressed?: { frameId: number; chain: Box[] }; dragData?: JsonObject; intercepted?: boolean } = {};
+    const results: JsonObject[] = [];
+    let nativeOpen = false;
+    let failureError: unknown;
+    let gateClosed = false;
+
+    const command = (method: string, params: JsonObject, sessionId?: string, own = signal) =>
+      this.sessions.gate(tab, method, params, own, sessionId);
+    const ask = <T>(frameId: number, message: Parameters<OverlayChannel['request']>[2], timeout = ASK_TIMEOUT_MS) =>
+      this.channel.request<T>(tabId, frameId, message, timeout, signal);
+
+    const requireControl = () => {
+      signal.throwIfAborted();
+      const decision = this.registry.decision(space, agent);
+      if (decision.kind === 'reject') throw failure(decision.code, decision.message);
+      if (decision.kind === 'wait') throw failure('USER_IN_CONTROL', 'The Person paused the agent.');
+    };
+
+    const arm = async (frameId: number) => {
+      if (inert.has(frameId)) return;
+      const paint = this.channel.frameIds(tabId).length > 1;
+      await ask(frameId, { type: 'gate-arm', inert: true, paint }, ASK_TIMEOUT_MS + (paint ? 500 : 0));
+      inert.add(frameId);
+      touched.add(frameId);
+    };
+
+    const destinationFor = async (step: InputStep): Promise<Destination> => {
+      const started = performance.now();
+      const keyboard = !isPoint(step) || step.method === 'Input.dispatchKeyEvent' || step.method === 'Input.insertText';
+      for (let attempt = 0; ; attempt += 1) {
+        requireControl();
+        try {
+          return await this.route(tab, step, keyboard, state, ask, signal);
+        } catch (error) {
+          const elapsed = performance.now() - started;
+          if (code(error) !== 'TIMEOUT' || elapsed > PERMIT_ASK_TOTAL_MS || deadline.remainingMs() < PERMIT_REASK_MS) throw error;
+          void attempt;
+        }
+      }
+    };
+
+    const closeNative = async () => {
+      if (!nativeOpen) return;
+      nativeOpen = false;
+      await command('Input.setIgnoreInputEvents', { ignore: true }, undefined, AbortSignal.timeout(2_000)).catch(() => undefined);
+    };
+
+    try {
+      await command('Input.setIgnoreInputEvents', { ignore: true });
+      gateClosed = true;
+      await arm(0);
+      for (const step of steps) {
+        requireControl();
+        if (deadline.expired) break;
+        if (step.drag === 'native') { progress.confirmed += 1; progress.dispatched += 1; continue; }
+        if (step.delayMs) await new Promise((resolve) => setTimeout(resolve, Math.min(step.delayMs!, Math.max(0, deadline.remainingMs()))));
+        if (deadline.expired) break;
+        const destination = await destinationFor(step);
+        await arm(destination.frameId);
+        if (step.focus?.check) {
+          const check = await ask<{ ok: boolean; description: string }>(destination.frameId, { type: 'gate-check' });
+          if (!check.ok) {
+            throw failure('ELEMENT_NOT_ACTIONABLE',
+              `Focus moved to ${check.description} before typing${progress.dispatched ? ' (the field was already cleared)' : ''}. Nothing was typed by this step; check the page and retry.`);
+          }
+        }
+        const judged = (step.method === 'Input.dispatchMouseEvent' && step.params.type === 'mousePressed') || printable(step);
+        if (judged && this.channel.frameIds(tabId).length > 1) {
+          await Promise.all(this.channel.frameIds(tabId).map((id) => ask(id, { type: 'gate-reset' }).catch(() => undefined)));
+        }
+        const permit = this.permitFor(step, destination.point);
+        const installedAt = performance.now();
+        await ask(destination.frameId, { type: 'gate-permit', permit });
+        let report: PermitReport | undefined;
+        try {
+          if (deadline.expired) break;
+          if (!permitHasTime(installedAt + permit.lifetimeMs, performance.now())) {
+            throw failure('TIMEOUT', 'The input permit expired before the step was sent.');
+          }
+          requireControl();
+          if (step.method === 'Input.dispatchMouseEvent') {
+            this.channel.post(tabId, 0, { type: 'cursor', x: Number(step.params.x ?? 0), y: Number(step.params.y ?? 0), label: args.label });
+          }
+          await command('Input.setIgnoreInputEvents', { ignore: false });
+          nativeOpen = true;
+          progress.dispatched += 1;
+          try {
+            await command(step.method, step.params, step.sessionId);
+          } finally {
+            await closeNative();
+          }
+        } finally {
+          report = await ask<PermitReport>(destination.frameId, { type: 'gate-revoke' }).catch(() => undefined);
+        }
+        if (step.method === 'Input.dispatchMouseEvent' && step.params.type === 'mousePressed') {
+          state.pressed = { frameId: destination.frameId, chain: destination.chain };
+        } else if (step.method === 'Input.dispatchMouseEvent' && step.params.type === 'mouseReleased') {
+          state.pressed = undefined;
+        }
+        if (report) await this.judge(tab, step, destination, report, progress, ask, command);
+        if (step.focus?.mark) await ask(destination.frameId, { type: 'gate-mark' }).catch(() => undefined);
+        progress.confirmed += 1;
+        results.push({});
+      }
+    } catch (error) {
+      failureError = error;
+    } finally {
+      clearTimeout(timer);
+      await closeNative();
+      // Restore the shield in every document that was opened, then reopen native input.
+      const restore = AbortSignal.timeout(3_000);
+      await Promise.all([...touched].map((frameId) =>
+        this.channel.request(tabId, frameId, { type: 'gate-arm', inert: false }, 1_000, restore).catch(() => undefined)));
+      if (gateClosed) await command('Input.setIgnoreInputEvents', { ignore: false }, undefined, restore).catch(() => undefined);
+    }
+
+    progress.expired = deadline.expired;
+    if (failureError !== undefined) {
+      const reason = failureError instanceof ProtocolFailure ? failureError : undefined;
+      const errCode = code(failureError);
+      if (!errCode) throw failureError;
+      const message = failureError instanceof Error ? failureError.message : 'The input failed.';
+      if (reason?.data?.dispatched !== undefined) throw failureError;
+      const outcome = inputOutcome({ ...progress, error: { code: errCode, message } });
+      if (!outcome.ok) throw new ProtocolFailure(outcome.error);
+    }
+    const outcome = inputOutcome(progress);
+    if (!outcome.ok) throw new ProtocolFailure(outcome.error);
+    return { dispatched: progress.dispatched };
+  }
+
+  private permitFor(step: InputStep, point: Point): Permit {
+    const base = { lifetimeMs: PERMIT_LIFETIME_MS, x: point.x, y: point.y };
+    const { params } = step;
+    switch (step.method) {
+      case 'Input.dispatchMouseEvent':
+        if (params.type === 'mouseWheel') return { ...base, kind: 'wheel' };
+        return {
+          ...base, kind: 'mouse',
+          press: params.type === 'mousePressed' ? 'down' : params.type === 'mouseReleased' ? 'up' : 'move',
+        };
+      case 'Input.dispatchKeyEvent': return { lifetimeMs: PERMIT_LIFETIME_MS, kind: 'key', key: typeof params.key === 'string' ? params.key : undefined };
+      case 'Input.insertText':
+      case 'Input.imeSetComposition': return { lifetimeMs: PERMIT_LIFETIME_MS, kind: 'text' };
+      case 'Input.dispatchTouchEvent': return { ...base, kind: 'touch' };
+      case 'Input.synthesizeScrollGesture': return { ...base, kind: params.gestureSourceType === 'touch' ? 'touch' : 'wheel' };
+      default: return { ...base, kind: 'mouse', press: 'move' };
+    }
+  }
+
+  private async route(
+    tab: SpaceTab, step: InputStep, keyboard: boolean,
+    state: { pressed?: { frameId: number; chain: Box[] } },
+    ask: <T>(frameId: number, message: Parameters<OverlayChannel['request']>[2], timeout?: number) => Promise<T>,
+    signal: AbortSignal,
+  ): Promise<Destination> {
+    const { tabId } = tab;
+    let frameId = 0;
+    const chain: Box[] = [];
+    if (keyboard) {
+      for (let depth = 0; depth < MAX_FRAME_DEPTH; depth += 1) {
+        const result = await ask<HitResult>(frameId, { type: 'gate-focus' });
+        if (result.kind !== 'frame') return { frameId, point: { x: 0, y: 0 }, chain, interactive: true };
+        const next = await this.channel.claim(tabId, result.nonce, 400, signal);
+        if (next === undefined) throw failure('TIMEOUT', 'The focused frame did not answer.');
+        frameId = next;
+      }
+      return { frameId, point: { x: 0, y: 0 }, chain, interactive: true };
+    }
+    let point: Point = { x: Number(step.params.x), y: Number(step.params.y) };
+    const held = step.method === 'Input.dispatchMouseEvent'
+      && (step.params.type === 'mouseReleased' || (step.params.type === 'mouseMoved' && Number(step.params.buttons ?? 0) > 0));
+    if (held && state.pressed) {
+      for (const box of state.pressed.chain) {
+        const local = toFramePoint(point, box, true);
+        if (!local) break;
+        point = local;
+      }
+      return { frameId: state.pressed.frameId, point, chain: state.pressed.chain, interactive: true };
+    }
+    for (let depth = 0; depth < MAX_FRAME_DEPTH; depth += 1) {
+      const result = await ask<HitResult>(frameId, { type: 'gate-hit', x: point.x, y: point.y });
+      if (result.kind !== 'frame') return { frameId, point, chain, interactive: result.kind === 'page' ? result.interactive : true };
+      const next = await this.channel.claim(tab.tabId, result.nonce, 400, signal);
+      if (next === undefined) throw failure('TIMEOUT', 'The frame under the pointer did not answer.');
+      const local = toFramePoint(point, result.box);
+      if (!local) return { frameId, point, chain, interactive: false };
+      chain.push(result.box);
+      point = local;
+      frameId = next;
+    }
+    return { frameId, point, chain, interactive: true };
+  }
+
+  private async judge(
+    tab: SpaceTab, step: InputStep, destination: Destination, report: PermitReport, progress: InputProgress,
+    ask: <T>(frameId: number, message: Parameters<OverlayChannel['request']>[2], timeout?: number) => Promise<T>,
+    command: (method: string, params: JsonObject, sessionId?: string, signal?: AbortSignal) => Promise<unknown>,
+  ) {
+    const press = step.method === 'Input.dispatchMouseEvent' && step.params.type === 'mousePressed';
+    if ((press || printable(step)) && report.saw === 0 && destination.interactive && !report.lateOverlay) {
+      const others = await Promise.all(this.channel.frameIds(tab.tabId).map((frameId) =>
+        ask<{ seenSinceArm: number; lateOverlay: boolean }>(frameId, { type: 'gate-seen' }).catch(() => undefined)));
+      const anySeen = others.some((entry) => !entry || entry.seenSinceArm > 0 || entry.lateOverlay);
+      if (!anySeen) {
+        if (press) {
+          await command('Input.setIgnoreInputEvents', { ignore: false }).catch(() => undefined);
+          await command('Input.dispatchMouseEvent', { ...step.params, type: 'mouseReleased', buttons: 0 }).catch(() => undefined);
+          await command('Input.setIgnoreInputEvents', { ignore: true }).catch(() => undefined);
+        }
+        throw new ProtocolFailure({
+          code: 'INPUT_BLOCKED',
+          message: progress.dispatched > 1
+            ? 'Chrome dropped the input: a Chrome dialog is probably open on this tab. Some earlier input of this action went out; check the page before retrying, and hand off so the Person can close the dialog.'
+            : 'Chrome dropped the input: a Chrome dialog is probably open on this tab. Hand off so the Person can close it, then retry.',
+          data: { dispatched: progress.dispatched },
+        });
+      }
+    }
+    const release = step.method === 'Input.dispatchMouseEvent' && step.params.type === 'mouseReleased'
+      && step.params.button === 'left' && !step.drag && report.pressTarget !== undefined;
+    if (release && !report.clicked) {
+      const same = report.pressTarget === report.releaseTarget;
+      const detail = same && report.humanButtons === 0
+        ? 'no click event reached the page'
+        : 'the click could not be confirmed';
+      throw new ProtocolFailure({
+        code: 'INPUT_INTERRUPTED',
+        message: `The page got the press and release, but ${detail}. A Person's mouse input may have interfered. Check the page before retrying (${progress.dispatched} step(s) dispatched).`,
+        data: { dispatched: progress.dispatched },
+      });
+    }
+  }
+}

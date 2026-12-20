@@ -4,6 +4,7 @@ import type { DockAction, DockPosition, DockState } from '../dock.ts';
 import { OVERLAY_PORT } from '../overlay-messages.ts';
 import type { OverlayRequest, OverlayUpdate } from '../overlay-messages.ts';
 import type { SpaceRegistry } from './spaces.ts';
+import { OverlayChannel } from './overlay-channel.ts';
 
 const positionKey = 'dockPosition';
 const controlEvents = {
@@ -22,7 +23,7 @@ function send(port: chrome.runtime.Port, message: OverlayUpdate) {
   }
 }
 
-export function registerPersonControls(registry: SpaceRegistry, recovered: Promise<unknown>) {
+export function registerPersonControls(registry: SpaceRegistry, recovered: Promise<unknown>, channel = new OverlayChannel()) {
   const overlays = new Map<number, Set<chrome.runtime.Port>>();
   let position: DockPosition | undefined;
   const positionLoaded = chrome.storage.local.get(positionKey).then((saved) => {
@@ -63,12 +64,15 @@ export function registerPersonControls(registry: SpaceRegistry, recovered: Promi
       overlays.set(tabId, ports);
     }
     ports.add(port);
+    channel.register(tabId, sender.frameId ?? 0, port);
     port.onDisconnect.addListener(() => {
       ports.delete(port);
       if (!ports.size) overlays.delete(tabId);
     });
     port.onMessage.addListener((request: OverlayRequest | null) => {
-      if (request?.type === 'heartbeat') {
+      if (request?.type === 'gate-reply' || request?.type === 'claimed') {
+        channel.handle(tabId, sender.frameId ?? 0, request);
+      } else if (request?.type === 'heartbeat') {
         send(port, { type: 'state', state: stateFor(tabId) });
       } else if (request?.type === 'foreign-frame-removed') {
         const tab = registry.byTab(tabId);

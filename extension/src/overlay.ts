@@ -2,6 +2,7 @@ import type { DockState } from './dock.ts';
 import { createDock, overlayStyles } from './overlay-dock.ts';
 import { HEARTBEAT_MS, OVERLAY_PORT } from './overlay-messages.ts';
 import type { OverlayRequest, OverlayUpdate } from './overlay-messages.ts';
+import { createGate } from './overlay-gate.ts';
 
 const topFrame = window === window.top;
 const extensionId = chrome.runtime.id;
@@ -17,6 +18,11 @@ shadow.append(blocker);
 const dock = topFrame ? createDock(send) : undefined;
 if (dock) shadow.append(dock.element);
 
+const gate = createGate({
+  host, blocker,
+  reply: (id, result) => send({ type: 'gate-reply', id, result }),
+  claim: (nonce) => send({ type: 'claimed', nonce }),
+});
 let state: DockState | null = null;
 let shield = false;
 let connection: chrome.runtime.Port | undefined;
@@ -50,8 +56,10 @@ function filterInput(event: Event) {
     return;
   }
   if (targetsDock(event)) return;
+  if (gate.admits(event)) return;
   event.stopImmediatePropagation();
-  event.preventDefault();
+  // A cancelled pointerdown would make Chrome hold back the Agent's mousedown too.
+  if (event.type !== 'pointerdown') event.preventDefault();
 }
 
 for (const type of inputEvents) window.addEventListener(type, filterInput, { capture: true, passive: false });
@@ -162,6 +170,10 @@ function connect() {
     if (connection !== port) return;
     if (message.type === 'position') {
       dock?.setPosition(message.position);
+      return;
+    }
+    if (message.type !== 'state') {
+      gate.handle(message);
       return;
     }
     clearTimeout(expiry);

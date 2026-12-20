@@ -10,6 +10,8 @@ import { interruptible } from './space-queue.ts';
 import { checkedFailure, failure, string } from './failure.ts';
 import { TabOperations } from './tab-ops.ts';
 import { registerPersonControls } from './person-controls.ts';
+import { InputGate } from './input-gate.ts';
+import { OverlayChannel } from './overlay-channel.ts';
 
 const registry = new SpaceRegistry({
   send: (agentKey, event) => { if (port) send(port, { t: 'evt', agentKey, event }); },
@@ -19,7 +21,8 @@ const registry = new SpaceRegistry({
 });
 const debuggerSessions = new DebuggerSessions(registry);
 const checkpoint = new Checkpoint(registry);
-const tabs = new TabOperations(registry, debuggerSessions);
+const channel = new OverlayChannel();
+const tabs = new TabOperations(registry, debuggerSessions, new InputGate(registry, debuggerSessions, channel));
 let port: chrome.runtime.Port | undefined;
 let retry: ReturnType<typeof setTimeout> | undefined;
 let retryDelay = 1_000;
@@ -76,6 +79,7 @@ async function operate(agent: Agent, request: BrokerRequest) {
     case 'tabs.activate': return tabs.activate(agent, args.tabId);
     case 'tabs.navigate': return tabs.navigate(agent, args);
     case 'cdp': return tabs.cdp(agent, args);
+    case 'input.batch': return tabs.inputBatch(agent, args);
     case 'capabilities': return tabs.capabilities(agent, args.tabId);
     case 'tabs.list':
     case 'tabs.create':
@@ -191,7 +195,7 @@ function connect() {
 }
 
 const recovered = checkpoint.recover().catch(() => undefined);
-const updateOverlays = registerPersonControls(registry, recovered);
+const updateOverlays = registerPersonControls(registry, recovered, channel);
 const connectAfterRecovery = () => { void recovered.then(connect); };
 chrome.runtime.onStartup.addListener(connectAfterRecovery);
 chrome.runtime.onInstalled.addListener(connectAfterRecovery);

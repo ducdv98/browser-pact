@@ -5,6 +5,7 @@ import { interruptible } from './space-queue.ts';
 import { failure, integer, string } from './failure.ts';
 import { localFailure } from './local-file-guard.ts';
 import type { Agent, Space, SpaceRegistry, SpaceTab } from './spaces.ts';
+import type { InputGate } from './input-gate.ts';
 
 function assertNavigationUrl(url: unknown) {
   string(url, 'URL');
@@ -60,7 +61,10 @@ export class TabOperations {
   private readonly registry: SpaceRegistry;
   private readonly debuggerSessions: DebuggerSessions;
 
-  constructor(registry: SpaceRegistry, debuggerSessions: DebuggerSessions) {
+  private readonly gate: InputGate;
+
+  constructor(registry: SpaceRegistry, debuggerSessions: DebuggerSessions, gate: InputGate) {
+    this.gate = gate;
     this.registry = registry;
     this.debuggerSessions = debuggerSessions;
   }
@@ -153,6 +157,16 @@ export class TabOperations {
         sessionId: args.sessionId, frameId: args.frameId, evaluate: args.evaluate, signal,
       }),
       { method: args.method, deadlineMs: args.deadlineMs });
+  }
+
+  inputBatch(agent: Agent, args: OperationArgs['input.batch']) {
+    if (!Array.isArray(args.steps) || !args.steps.length || args.steps.length > 5_000) {
+      throw failure('BAD_REQUEST', 'Pass between 1 and 5000 input steps.');
+    }
+    if (args.deadlineMs !== undefined) integer(args.deadlineMs, 'deadlineMs');
+    const deadlineMs = args.deadlineMs ?? 10_000;
+    return this.onTab(agent, args.tabId, (tab, signal) => this.gate.batch(agent, tab, { ...args, deadlineMs }, signal),
+      { method: 'input.batch', deadlineMs: deadlineMs + 3_000 });
   }
 
   capabilities(agent: Agent, tabId: number) {

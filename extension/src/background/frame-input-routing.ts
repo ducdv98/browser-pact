@@ -2,7 +2,7 @@ export interface Point { x: number; y: number }
 export interface FrameBox { width: number; height: number; quad: [Point, Point, Point, Point] | Point[] }
 
 /** Maps a point in the parent's coordinates into a frame's content box, undoing a 2D transform. */
-export function toFramePoint(point: Point, box: FrameBox): Point | null {
+export function toFramePoint(point: Point, box: FrameBox, allowOutside = false): Point | null {
   const [p0, p1, , p3] = box.quad;
   const u = { x: p1.x - p0.x, y: p1.y - p0.y };
   const v = { x: p3.x - p0.x, y: p3.y - p0.y };
@@ -12,7 +12,7 @@ export function toFramePoint(point: Point, box: FrameBox): Point | null {
   if (uu === 0 || vv === 0) return null;
   const du = d.x * u.x + d.y * u.y;
   const dv = d.x * v.x + d.y * v.y;
-  if (du < 0 || du > uu || dv < 0 || dv > vv) return null;
+  if (!allowOutside && (du < 0 || du > uu || dv < 0 || dv > vv)) return null;
   return { x: (du * box.width) / uu, y: (dv * box.height) / vv };
 }
 
