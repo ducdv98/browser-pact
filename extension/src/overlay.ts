@@ -143,6 +143,10 @@ function setState(next: DockState | null) {
   shield = next?.control === 'AGENT_CONTROL' || next?.control === 'AGENT_PAUSED';
   blocker.hidden = !shield;
   if (!next) {
+    // Nothing of an interrupted burst may outlive its connection.
+    gate.release();
+    blocker.style.pointerEvents = '';
+    blocker.style.visibility = '';
     observer.disconnect();
     dock?.cancelDrag();
     host.remove();

@@ -11,6 +11,7 @@ import { BrokerClient } from './broker-client.ts';
 import { Blocks } from './blocks.ts';
 import { Engine } from './engine.ts';
 import { registerPhaseOne } from './phase-one-tools.ts';
+import { registerAdvanced } from './advanced-tools.ts';
 import { registerPhaseTwo } from './phase-two-tools.ts';
 import { agentInstructions, tools } from './tool-schemas.ts';
 
@@ -43,6 +44,7 @@ const engine = new Engine(broker);
 // Watching a tab from its first moment lets the engine see requests that start before the first tool call.
 registerPhaseOne(handle, broker, async (tabId) => { await engine.ensureTab(tabId).catch(() => undefined); });
 registerPhaseTwo(handle, broker, engine);
+registerAdvanced(handle, engine);
 
 function toolError({ code, message }: ProtocolError): CallToolResult {
   return { isError: true, content: [{ type: 'text', text: `${code}: ${message}` }] };

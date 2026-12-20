@@ -259,6 +259,8 @@ export class Engine {
         break;
       case 'Page.javascriptDialogClosed': state.dialog = undefined; break;
       case 'Page.windowOpen': state.windowOpens += 1; break;
+      case 'Debugger.paused': state.extra.set('paused', { callFrames: p.callFrames, reason: p.reason }); break;
+      case 'Debugger.resumed': state.extra.delete('paused'); break;
       case 'Fetch.requestPaused': void this.onPaused(state, sessionId, p); break;
       case 'Target.attachedToTarget':
         if (p.targetInfo?.type === 'iframe' && typeof p.sessionId === 'string') {
