@@ -6,10 +6,10 @@ Parent spec: `.scratch/phase-0-foundations/spec.md` (section "G1 tests").
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The `control` test has one case per rule of the Technical specification's transition table, including `HUMAN_ASSIGN` and `AGENT_RECONNECTED`, and checks the resulting control snapshot
-- [ ] The `executor` test covers order, pause wait (120 s → `AGENT_PAUSED_TIMEOUT`), the 45 s deadline (raisable to 300 s), cancel and rejection of queued commands, exclusive commands, and the bypass list
-- [ ] Tests use fake timers or injected clocks, never real waits of these lengths
-- [ ] Each test imports the planned module by its planned name; running them now fails only with module-not-found
-- [ ] Every expected value and error code comes from the Technical specification; nothing is loosened or skipped
+- [x] The `control` test has one case per rule of the Technical specification's transition table, including `HUMAN_ASSIGN` and `AGENT_RECONNECTED`, and checks the resulting control snapshot
+- [x] The `executor` test covers order, pause wait (120 s → `AGENT_PAUSED_TIMEOUT`), the 45 s deadline (raisable to 300 s), cancel and rejection of queued commands, exclusive commands, and the bypass list
+- [x] Tests use fake timers or injected clocks, never real waits of these lengths
+- [x] Each test imports the planned module by its planned name; running them now fails only with module-not-found
+- [x] Every expected value and error code comes from the Technical specification; nothing is loosened or skipped

@@ -6,10 +6,10 @@ Parent spec: `.scratch/phase-0-foundations/spec.md` (section "G1 tests").
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `broker` covers: token compared in constant time (`UNAUTHORIZED` "Invalid or missing token."), unsupported protocol (`BAD_REQUEST`), agentKey format and duplicates, the 5 s unauthenticated drop, the 1 MB line limit and 4 MB buffer drop, agentKey stamping, the reconnect proof, events routed to one agent or all, socket 0600 and folder 0700, token file 0600, one broker per machine user, stale socket removal
-- [ ] `broker` uses a fake extension speaking 32-bit length-prefixed JSON over the broker's stdin/stdout
-- [ ] `broker-client` covers: lazy connect on first request, `hello` contents (agentKey 12 random bytes base64url, agentName from `BROWSER_PACT_AGENT_NAME` or `claude-code-<pid>`, reconnect secret 43 chars), request ids, events, reconnect on the next request after a drop
-- [ ] Everything runs in a temporary `BROWSER_PACT_HOME`
-- [ ] Running them now fails only with module-not-found or the placeholder broker doing nothing; no harness or setup error
+- [x] `broker` covers: token compared in constant time (`UNAUTHORIZED` "Invalid or missing token."), unsupported protocol (`BAD_REQUEST`), agentKey format and duplicates, the 5 s unauthenticated drop, the 1 MB line limit and 4 MB buffer drop, agentKey stamping, the reconnect proof, events routed to one agent or all, socket 0600 and folder 0700, token file 0600, one broker per machine user, stale socket removal
+- [x] `broker` uses a fake extension speaking 32-bit length-prefixed JSON over the broker's stdin/stdout
+- [x] `broker-client` covers: lazy connect on first request, `hello` contents (agentKey 12 random bytes base64url, agentName from `BROWSER_PACT_AGENT_NAME` or `claude-code-<pid>`, reconnect secret 43 chars), request ids, events, reconnect on the next request after a drop
+- [x] Everything runs in a temporary `BROWSER_PACT_HOME`
+- [x] Running them now fails only with module-not-found or the placeholder broker doing nothing; no harness or setup error

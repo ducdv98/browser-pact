@@ -21,4 +21,6 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
+      - if: runner.os == 'Linux' && matrix.script == 'typecheck'
+        run: npm run check:tool-schemas
       - run: npm run ${{ matrix.script }}

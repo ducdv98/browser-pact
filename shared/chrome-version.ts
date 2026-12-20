@@ -1,0 +1,1 @@
+export const PINNED_CHROME_VERSION = '159.0.8154.112';

@@ -6,13 +6,13 @@ Parent spec: `.scratch/phase-0-foundations/spec.md` (section "CDP known-methods 
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] The pinned Chrome version is recorded in one place
-- [ ] The generator writes the known-methods module as the union of all commands (`Domain.method`) from Chrome 125 to the pinned version, browser and JS protocols
-- [ ] Output is sorted and deterministic: regenerating with no version change produces no diff
-- [ ] The generator prints added and removed methods against the committed module
-- [ ] Unit tests run the generator on small fixture protocol files with no network: union across versions, sorting, determinism, added/removed report
-- [ ] The committed known-methods module is generated, not hand-edited
-- [ ] Every pull request checks the committed module is well formed and sorted (offline)
-- [ ] A nightly job regenerates the list and fails if the committed module is stale
+- [x] The pinned Chrome version is recorded in one place
+- [x] The generator writes the known-methods module as the union of all commands (`Domain.method`) from Chrome 125 to the pinned version, browser and JS protocols
+- [x] Output is sorted and deterministic: regenerating with no version change produces no diff
+- [x] The generator prints added and removed methods against the committed module
+- [x] Unit tests run the generator on small fixture protocol files with no network: union across versions, sorting, determinism, added/removed report
+- [x] The committed known-methods module is generated, not hand-edited
+- [x] Every pull request checks the committed module is well formed and sorted (offline)
+- [x] A nightly job regenerates the list and fails if the committed module is stale

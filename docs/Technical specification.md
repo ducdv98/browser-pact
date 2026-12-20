@@ -407,17 +407,19 @@ On browser connection loss (including a service worker restart) recordings stop 
 
 The MCP server registers 41 tools with zod input schemas. Every tool returns text content (JSON with 1-space indent) or, for screenshots, an image plus JSON. Errors return `isError: true` with text `CODE: message`. Common parameter types: `tabId` and `spaceId` are integers; a **target** is a string (`@12`, `text=Sign in`, `xpath=//button`, a CSS selector, or `x,y`). Every call is logged (time, agent name, tool, duration, outcome code) to `~/.browser-pact/logs/mcp-<pid>.log`, never arguments or results. When the broker is newer than the MCP server, the first tool result after that gets one extra text line telling the agent a restart picks up the update; tools keep working.
 
+In the parameter tables, an untyped parameter is a string unless a common type applies. A parameter is optional when marked with `?` or given a default. String length limits count Unicode code points. Conditions depending on another parameter or on browser state are checked when the tool runs.
+
 Two option groups are shared:
 
 - **snapshotOpts:** `snapshot` (bool, default false) — also return a snapshot after the action; `snapshotScope` (`viewport` | `full_page`, default viewport).
-- **actionOpts:** `waitForText` (string 1–200) — text this action should make appear; `waitTimeoutMs` (int 100–60,000, default 10,000); `requests` (bool, default true) — false leaves the request list out.
+- **actionOpts:** `waitForText?` (string 1–200) — text this action should make appear; `waitTimeoutMs` (int 100–60,000, default 10,000); `requests` (bool, default true) — false leaves the request list out.
 
 ### Spaces and control
 
 | Tool | Parameters | Behaviour and result |
 | --- | --- | --- |
 | `spaces_list` | – | `{you: agentKey, name, browser: {key, name}, spaces: SpaceSummary[]}` |
-| `spaces_create` | `name` (1–80, unique), `url?` | New unfocused window with one tab. `{...summary, tabId}`. Local URLs refused |
+| `spaces_create` | `name` (1–80; unique), `url?` | New unfocused window with one tab. `{...summary, tabId}`. Local URLs refused |
 | `spaces_close` | `spaceId` | See Spaces lifecycle; `{closed, released?, keptUserTabs?, openTabs?, note?}` |
 | `spaces_switch` | `spaceId` | Focus the window; `{switched, note?}` |
 | `spaces_rename` | `spaceId`, `name` (1–80) | Summary |
@@ -425,7 +427,7 @@ Two option groups are shared:
 | `space_release` | `spaceId` | Tabs stay for the person |
 | `space_handoff` | `spaceId`, `reason` (≤ 200) | Dock shows “Need your action” + reason; person input unblocked |
 | `space_resume` | `spaceId` | Only after the agent’s own hand-off |
-| `space_wait_for_control` | `spaceId`, `timeoutMs` (0–600,000, default 60,000) | Waits without claiming; `{inControl, space}` |
+| `space_wait_for_control` | `spaceId`, `timeoutMs` (int 0–600,000, default 60,000) | Waits without claiming; `{inControl, space}` |
 | `space_status` | `spaceId`, `text` (≤ 120) | `{ok: true}` |
 | `space_mark_error` | `spaceId`, `message` (≤ 300) | Summary |
 
@@ -435,55 +437,55 @@ Two option groups are shared:
 
 | Tool | Parameters | Behaviour |
 | --- | --- | --- |
-| `browser_tabs` | `action`: list \| new \| close \| select \| adopt; `spaceId?`, `tabId?`, `url?` | list/new need `spaceId`, others `tabId` (else `BAD_REQUEST` “X is required for action Y.”) |
-| `browser_navigate` | `tabId`, `url?`, `reload?`, `ignoreCache?`, `waitUntil` (load \| commit \| none, default load), `timeoutMs` (≤ 120,000, default 30,000), `waitFor?` (selector that must be visible), snapshotOpts | Exactly one of `url` or `reload`. Result: `{url, title, status?, loaded, waitFor match?}`. A reload appears as “Reload the page” in a report |
-| `browser_wait` | `tabId`, `delayMs?` (0–120,000), `selector?` + `state?` (visible \| attached \| hidden), `text?`, `textGone?`, `urlIncludes?`, `function?` (JS, truthy = done, may be async), `networkIdleMs?`, `load?`, `timeoutMs` (≤ 120,000, default 10,000), snapshotOpts | All given conditions must hold together. Checks every frame. Fails at once with `USER_IN_CONTROL` on take-over |
+| `browser_tabs` | `action` (list \| new \| close \| select \| adopt), `spaceId?`, `tabId?`, `url?` | list/new need `spaceId`, others `tabId` (else `BAD_REQUEST` “X is required for action Y.”) |
+| `browser_navigate` | `tabId`, `url?`, `reload?` (bool), `ignoreCache?` (bool), `waitUntil` (load \| commit \| none, default load), `timeoutMs` (int ≤ 120,000, default 30,000), `waitFor?` (string; selector that must be visible), snapshotOpts | Exactly one of `url` or `reload`. Result: `{url, title, status?, loaded, waitFor match?}`. A reload appears as “Reload the page” in a report |
+| `browser_wait` | `tabId`, `delayMs?` (int 0–120,000), `selector?`, `state?` (visible \| attached \| hidden), `text?`, `textGone?`, `urlIncludes?`, `function?` (string; JS, truthy = done, may be async), `networkIdleMs?` (int), `load?` (bool), `timeoutMs` (int ≤ 120,000, default 10,000), snapshotOpts | All given conditions must hold together. Checks every frame. Fails at once with `USER_IN_CONTROL` on take-over |
 
 ### Observation
 
 | Tool | Parameters | Behaviour |
 | --- | --- | --- |
-| `browser_snapshot` | `tabId`, `scope` (default viewport), `maxLines?` (50–5000), `root?` | Accessibility snapshot (format in Automation engine). `root` = one element or iframe by ref or selector, its whole subtree |
-| `browser_screenshot` | `tabId`, `fullPage` (false), `target?`, `format` (png \| jpeg \| webp), `quality?` (1–100), `path?`, `overwrite?`, `inline?`, `includeOverlay` (false), `hiDpi` (false) | Image in CSS pixels unless `hiDpi`. Overlay hidden for the capture unless asked. With `path` the image is not inline unless `inline: true`. Large images without a path go to `~/.browser-pact/captures`. Meta: `{mimeType, bytes, savedTo, viewport, contentSize, clip, fullPage, scale, note}`. A pinch-zoomed viewport is captured as is; `scale` = image px per CSS px |
-| `browser_evaluate` | `tabId`, `expression?` or `file?` (absolute .js/.mjs/.cjs ≤ 1 MB), `frameId?`, `awaitPromise` (true), `timeoutMs?` (≤ 120,000) | Console-style: top-level `await` allowed, a returned Promise is awaited. Returns the JSON value or the exception. Not output-filtered |
-| `browser_network` | `tabId`, `action` (list \| get \| clear, default list), `requestId?`, `urlIncludes?`, `type?`, `status?`, `failedOnly?`, `includeBody` (true), `limit` (≤ 400, default 50) | Traffic since the tab was first used; credentials masked |
-| `browser_console` | `tabId`, `level?`, `sinceSeq?`, `limit` (≤ 400, default 100) | Console messages, exceptions with stacks, log entries |
-| `browser_events` | `tabId`, `methodPrefix?`, `sinceSeq?`, `limit` (≤ 500, default 50) | `{latestSeq, events}` for domains enabled via `browser_cdp`; masked |
+| `browser_snapshot` | `tabId`, `scope` (viewport \| full_page, default viewport), `maxLines?` (int 50–5000), `root?` | Accessibility snapshot (format in Automation engine). `root` = one element or iframe by ref or selector, its whole subtree |
+| `browser_screenshot` | `tabId`, `fullPage` (false), `target?`, `format` (png \| jpeg \| webp), `quality?` (int 1–100), `path?`, `overwrite?` (bool), `inline?` (bool), `includeOverlay` (false), `hiDpi` (false) | Image in CSS pixels unless `hiDpi`. Overlay hidden for the capture unless asked. With `path` the image is not inline unless `inline: true`. Large images without a path go to `~/.browser-pact/captures`. Meta: `{mimeType, bytes, savedTo, viewport, contentSize, clip, fullPage, scale, note}`. A pinch-zoomed viewport is captured as is; `scale` = image px per CSS px |
+| `browser_evaluate` | `tabId`, `expression?` or `file?` (string; absolute .js/.mjs/.cjs file ≤ 1 MB), `frameId?`, `awaitPromise` (true), `timeoutMs?` (int ≤ 120,000) | Console-style: top-level `await` allowed, a returned Promise is awaited. Returns the JSON value or the exception. Not output-filtered |
+| `browser_network` | `tabId`, `action` (list \| get \| clear, default list), `requestId?`, `urlIncludes?`, `type?`, `status?` (int), `failedOnly?` (bool), `includeBody` (true), `limit` (int ≤ 400, default 50) | Traffic since the tab was first used; credentials masked |
+| `browser_console` | `tabId`, `level?`, `sinceSeq?` (int), `limit` (int ≤ 400, default 100) | Console messages, exceptions with stacks, log entries |
+| `browser_events` | `tabId`, `methodPrefix?`, `sinceSeq?` (int), `limit` (int ≤ 500, default 50) | `{latestSeq, events}` for domains enabled via `browser_cdp`; masked |
 | `browser_frames` | `tabId` | Frame tree incl. out-of-process iframes with CDP session ids; `owner` = `@ref` of each `<iframe>`, `ownerElement` = readable selector, `name` |
 
 ### Input
 
 | Tool | Parameters | Behaviour |
 | --- | --- | --- |
-| `browser_click` | `tabId`, `target`, `button` (left \| right \| middle), `clickCount` (1–3), `force` (false), `humanlike` (false), `label?` (≤ 60), actionOpts, snapshotOpts | Real mouse input; cursor glides there; checks the element is the top hit unless `force`. Reports navigation, popups, dialogs, `disabled: true`, toggle `state` for checkbox, switch, toggle button, disclosure |
+| `browser_click` | `tabId`, `target`, `button` (left \| right \| middle), `clickCount` (int 1–3), `force` (false), `humanlike` (false), `label?` (≤ 60), actionOpts, snapshotOpts | Real mouse input; cursor glides there; checks the element is the top hit unless `force`. Reports navigation, popups, dialogs, `disabled: true`, toggle `state` for checkbox, switch, toggle button, disclosure |
 | `browser_hover` | `tabId`, `target`, `label?` | Mouse move |
-| `browser_select` | `tabId`, `target`, `values` (string or 1–100 strings), `force`, `label?`, actionOpts, snapshotOpts | Native `<select>` by value or visible label |
+| `browser_select` | `tabId`, `target`, `values` (string or 1–100 strings), `force` (bool), `label?`, actionOpts, snapshotOpts | Native `<select>` by value or visible label |
 | `browser_type` | `tabId`, `text`, `target?`, `clear` (false), `submit` (false), `slowly` (false), `label?`, actionOpts, snapshotOpts | Clicks the target first. Stops with a clear error if the focus moved. `slowly` sends per-key events (for canvas editors). Returns the focused field’s value (capped) or `null`, and `receivedBy` when another element took the text |
-| `browser_press` | `tabId`, `keys` (e.g. `Enter`, `Shift+Tab`, `ControlOrMeta+a`), `repeat` (1–50), actionOpts, snapshotOpts | Playwright key syntax |
+| `browser_press` | `tabId`, `keys` (string; e.g. `Enter`, `Shift+Tab`, `ControlOrMeta+a`), `repeat` (int 1–50), actionOpts, snapshotOpts | Playwright key syntax |
 | `browser_scroll` | `tabId`, `target?`, `dx` (0), `dy` (600), `label?` | Real wheel at the target or viewport centre; returns when scrolling stops |
 | `browser_drag` | `tabId`, `from`, `to`, `label?`, actionOpts, snapshotOpts | Pointer drags and native HTML5 drags; `kind: "pointer" \| "html5"` |
-| `browser_dialog` | `tabId`, `accept`, `promptText?` | Accept or dismiss alert/confirm/prompt |
+| `browser_dialog` | `tabId`, `accept` (bool), `promptText?` | Accept or dismiss alert/confirm/prompt |
 | `browser_upload` | `tabId`, `target`, `files` (1–20 absolute paths), `label?` | A file input directly, or a button that opens the chooser (clicked, chooser answered) |
-| `browser_downloads` | `spaceId`, `action` (list \| wait \| save), `downloadId?`, `sinceMs?`, `timeoutMs` (0–600,000, default 30,000), `path?`, `overwrite?` | wait = for an id or the newest download since `sinceMs` (default last 15 s); save = copy to a guarded path |
+| `browser_downloads` | `spaceId`, `action` (list \| wait \| save), `downloadId?` (int), `sinceMs?` (int), `timeoutMs` (int 0–600,000, default 30,000), `path?`, `overwrite?` (bool) | wait = for an id or the newest download since `sinceMs` (default last 15 s); save = copy to a guarded path |
 
 ### Scripts, reports, recordings
 
 | Tool | Parameters |
 | --- | --- |
-| `browser_run` | `tabId`, `file?` or `script?` (≤ 100,000 chars), `args?` (any JSON), `timeoutMs` (1000–600,000, default 120,000), `maxSteps` (1–5000, default 1000), snapshotOpts. A failed run always includes a snapshot unless paused |
-| `browser_report` | `tabId`, `action` (start \| step \| note \| update \| get \| export), `title?` (≤ 200), `bugId?` (≤ 60), `environment?` (≤ 300), `preconditions?` (≤ 20 × 300), `expected?`, `actual?` (≤ 1000), `attempts?` `{reproduced, total}`, `hypothesis?` (≤ 2000), `step?` (≤ 200), `how?` (≤ 1000), `expect?` (≤ 500), `requestId?`, `purpose?` (≤ 300), `fields?` (≤ 20 × `{name ≤ 100, expected?, actual?, note? ≤ 300}`), `note?` (≤ 1000), `dir?` |
-| `browser_record` | `tabId?`, `action` (start \| stop \| status \| export), `live?`, `maxMinutes?` (0.1–15), `recording?` (id, for export), `format?` (html \| mp4 \| gif), `skipIdle?`, `maxIdleMs?` (300–10,000) |
+| `browser_run` | `tabId`, `file?` or `script?` (≤ 100,000 chars), `args?` (any JSON), `timeoutMs` (int 1000–600,000, default 120,000), `maxSteps` (int 1–5000, default 1000), snapshotOpts |
+| `browser_report` | `tabId`, `action` (start \| step \| note \| update \| get \| export), `title?` (≤ 200), `bugId?` (≤ 60), `environment?` (≤ 300), `preconditions?` (≤ 20 × 300), `expected?` (≤ 1000), `actual?` (≤ 1000), `attempts?` (`{reproduced (int), total (int)}`), `hypothesis?` (≤ 2000), `step?` (≤ 200), `how?` (≤ 1000), `expect?` (≤ 500), `requestId?`, `purpose?` (≤ 300), `fields?` (≤ 20 × `{name ≤ 100, expected?, actual?, note? ≤ 300}`), `note?` (≤ 1000), `dir?` |
+| `browser_record` | `tabId?`, `action` (start \| stop \| status \| export), `live?` (bool), `maxMinutes?` (number 0.1–15), `recording?` (string; recording ID for export), `format?` (html \| mp4 \| gif), `skipIdle?` (bool), `maxIdleMs?` (int 300–10,000) |
 
-Details in “Scripts, repro reports, recordings”.
+A failed run always includes a snapshot unless paused. See “Scripts, repro reports, recordings” for details.
 
 ### Advanced
 
 | Tool | Parameters | Behaviour |
 | --- | --- | --- |
-| `browser_intercept` | `tabId`, `action` (add \| remove \| list \| clear), `urlPattern?` (glob with `*`), `block?`, `status?`, `body?`, `contentType?`, `headers?`, `ruleId?` | Fetch rules that mock or block; also in the tab’s cross-site iframes; lifted while the person has control |
-| `browser_emulate` | `tabId`, `device?`, `width?`, `height?`, `deviceScaleFactor?`, `mobile?`, `userAgent?`, `touch?`, `colorScheme?` (light \| dark), `offline?`, `reset?` | Presets: iPhone 15 (393×852, DPR 3), Pixel 8 (412×915, 2.625), iPad (820×1180, 2), Desktop 1440 (1440×900, 1), the three mobile ones with a matching user agent. Width/height without `touch` sets touch from `mobile`; a device without a UA restores the browser’s own |
-| `browser_trace` | `tabId`, `action` (start \| stop), `categories?`, `path?`, `overwrite?` | Saves Chrome trace JSON (loads in DevTools Performance) and a metrics summary. Default folder `~/.browser-pact/captures`. An existing file is refused and the trace keeps running for a retry; if the path fails after the trace ended, it is saved in captures with a warning |
-| `browser_debug` | `tabId`, `action` (enable \| disable \| set\_breakpoint \| remove\_breakpoint \| pause \| resume \| step\_over \| step\_into \| step\_out \| state \| evaluate), `url?`, `urlRegex?`, `line?` (1-based), `column?`, `condition?`, `breakpointId?`, `expression?` | JS debugger; `state` = call frames + locals; `evaluate` on the top paused frame |
+| `browser_intercept` | `tabId`, `action` (add \| remove \| list \| clear), `urlPattern?` (string; glob with `*`), `block?` (bool), `status?` (int), `body?`, `contentType?`, `headers?` (object of strings), `ruleId?` | Fetch rules that mock or block; also in the tab’s cross-site iframes; lifted while the person has control |
+| `browser_emulate` | `tabId`, `device?`, `width?` (int), `height?` (int), `deviceScaleFactor?` (number), `mobile?` (bool), `userAgent?`, `touch?` (bool), `colorScheme?` (light \| dark), `offline?` (bool), `reset?` (bool) | Presets: iPhone 15 (393×852, DPR 3), Pixel 8 (412×915, 2.625), iPad (820×1180, 2), Desktop 1440 (1440×900, 1), the three mobile ones with a matching user agent. Width/height without `touch` sets touch from `mobile`; a device without a UA restores the browser’s own |
+| `browser_trace` | `tabId`, `action` (start \| stop), `categories?`, `path?`, `overwrite?` (bool) | Saves Chrome trace JSON (loads in DevTools Performance) and a metrics summary. Default folder `~/.browser-pact/captures`. An existing file is refused and the trace keeps running for a retry; if the path fails after the trace ended, it is saved in captures with a warning |
+| `browser_debug` | `tabId`, `action` (enable \| disable \| set\_breakpoint \| remove\_breakpoint \| pause \| resume \| step\_over \| step\_into \| step\_out \| state \| evaluate), `url?`, `urlRegex?`, `line?` (1-based), `column?` (int), `condition?`, `breakpointId?`, `expression?` | JS debugger; `state` = call frames + locals; `evaluate` on the top paused frame |
 | `browser_cdp` | `tabId`, `method` (regex `^[A-Z][A-Za-z]+\.[a-z][A-Za-z]+$`), `params` (object, default {}), `sessionId?` | Any CDP command that passes the policy; `Input.*` goes through the input gate; results masked. Events appear in `browser_events` |
 | `browser_capabilities` | `tabId` | Probes which CDP domains work on this tab and whether the input gate is available (60 s timeout) |
 

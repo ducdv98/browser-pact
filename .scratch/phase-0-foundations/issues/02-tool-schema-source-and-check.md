@@ -6,13 +6,13 @@ Parent spec: `.scratch/phase-0-foundations/spec.md` (section "Tool schema source
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] One module defines all 41 tools (name, zod 4 input schema, description); snapshotOpts and actionOpts are defined once and reused
-- [ ] The agent instructions text is defined once in the same source
-- [ ] The check reads the Technical specification and compares it with the source converted to JSON Schema by zod 4
-- [ ] The check exits non-zero and prints every difference with its tool and parameter
-- [ ] Fixture unit tests: an exact match passes; a missing tool, an extra tool, a wrong default, a wrong limit, a wrong required flag and one changed character in the agent instructions each fail with a message naming what differs
-- [ ] Length limits account for zod counting code points, not UTF-16 units
-- [ ] The real check passes against the real Technical specification
-- [ ] The check runs on every pull request
+- [x] One module defines all 41 tools (name, zod 4 input schema, description); snapshotOpts and actionOpts are defined once and reused
+- [x] The agent instructions text is defined once in the same source
+- [x] The check reads the Technical specification and compares it with the source converted to JSON Schema by zod 4
+- [x] The check exits non-zero and prints every difference with its tool and parameter
+- [x] Fixture unit tests: an exact match passes; a missing tool, an extra tool, a wrong default, a wrong limit, a wrong required flag and one changed character in the agent instructions each fail with a message naming what differs
+- [x] Length limits account for zod counting code points, not UTF-16 units
+- [x] The real check passes against the real Technical specification
+- [x] The check runs on every pull request
