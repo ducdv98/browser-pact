@@ -14,3 +14,5 @@ export const g1E2eFiles = new Set([
   'tests/e2e/foreign-extension.test.ts',
   'tests/e2e/local-files.test.ts',
 ]);
+
+export const harnessSmokeFile = 'tests/e2e/harness-smoke.test.ts';

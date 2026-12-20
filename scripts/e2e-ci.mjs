@@ -7,12 +7,12 @@ import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { shardFiles } from './e2e-shard.mjs';
-import { g1E2eFiles } from './g1-files.ts';
+import { g1E2eFiles, harnessSmokeFile } from './g1-files.ts';
 
 const gate = fileURLToPath(new URL('./check-g0.ts', import.meta.url));
 
-/** @param {string} file @param {boolean} checkG0 */
-function runFile(file, checkG0) {
+/** @param {string} file @param {'g0' | 'g1' | undefined} check */
+function runFile(file, check) {
   console.log(`Running ${file}`);
   const env = { ...process.env };
   let log;
@@ -27,7 +27,8 @@ function runFile(file, checkG0) {
     fd = openSync(log, 'w');
   }
 
-  const result = spawnSync(process.execPath, [checkG0 ? gate : '--test', file], {
+  const args = check === 'g1' ? [gate, '--g1-file', file] : [check === 'g0' ? gate : '--test', file];
+  const result = spawnSync(process.execPath, args, {
     env,
     stdio: fd === undefined ? 'inherit' : ['inherit', fd, fd],
   });
@@ -35,7 +36,7 @@ function runFile(file, checkG0) {
   if (log) process.stdout.write(readFileSync(log));
   if (result.error) console.error(result.error);
   if (result.signal) console.error(`${file} was killed by ${result.signal}`);
-  if (result.status === 0 && logDir && !checkG0) rmSync(logDir, { recursive: true });
+  if (result.status === 0 && logDir && check !== 'g0') rmSync(logDir, { recursive: true });
   return result.status === 0;
 }
 
@@ -43,6 +44,7 @@ const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     g0: { type: 'boolean', default: false },
+    g1: { type: 'boolean', default: false },
     retry: { type: 'boolean' },
     shard: { type: 'string', default: '1/1' },
     'write-timings': { type: 'string' },
@@ -54,7 +56,10 @@ const count = Number(shard?.[2]);
 if (!Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index < 1 || index > count) {
   throw new Error('--shard must specify a 1-based index and count, such as 1/3');
 }
-const available = globSync('tests/e2e/*.test.ts');
+if (values.g1 && (values.g0 || positionals.length || count !== 1)) {
+  throw new Error('--g1 always runs the full G1 e2e set and the harness smoke test');
+}
+const available = values.g1 ? [...g1E2eFiles, harnessSmokeFile] : globSync('tests/e2e/*.test.ts');
 if (values.g0) {
   for (const file of g1E2eFiles) {
     if (!available.includes(file)) available.push(file);
@@ -76,14 +81,14 @@ console.log(`E2E shard ${index}/${count} has ${chosen.length} file(s)`);
 /** @type {Record<string, number>} */
 const measured = {};
 for (const file of chosen) {
-  const checkG0 = values.g0 && g1E2eFiles.has(file);
+  const check = values.g1 ? 'g1' : values.g0 && g1E2eFiles.has(file) ? 'g0' : undefined;
   let start = performance.now();
-  if (runFile(file, checkG0)) {
+  if (runFile(file, check)) {
     measured[file] = Math.ceil(performance.now() - start);
     continue;
   }
   start = performance.now();
-  if (values.retry && runFile(file, checkG0)) {
+  if (values.retry && runFile(file, check)) {
     measured[file] = Math.ceil(performance.now() - start);
     const escaped = file.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
     console.log(`::warning::Flaky e2e file ${escaped} passed on retry`);

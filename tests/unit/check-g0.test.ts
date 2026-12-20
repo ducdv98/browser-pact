@@ -168,6 +168,25 @@ test('G0 with passes allowed accepts a feature failure that G1 rejects', (t) => 
   assert.match(strict.output, /space creation report.+feature missing/);
 });
 
+test('retry-aware G1 reruns only the failing e2e file and reports it as flaky', (t) => {
+  const { cases, run } = fixture(t);
+  for (const file of g1Files) cases(file, `test('passes', () => {});`);
+  cases('tests/e2e/unrelated.test.ts', `test('outside G1', () => assert.fail('unexpected file'));`);
+  const flaky = 'tests/e2e/close-space.test.ts';
+  cases(flaky, `
+    import { existsSync, writeFileSync } from 'node:fs';
+    test('passes on retry', () => {
+      if (existsSync('attempted')) return;
+      writeFileSync('attempted', '');
+      assert.fail('first attempt');
+    });
+  `);
+  const result = run('--g1', '--retry-e2e');
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /::warning::Flaky e2e file tests\/e2e\/close-space\.test\.ts passed on retry/);
+  assert.doesNotMatch(result.output, /unrelated\.test\.ts/);
+});
+
 test('G1 rejects feature failures, harness errors, and incomplete runs', (t) => {
   const { cases, run } = fixture(t);
   const localFiles = 'tests/e2e/local-files.test.ts';

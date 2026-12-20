@@ -1,6 +1,18 @@
 import type { GateDecision } from '../../../shared/control.ts';
 import { SpaceExecutor } from '../../../shared/executor.ts';
 
+export function interruptible<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    return Promise.reject(signal.reason);
+  }
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    void promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
 export class SpaceQueue {
   private nextJob = 0;
   private readonly gates = new Map<string, () => GateDecision>();

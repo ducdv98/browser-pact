@@ -36,10 +36,31 @@ test('every navigation tool refuses local URL schemes', async () => {
         assert.match(expectToolError(await callTool(0, tool, args), 'BAD_REQUEST'), /serve a local folder over http instead/i);
       }
     }
+    for (const name of ['  file:///tmp/sample.html  ', 'view-source:file:///tmp/sample.html', 'externalfile:fixture']) {
+      assert.match(expectToolError(await callTool(0, 'spaces_create', { name }), 'BAD_REQUEST'), /serve a local folder over http instead/i);
+      assert.match(expectToolError(await callTool(0, 'spaces_rename', { spaceId, name }), 'BAD_REQUEST'), /serve a local folder over http instead/i);
+    }
     const { frameTree } = toolResult<{ frameTree: { frame: { url: string } } }>(await callTool(0, 'browser_cdp', {
       tabId, method: 'Page.getFrameTree',
     }));
     assert.equal(frameTree.frame.url, webUrl);
+  });
+});
+
+test('an intercepted local navigation leaves a managed tab blank', async () => {
+  await withHarness({}, async (harness) => {
+    const { callTool, directory, person, urls } = harness;
+    const fileUrl = await localFile(directory);
+    const { tabId, windowId } = await createSpace(harness, 0, 'Guarded document', urls.main);
+    const getFrameTree = () => callTool(0, 'browser_cdp', { tabId, method: 'Page.getFrameTree' });
+    toolResult(await getFrameTree());
+
+    await person.navigateTab(tabId, fileUrl);
+    await waitFor(() => person.tabsInWindow(windowId), (tabs) => (
+      tabs.some((tab) => tab.id === tabId && tab.url === 'about:blank' && tab.status === 'complete')
+    ), 'The guard did not replace the local navigation with a blank page');
+    expectToolError(await getFrameTree(), 'LOCAL_FILE');
+    toolResult(await getFrameTree());
   });
 });
 

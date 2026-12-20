@@ -17,6 +17,7 @@ interface SavedSpace {
   windowId: number;
   createdBy: SpaceSummary['createdBy'];
   createdAt: number;
+  personHeld?: boolean;
   reclaim?: { agentKey: string; proof: string };
   tabs: SavedTab[];
 }
@@ -67,7 +68,9 @@ export class Checkpoint {
           ownerName: null, userReason: 'released', error: null, statusText: '', tabs: [], isolation: 'shared-profile',
         };
         const space = this.registry.register(summary, saved.windowId);
-        if (typeof saved.reclaim?.agentKey === 'string' && typeof saved.reclaim.proof === 'string') {
+        space.recovered = true;
+        space.personHeld = saved.personHeld === true;
+        if (!space.personHeld && typeof saved.reclaim?.agentKey === 'string' && typeof saved.reclaim.proof === 'string') {
           space.reclaim = saved.reclaim;
         }
         for (const tab of live.tabs) {
@@ -98,10 +101,14 @@ export class Checkpoint {
     const { nextSpaceId, spaces } = this.registry.checkpointState();
     const saved = Array.from(spaces, (space): SavedSpace => {
       const { summary, ownerProof, reclaim, windowId } = space;
-      const retain = summary.control === 'AGENT_CONTROL' || summary.userReason === 'handoff' || summary.userReason === 'agent-disconnected';
+      const personHeld = space.personHeld || summary.userReason === 'takeover'
+        || summary.control === 'AGENT_PAUSED' || summary.control === 'STOPPED';
+      const retain = summary.control === 'AGENT_CONTROL' || summary.userReason === 'handoff';
       return {
         id: summary.spaceId, name: summary.name, windowId, createdAt: summary.createdAt, createdBy: summary.createdBy,
-        reclaim: retain && summary.owner && ownerProof ? { agentKey: summary.owner, proof: ownerProof } : reclaim,
+        personHeld,
+        reclaim: personHeld ? undefined
+          : retain && summary.owner && ownerProof ? { agentKey: summary.owner, proof: ownerProof } : reclaim,
         tabs: [...space.tabs.values()].map(({ tabId, openedBy, managed, info }) => ({
           tabId, openedBy, managed, url: savedUrl(info.url), active: info.active,
         })),

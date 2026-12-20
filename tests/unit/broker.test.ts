@@ -211,6 +211,23 @@ test('stamps the authenticated agentKey and maps extension responses back to the
   assert.deepEqual(await other.receive('res'), { t: 'res', id: 700, ok: true, result: { spaces: [2] } });
 });
 
+test('returns a structured error for an oversized UTF-8 reply and keeps the connection', async (t) => {
+  const { client, token, extension } = await startBroker(t);
+  await authenticate(client, token);
+
+  client.send({ t: 'req', id: 51, op: 'spaces.list', args: {} });
+  const first = await extension.receive('req');
+  extension.send({ t: 'res', id: first.id, ok: true, result: 'é'.repeat(2 * mebibyte) });
+  assert.deepEqual(await client.receive('res'), {
+    t: 'res', id: 51, ok: false, error: { code: 'INTERNAL', message: 'Response exceeds 4 MiB.' },
+  });
+
+  client.send({ t: 'req', id: 52, op: 'spaces.list', args: {} });
+  const next = await extension.receive('req');
+  extension.send({ t: 'res', id: next.id, ok: true, result: { spaces: [] } });
+  assert.deepEqual(await client.receive('res'), { t: 'res', id: 52, ok: true, result: { spaces: [] } });
+});
+
 test('gives reconnects with the same secret the same proof and substitutes bad secrets', async (t) => {
   const { client, state, token, extension, socketPath } = await startBroker(t);
   const expectedProof = 'dc4bf80c77473d130fa0de86ba4018fe98bb214005e6a5891d12ba91446f9e81';

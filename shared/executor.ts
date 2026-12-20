@@ -1,7 +1,7 @@
 import type { GateDecision } from './control.ts';
 import type { ErrorCode } from './protocol.ts';
 
-const PAUSE_TIMEOUT_MS = 120_000;
+export const PAUSE_TIMEOUT_MS = 120_000;
 const COMMAND_TIMEOUT_MS = 45_000;
 const MIN_DEADLINE_MS = 1_000;
 const MAX_DEADLINE_MS = 300_000;

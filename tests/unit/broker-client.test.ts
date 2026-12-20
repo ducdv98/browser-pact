@@ -193,6 +193,25 @@ test('matches out-of-order replies by request id and delivers broker events', as
   ]);
 });
 
+test('allows the pause timeout reply to arrive after the ordinary Broker deadline', async (t) => {
+  const { firstConnection, request } = await fixture(t);
+  const initial = request();
+  const socket = await firstConnection;
+  welcome(socket, await socket.receive());
+  reply(socket, await socket.receive('req'), { spaces: [] });
+  await initial;
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const queued = request('tabs.list', { spaceId: 17 });
+  const wire = await socket.receive('req');
+  t.mock.timers.tick(120_001);
+  socket.send({
+    t: 'res', id: wire.id, ok: false,
+    error: { code: 'AGENT_PAUSED_TIMEOUT', message: 'The human paused the agent.' },
+  });
+  await assert.rejects(queued, { code: 'AGENT_PAUSED_TIMEOUT' });
+});
+
 test('fails in-flight calls on a drop and reconnects on the next request with the same identity', async (t) => {
   const { client, firstConnection, nextConnection, request, connections } = await fixture(t);
   const firstCall = request();

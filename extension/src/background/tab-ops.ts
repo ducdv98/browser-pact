@@ -1,6 +1,7 @@
 import { isLocalUrl, LOCAL_URL_MESSAGE } from '../../../shared/local-url.ts';
 import type { OperationArgs } from '../../../shared/protocol.ts';
-import { DebuggerSessions, interruptible, protectedPage } from './debugger-sessions.ts';
+import { DebuggerSessions, protectedPage } from './debugger-sessions.ts';
+import { interruptible } from './space-queue.ts';
 import { failure, integer, string } from './failure.ts';
 import { localFailure } from './local-file-guard.ts';
 import type { Agent, Space, SpaceRegistry, SpaceTab } from './spaces.ts';
@@ -112,17 +113,17 @@ export class TabOperations {
   }
 
   close(agent: Agent, tabId: number) {
-    return this.onTab(agent, tabId, async (tab) => {
+    return this.onTab(agent, tabId, async (tab, signal) => {
       if (tab.openedBy === 'user') throw failure('TAB_PROTECTED', `Tab ${tabId} was opened by the user and is protected.`);
       await this.debuggerSessions.inspect(tab);
-      await this.registry.closeTab(tab);
+      await this.registry.mutate(tab.space, agent, signal, () => this.registry.closeTab(tab));
       return { closed: true };
     }, { allowUnmanaged: true, recoverLocal: true });
   }
 
   activate(agent: Agent, tabId: number) {
-    return this.onTab(agent, tabId, async () => {
-      await chrome.tabs.update(tabId, { active: true });
+    return this.onTab(agent, tabId, async (tab, signal) => {
+      await this.registry.mutate(tab.space, agent, signal, () => chrome.tabs.update(tabId, { active: true }));
       return { tabId, active: true };
     });
   }
@@ -193,13 +194,14 @@ export class TabOperations {
             if (isLocalUrl(current) || tab.local || tab.blockedLocal) throw localFailure();
             throw failure('PROTECTED_PAGE', 'Chrome protects this page. Navigate to an HTTP or HTTPS URL.');
           }
-          await interruptible(chrome.tabs.update(tabId, { url }), signal);
+          await interruptible(this.registry.mutate(tab.space, agent, signal, () => chrome.tabs.update(tabId, { url })), signal);
           if (waitUntil === 'none' && waitFor === undefined) return { url, loaded: false };
         } else if (waitUntil === 'none') {
-          const started: Promise<unknown> = url === undefined
+          const started = this.registry.mutate<unknown>(tab.space, agent, signal, () => (url === undefined
             ? chrome.tabs.reload(tabId, { bypassCache: ignoreCache ?? false })
-            : chrome.tabs.update(tabId, { url });
-          await interruptible(started.catch(() => { throw failure('CDP_ERROR', 'Chrome did not start navigation. Check the tab and URL.'); }), signal);
+            : chrome.tabs.update(tabId, { url }))
+            .catch(() => { throw failure('CDP_ERROR', 'Chrome did not start navigation. Check the tab and URL.'); }));
+          await interruptible(started, signal);
           if (waitFor === undefined) return { url: url ?? info.url, loaded: false };
         } else {
           const operation = url !== undefined

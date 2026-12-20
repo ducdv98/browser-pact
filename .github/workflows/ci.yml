@@ -187,7 +187,7 @@ jobs:
             args+=(--write-timings "$RUNNER_TEMP/e2e-timings.json")
           fi
           bash scripts/e2e-display.sh "$E2E_DISPLAY_MODE" npm run test:e2e -- "${args[@]}"
-      - name: Check G1
+      - name: Check G1 with e2e retries
         if: ${{ !cancelled() && steps.run.outcome != 'skipped' && matrix.index == 1 }}
         shell: bash
         env:

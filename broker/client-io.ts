@@ -29,5 +29,11 @@ export function readClientLines(socket: Socket, receive: (line: Buffer) => void)
 }
 
 export function sendClient(socket: Socket, message: BrokerToClient) {
-  socket.write(JSON.stringify(message) + '\n');
+  let line = JSON.stringify(message);
+  if (Buffer.byteLength(line) > MAX_BUFFER_BYTES) {
+    if (message.t !== 'res') return;
+    const error = { code: 'INTERNAL', message: 'Response exceeds 4 MiB.' };
+    line = JSON.stringify({ t: 'res', id: message.id, ok: false, error });
+  }
+  socket.write(line + '\n');
 }

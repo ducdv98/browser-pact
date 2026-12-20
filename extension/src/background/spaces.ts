@@ -4,7 +4,7 @@ import { isLocalUrl, LOCAL_URL_MESSAGE } from '../../../shared/local-url.ts';
 import type { AgentEvent, BrokerToExtension, SpaceSummary, TabSummary } from '../../../shared/protocol.ts';
 import { ProtocolFailure } from '../../../shared/protocol-error.ts';
 import { failure, integer, string } from './failure.ts';
-import { SpaceQueue } from './space-queue.ts';
+import { interruptible, SpaceQueue } from './space-queue.ts';
 
 export type Agent = Extract<BrokerToExtension, { t: 'agent' }>;
 type AgentControl = Extract<ControlEvent, { agent: string }>;
@@ -30,9 +30,12 @@ export interface Space {
   windowId: number;
   tabs: Map<number, SpaceTab>;
   queue: SpaceQueue;
+  controlChanges: EventTarget;
   commands: AbortController;
   ownerProof?: string;
   reclaim?: { agentKey: string; proof: string };
+  recovered?: boolean;
+  personHeld?: boolean;
   closing: boolean;
   closed?: ProtocolFailure;
 }
@@ -46,9 +49,10 @@ function snapshotTab({ tabId, openedBy, managed, info, local }: SpaceTab): TabSu
 
 function spaceName(value: unknown) {
   string(value, 'Space name');
-  const name = Array.from(value.trim()).slice(0, 80).join('');
+  const name = value.trim();
   if (!name) throw failure('BAD_REQUEST', 'Space name must not be empty.');
-  return name;
+  if (isLocalUrl(name)) throw failure('BAD_REQUEST', LOCAL_URL_MESSAGE);
+  return Array.from(name).slice(0, 80).join('');
 }
 
 async function openWindow(url: string) {
@@ -281,7 +285,10 @@ export class SpaceRegistry {
   }
 
   register(summary: SpaceSummary, windowId: number, ownerProof?: string) {
-    const space: Space = { summary, windowId, ownerProof, tabs: new Map(), queue: new SpaceQueue(), commands: new AbortController(), closing: false };
+    const space: Space = {
+      summary, windowId, ownerProof, tabs: new Map(), queue: new SpaceQueue(), controlChanges: new EventTarget(),
+      commands: new AbortController(), closing: false,
+    };
     this.nextSpaceId = Math.max(this.nextSpaceId, summary.spaceId);
     this.spaces.set(summary.spaceId, space);
     this.windows.set(windowId, space);
@@ -360,11 +367,35 @@ export class SpaceRegistry {
     this.emit(space, { type: 'control', space: this.snapshot(space) });
   }
 
+  async mutate<T>(space: Space, agent: Agent, signal: AbortSignal, run: () => T | Promise<T>): Promise<T> {
+    for (;;) {
+      signal.throwIfAborted();
+      const decision = this.decision(space, agent);
+      if (decision.kind === 'run') return run();
+      if (decision.kind === 'reject') throw failure(decision.code, decision.message);
+      await new Promise<void>((resolve) => {
+        const listener = new AbortController();
+        const wake = () => {
+          listener.abort();
+          resolve();
+        };
+        space.controlChanges.addEventListener('change', wake, { once: true, signal: listener.signal });
+        signal.addEventListener('abort', wake, { once: true, signal: listener.signal });
+      });
+    }
+  }
+
   apply(space: Space, event: AgentControl, agent: Agent) {
     const previousOwner = this.owner(space);
     const { summary } = space;
     if (event.type === 'AGENT_CLAIM') {
       if (this.agents.get(agent.agentKey) !== agent) throw failure('UNAUTHORIZED', 'This Agent is disconnected.');
+      if (space.personHeld) {
+        throw failure('USER_IN_CONTROL', 'The Person held this Space before recovery; wait for them to assign control.');
+      }
+      if (space.recovered && !space.reclaim) {
+        throw failure('NOT_OWNER', 'This restored Space requires the Person to assign control.');
+      }
       if (space.reclaim && (space.reclaim.agentKey !== agent.agentKey || space.reclaim.proof !== agent.reconnectProof)) {
         throw failure('NOT_OWNER', 'Only the original Agent can reclaim this Space.');
       }
@@ -379,6 +410,7 @@ export class SpaceRegistry {
     if (event.type === 'AGENT_CLAIM') {
       space.ownerProof = agent.reconnectProof;
       space.reclaim = undefined;
+      space.recovered = false;
       summary.error = null;
     }
     const cancel = event.type === 'AGENT_RELEASE' || event.type === 'AGENT_HANDOFF' || event.type === 'AGENT_DISCONNECTED';
@@ -412,6 +444,7 @@ export class SpaceRegistry {
     summary.ownerName = next.owner === null ? null : ownerName;
     if (next.owner === null) space.ownerProof = undefined;
     space.queue.executor.notify();
+    space.controlChanges.dispatchEvent(new Event('change'));
     if (previousOwner && previousOwner !== this.owner(space)) {
       this.effects.send(previousOwner.agentKey, { type: 'control', space: this.snapshot(space) });
     }
@@ -419,25 +452,30 @@ export class SpaceRegistry {
     return this.snapshot(space);
   }
 
-  async close(space: Space, agent: Agent) {
+  async close(space: Space, agent: Agent, signal: AbortSignal) {
     space.closing = true;
     try {
-      const tabs = await this.reconcile(space);
-      this.requireOwner(space, agent);
+      const tabs = await interruptible(this.reconcile(space), signal);
       const userTabs = tabs.filter(({ id }) => id !== undefined && space.tabs.get(id)?.openedBy === 'user');
+      await this.mutate(space, agent, signal, () => {
+        // Chrome closes the window when its last tab goes away.
+        const ids = tabs.flatMap(({ id }) => id !== undefined && space.tabs.get(id)?.openedBy === 'agent' ? [id] : []);
+        if (ids.length) return chrome.tabs.remove(ids).catch(() => undefined);
+      });
+      if (space.closed) {
+        if (signal.reason !== space.closed) signal.throwIfAborted();
+        return { closed: true };
+      }
+      signal.throwIfAborted();
       if (userTabs.length) {
-        const ids = tabs.filter(({ id }) => id !== undefined && space.tabs.get(id)?.openedBy === 'agent').map(({ id }) => id!);
-        if (ids.length) await chrome.tabs.remove(ids).catch(() => undefined);
-        if (!space.closed) this.apply(space, { type: 'AGENT_RELEASE', agent: agent.agentKey }, agent);
+        await this.mutate(space, agent, signal, () => this.apply(space, { type: 'AGENT_RELEASE', agent: agent.agentKey }, agent));
         return { closed: false, released: true, keptUserTabs: userTabs.map(({ id }) => id), note: 'The Space was released to keep the Person’s tabs open.' };
       }
-      // Close only registered Agent tabs. Chrome closes the window when the last tab goes away.
-      const ids = tabs.filter(({ id }) => id !== undefined && space.tabs.get(id)?.openedBy === 'agent').map(({ id }) => id!);
-      if (ids.length) await chrome.tabs.remove(ids).catch(() => undefined);
       const remaining = await chrome.tabs.query({ windowId: space.windowId }).catch(() => []);
+      if (signal.reason !== space.closed) signal.throwIfAborted();
       if (remaining.length) {
         if (remaining.some((tab) => this.discover(tab)?.openedBy === 'user')) {
-          if (!space.closed) this.apply(space, { type: 'AGENT_RELEASE', agent: agent.agentKey }, agent);
+          await this.mutate(space, agent, signal, () => this.apply(space, { type: 'AGENT_RELEASE', agent: agent.agentKey }, agent));
           return { closed: false, released: true, keptUserTabs: remaining.filter(({ id }) => id !== undefined && space.tabs.get(id)?.openedBy === 'user').map(({ id }) => id), note: 'The Space was released to keep the Person’s tabs open.' };
         }
         return { closed: false, released: false, openTabs: remaining.map(({ id }) => id), note: 'Chrome kept tabs open. Check for a prompt in the Space.' };

@@ -55,8 +55,28 @@ function maskHeader(name: string, value: unknown): unknown {
   return redacted(value);
 }
 
+function maskString(value: string): string {
+  if (/^https?:\/\//i.test(value)) return maskUrl(value);
+  if (/^\s*[\[{]/.test(value)) {
+    try {
+      const body: unknown = JSON.parse(value);
+      const masked = JSON.stringify(maskCredentials(body));
+      if (masked !== JSON.stringify(body)) return masked;
+    } catch {
+      // A raw CDP string can be arbitrary text.
+    }
+    return value;
+  }
+  if (!value.includes('=') || !value.split('&').every((field) =>
+    field === '' || /^[\p{L}\p{N}_.%+\[\]-]+(?:=.*)?$/su.test(field))) return value;
+  const fields = new URLSearchParams(value);
+  if (![...fields.keys()].some(secret)) return value;
+  maskParameters(fields);
+  return fields.toString();
+}
+
 export function maskCredentials(value: unknown): unknown {
-  if (typeof value === 'string') return maskUrl(value);
+  if (typeof value === 'string') return maskString(value);
   if (Array.isArray(value)) return value.map(maskCredentials);
   if (!value || typeof value !== 'object') return value;
   const record = value as Record<string, unknown>;

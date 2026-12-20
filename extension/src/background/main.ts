@@ -6,6 +6,7 @@ import { SpaceRegistry } from './spaces.ts';
 import type { Agent } from './spaces.ts';
 import { Checkpoint } from './checkpoint.ts';
 import { DebuggerSessions } from './debugger-sessions.ts';
+import { interruptible } from './space-queue.ts';
 import { checkedFailure, failure, string } from './failure.ts';
 import { TabOperations } from './tab-ops.ts';
 import { registerPersonControls } from './person-controls.ts';
@@ -82,23 +83,27 @@ async function operate(agent: Agent, request: BrokerRequest) {
     case 'spaces.close':
     case 'spaces.rename': {
       const space = registry.getSpace(args.spaceId, agent);
-      return space.queue.run(() => registry.decision(space, agent), async () => {
+      return space.queue.run(() => registry.decision(space, agent), async (deadlineSignal) => {
+        const signal = AbortSignal.any([deadlineSignal, space.commands.signal]);
         switch (op) {
           case 'tabs.list':
-            await registry.reconcile(space);
+            await interruptible(registry.reconcile(space), signal);
             registry.requireOwner(space, agent);
             return tabs.list(space);
-          case 'tabs.create': return tabs.create(space, args.url, args.active);
-          case 'spaces.close': return registry.close(space, agent);
-          case 'spaces.rename': return registry.rename(space, args.name);
+          case 'tabs.create': return interruptible(registry.mutate(space, agent, signal, () => tabs.create(space, args.url, args.active)), signal);
+          case 'spaces.close': return registry.close(space, agent, signal);
+          case 'spaces.rename': return registry.mutate(space, agent, signal, () => registry.rename(space, args.name));
           case 'spaces.switch': {
-            await chrome.windows.update(space.windowId, { focused: true }).catch(() => undefined);
-            const deadline = performance.now() + 500;
-            do {
-              if ((await chrome.windows.get(space.windowId).catch(() => undefined))?.focused) return { switched: true };
-              await new Promise((resolve) => setTimeout(resolve, 25));
-            } while (performance.now() < deadline);
-            return { switched: false, note: 'Chrome did not focus the Space window.' };
+            return interruptible((async () => {
+              await registry.mutate(space, agent, signal, () => chrome.windows.update(space.windowId, { focused: true }).catch(() => undefined));
+              const deadline = performance.now() + 500;
+              do {
+                signal.throwIfAborted();
+                if ((await chrome.windows.get(space.windowId).catch(() => undefined))?.focused) return { switched: true };
+                await new Promise((resolve) => setTimeout(resolve, 25));
+              } while (performance.now() < deadline);
+              return { switched: false, note: 'Chrome did not focus the Space window.' };
+            })(), signal);
           }
         }
       });

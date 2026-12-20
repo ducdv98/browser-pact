@@ -4,6 +4,7 @@ import type { ProtocolFailure } from '../../../shared/protocol-error.ts';
 import { checkCdpPolicy } from './cdp-policy.ts';
 import { failure } from './failure.ts';
 import { guardOnly, guardedFetch, LocalFileGuard } from './local-file-guard.ts';
+import { interruptible } from './space-queue.ts';
 import type { Agent, SpaceRegistry, SpaceTab } from './spaces.ts';
 
 interface Context {
@@ -22,6 +23,8 @@ interface Session {
   contexts: Map<string, Context>;
   paused: Map<string | undefined, Map<string, 'request' | 'response' | 'auth'>>;
   restoringFetch: Set<string | undefined>;
+  domainChanges: Map<string, { enabled: boolean; completed: Promise<unknown> }>;
+  localDenials: Set<Promise<unknown>>;
 }
 
 const autoAttach = {
@@ -71,18 +74,6 @@ function chromeMessage(error: unknown) {
   }
 }
 
-export function interruptible<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) {
-    void promise.catch(() => undefined);
-    return Promise.reject(signal.reason);
-  }
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener('abort', abort, { once: true });
-    void promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
-  });
-}
-
 export class DebuggerSessions {
   readonly guard: LocalFileGuard;
   private readonly sessions = new Map<number, Session>();
@@ -107,7 +98,9 @@ export class DebuggerSessions {
       }
       session.controller.abort(commands.reason
         ?? failure('DEBUGGER_DETACHED', 'Chrome detached the debugger. Check the tab, then retry once.'));
-      if (!session.tab.local) registry.emit(session.tab.space, { type: 'debugger-detached', tabId, reason }, session.owner);
+      if (!session.tab.local && !session.tab.blockedLocal) {
+        registry.emit(session.tab.space, { type: 'debugger-detached', tabId, reason }, session.owner);
+      }
     });
     chrome.debugger.onEvent.addListener((source, method, params) => {
       if (source.tabId === undefined) return;
@@ -144,6 +137,7 @@ export class DebuggerSessions {
       const pending: Session = {
         tab, owner, controller: new AbortController(), attached: false, ready: Promise.resolve(),
         children: new Map(), contexts: new Map(), paused: new Map(), restoringFetch: new Set(),
+        domainChanges: new Map(), localDenials: new Set(),
       };
       this.sessions.set(tabId, pending);
       pending.ready = this.initialize(pending);
@@ -192,6 +186,7 @@ export class DebuggerSessions {
           .catch(() => undefined);
       }
       if (session.controller.signal.aborted) throw session.controller.signal.reason;
+      session.tab.localDocument.signal.throwIfAborted();
       const reason = failure('DEBUGGER_ATTACH_FAILED', `Could not attach the debugger. ${chromeMessage(error)}`);
       // Cleanup must run after this initialization promise settles.
       void this.detach(tabId, reason);
@@ -207,10 +202,11 @@ export class DebuggerSessions {
     this.sessions.delete(tabId);
     session.controller.abort(reason);
     const cleanup = session.ready.catch(() => undefined).then(async () => {
+      await Promise.all(session.localDenials);
       if (session.attached) await chrome.debugger.detach(target(tabId)).catch(() => undefined);
     }).finally(() => {
       this.detaching.delete(tabId);
-      if (!session.tab.local && !session.tab.lifetime.signal.aborted) {
+      if (reason.code !== 'LOCAL_FILE' && !session.tab.local && !session.tab.blockedLocal && !session.tab.lifetime.signal.aborted) {
         this.registry.emit(session.tab.space, { type: 'debugger-detached', tabId, reason: reason.message }, session.owner);
       }
     });
@@ -220,19 +216,38 @@ export class DebuggerSessions {
 
   private send<T = unknown>(session: Session, method: string, params?: object, sessionId?: string): Promise<T> {
     session.controller.signal.throwIfAborted();
+    session.tab.localDocument.signal.throwIfAborted();
     const destination = target(session.tab.tabId, sessionId);
-    return interruptible(chrome.debugger.sendCommand(destination, method, params) as Promise<T>, session.controller.signal);
+    const response = chrome.debugger.sendCommand(destination, method, params) as Promise<T>;
+    const toggle = sessionId === undefined && /^(\w+)\.(enable|disable)$/.exec(method);
+    if (!toggle) return interruptible(response, session.controller.signal);
+    const [, domain, action] = toggle;
+    const previous = session.domainChanges.get(domain);
+    const change = { enabled: action === 'enable', completed: response };
+    session.domainChanges.set(domain, change);
+    const tracked = response.catch((error: unknown) => {
+      if (session.domainChanges.get(domain) === change) {
+        if (previous) session.domainChanges.set(domain, previous);
+        else session.domainChanges.delete(domain);
+      }
+      throw error;
+    });
+    return interruptible(tracked, session.controller.signal);
   }
 
   private onEvent(session: Session, source: chrome.debugger.DebuggerSession, method: string, params: JsonObject) {
     const { tabId, space } = session.tab;
     const sessionId = source.sessionId;
     if (method === 'Fetch.requestPaused' && isLocalUrl((params.request as JsonObject | undefined)?.url)) {
-      if (params.resourceType === 'Document' && !sessionId) this.guard.mark(tabId);
-      if (!session.controller.signal.aborted) {
-        void this.send(session, 'Fetch.failRequest', { requestId: params.requestId, errorReason: 'BlockedByClient' }, sessionId)
-          .catch(() => undefined);
-      }
+      const deny = () => {
+        const denial = chrome.debugger.sendCommand(source, 'Fetch.failRequest', {
+          requestId: params.requestId, errorReason: 'BlockedByClient',
+        }).catch(() => undefined).finally(() => session.localDenials.delete(denial));
+        session.localDenials.add(denial);
+        return denial;
+      };
+      if (params.resourceType === 'Document' && !sessionId) this.guard.mark(tabId, deny);
+      else void deny();
       return;
     }
     if (!this.guard.inspectEvent(tabId, method, params, sessionId !== undefined)) return;
@@ -345,6 +360,7 @@ export class DebuggerSessions {
         }
       }
       await this.inspect(tab);
+      signal.throwIfAborted();
       session.controller.signal.throwIfAborted();
       if (method === 'Page.getNavigationHistory' && result && typeof result === 'object' && 'entries' in result
           && Array.isArray(result.entries)) {
@@ -431,12 +447,23 @@ export class DebuggerSessions {
     signal.throwIfAborted();
     const domains = Object.fromEntries(await Promise.all(Object.entries(domainProbes).map(async ([domain, [method, params]]) => {
       try {
+        const enables = method.endsWith('.enable');
+        const current = session.domainChanges.get(domain);
+        if (enables && current?.enabled) {
+          await interruptible(current.completed, session.controller.signal);
+          return [domain, true];
+        }
         const url = tab.info.url;
         const args = domain === 'Storage' && url ? { origin: new URL(url).origin }
           : domain === 'CacheStorage' && url ? { securityOrigin: new URL(url).origin } : params;
-        if (domain === 'Fetch') return [domain, true]; // Initialization already enabled the guard.
-        await this.send(session, method, args);
-        if (method.endsWith('.enable')) await this.send(session, `${domain}.disable`).catch(() => undefined);
+        signal.throwIfAborted();
+        const probe = this.send(session, method, args);
+        const change = session.domainChanges.get(domain);
+        await probe;
+        // A command can change the domain after the probe's queue deadline.
+        if (enables && session.domainChanges.get(domain) === change) {
+          await this.send(session, `${domain}.disable`).catch(() => undefined);
+        }
         return [domain, true];
       } catch {
         session.controller.signal.throwIfAborted();
@@ -444,6 +471,7 @@ export class DebuggerSessions {
       }
     })));
     await this.inspect(tab);
+    signal.throwIfAborted();
     session.controller.signal.throwIfAborted();
     return { domains: { ...domains, Input: false }, inputGate: false };
   }

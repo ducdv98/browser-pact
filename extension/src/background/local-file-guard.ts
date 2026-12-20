@@ -20,6 +20,11 @@ export function localFailure() {
 }
 
 export class LocalFileGuard {
+  private readonly pending = new Map<number, {
+    denials: Set<Promise<unknown>>;
+    cleanUp: () => Promise<void>;
+    committedUrl?: string;
+  }>();
   private readonly registry: SpaceRegistry;
   private readonly detach: (id: number, reason: ReturnType<typeof localFailure>) => Promise<void>;
 
@@ -32,20 +37,29 @@ export class LocalFileGuard {
     chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, url }) => {
       const tab = this.registry.byTab(tabId);
       if (frameId !== 0 || !tab) return;
-      if (isLocalUrl(url)) this.mark(tabId);
-      else {
-        tab.local = false;
-        if (tab.localDocument.signal.aborted) tab.localDocument = new AbortController();
-        if (url !== 'about:blank') tab.blockedLocal = false;
+      if (isLocalUrl(url)) this.mark(tabId, undefined, true);
+      else if (tab.localDocument.signal.aborted) {
+        const pending = this.pending.get(tabId);
+        if (pending) {
+          pending.committedUrl = url;
+          void pending.cleanUp();
+        } else this.clear(tab, url);
+      } else {
+        this.clear(tab, url);
       }
     });
+    chrome.webNavigation.onErrorOccurred.addListener(({ tabId, frameId, url }) => {
+      if (frameId === 0 && isLocalUrl(url)) this.mark(tabId, undefined, true);
+    });
     chrome.tabs.onUpdated.addListener((tabId, _change, tab) => {
-      if (isLocalUrl(tab.pendingUrl) || isLocalUrl(tab.url)) this.mark(tabId);
+      if (isLocalUrl(tab.url)) this.mark(tabId, undefined, true);
+      else if (isLocalUrl(tab.pendingUrl)) this.mark(tabId);
     });
   }
 
   inspect(tab: SpaceTab, info: chrome.tabs.Tab, recover = false) {
-    if (isLocalUrl(info.pendingUrl) || isLocalUrl(info.url)) this.mark(tab.tabId);
+    if (isLocalUrl(info.url)) this.mark(tab.tabId, undefined, true);
+    else if (isLocalUrl(info.pendingUrl)) this.mark(tab.tabId);
     if (recover) return;
     if (tab.local || tab.blockedLocal) {
       tab.blockedLocal = false;
@@ -53,23 +67,59 @@ export class LocalFileGuard {
     }
   }
 
-  mark(tabId: number) {
+  private clear(tab: SpaceTab, url: string) {
+    tab.local = false;
+    if (tab.localDocument.signal.aborted) tab.localDocument = new AbortController();
+    if (url !== 'about:blank') tab.blockedLocal = false;
+  }
+
+  mark(tabId: number, deny?: () => Promise<unknown>, finished = false) {
     const tab = this.registry.byTab(tabId);
     if (!tab) return;
-    const alreadyMarked = tab.localDocument.signal.aborted;
+    const document = tab.localDocument;
+    const alreadyMarked = document.signal.aborted;
     tab.local = true;
-    tab.localDocument.abort(localFailure());
-    if (!alreadyMarked && tab.managed && tab.space.summary.control === 'AGENT_CONTROL') {
-      tab.blockedLocal = true;
-      void chrome.tabs.update(tabId, { url: 'about:blank' }).catch(() => undefined);
+    const reason = localFailure();
+    document.abort(reason);
+    let pending = this.pending.get(tabId);
+    if (!pending) {
+      if (alreadyMarked && !deny) return;
+      const denials = new Set<Promise<unknown>>();
+      let cleaning = false;
+      const cleanup = async () => {
+        if (cleaning) return;
+        cleaning = true;
+        try {
+          while (denials.size) await Promise.all(denials);
+          if (tab.lifetime.signal.aborted) return;
+          if (pending?.committedUrl === undefined && tab.managed && tab.space.summary.control === 'AGENT_CONTROL') {
+            tab.blockedLocal = true;
+            void chrome.tabs.update(tabId, { url: 'about:blank' }).catch(() => undefined);
+          }
+          await this.detach(tabId, reason);
+        } finally {
+          if (pending?.committedUrl !== undefined) this.clear(tab, pending.committedUrl);
+          this.pending.delete(tabId);
+        }
+      };
+      pending = { denials, cleanUp: cleanup };
+      this.pending.set(tabId, pending);
     }
-    void this.detach(tabId, localFailure());
+    pending.committedUrl = undefined;
+    if (deny) {
+      const { denials } = pending;
+      const denial = deny().catch(() => undefined).finally(() => denials.delete(denial));
+      denials.add(denial);
+    }
+    // Start notifications can precede Fetch.requestPaused. Keep the session
+    // attached until a denial is sent or Chrome reports a terminal navigation.
+    if (deny || finished) void pending.cleanUp();
   }
 
   inspectEvent(tabId: number, method: string, params: JsonObject, child: boolean) {
     if (method === 'Page.frameNavigated' && !child) {
       const frame = params.frame as JsonObject | undefined;
-      if (frame && !frame.parentId && (isLocalUrl(frame.url) || isLocalUrl(frame.unreachableUrl))) this.mark(tabId);
+      if (frame && !frame.parentId && (isLocalUrl(frame.url) || isLocalUrl(frame.unreachableUrl))) this.mark(tabId, undefined, true);
     }
     if ((method === 'Page.frameStartedNavigating' || method === 'Page.navigatedWithinDocument') && !child
         && isLocalUrl(params.url)) {

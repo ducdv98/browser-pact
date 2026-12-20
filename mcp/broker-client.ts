@@ -6,6 +6,7 @@ import type { Socket } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { readClientLines } from '../broker/client-io.ts';
+import { PAUSE_TIMEOUT_MS } from '../shared/executor.ts';
 import { resolveStateFolder } from '../shared/identity.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 import { PROTOCOL_VERSION } from '../shared/protocol.ts';
@@ -19,6 +20,10 @@ const unavailable = {
   code: 'EXTENSION_NOT_CONNECTED',
   message: 'The extension is not connected.',
 } as const;
+const pausable = new Set<Operation>([
+  'spaces.close', 'spaces.rename', 'spaces.switch', 'tabs.list', 'tabs.create',
+  'tabs.close', 'tabs.adopt', 'tabs.activate', 'tabs.navigate', 'cdp', 'capabilities',
+]);
 
 interface Pending {
   finish: (result: unknown, error?: Error) => void;
@@ -46,6 +51,7 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
   ): Promise<Result> {
     const connection = this.connection && !this.connection.socket.destroyed ? this.connection : this.connect();
     const id = ++this.nextId;
+    const replyBudget = timeoutMs + (pausable.has(op) ? PAUSE_TIMEOUT_MS : 0);
     return new Promise((resolve, reject) => {
       const finish = (result: unknown, error?: Error) => {
         clearTimeout(timer);
@@ -57,7 +63,7 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
         code: 'TIMEOUT',
         message: 'The Broker did not reply before the deadline.',
         data: { noReply: true },
-      })), timeoutMs);
+      })), replyBudget);
       connection.pending.set(id, { finish });
       void connection.ready.then(() => {
         if (!connection.pending.has(id)) return;
