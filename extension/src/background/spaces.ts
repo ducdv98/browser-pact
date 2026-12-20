@@ -1,5 +1,5 @@
 import { gate, initialControl, shieldActive, transition } from '../../../shared/control.ts';
-import type { ControlEvent, GateDecision } from '../../../shared/control.ts';
+import type { ControlEvent, ControlSnapshot, GateDecision } from '../../../shared/control.ts';
 import { isLocalUrl, LOCAL_URL_MESSAGE } from '../../../shared/local-url.ts';
 import type { AgentEvent, BrokerToExtension, SpaceSummary, TabSummary } from '../../../shared/protocol.ts';
 import { ProtocolFailure } from '../../../shared/protocol-error.ts';
@@ -7,6 +7,8 @@ import { failure, integer, string } from './failure.ts';
 import { SpaceQueue } from './space-queue.ts';
 
 export type Agent = Extract<BrokerToExtension, { t: 'agent' }>;
+type AgentControl = Extract<ControlEvent, { agent: string }>;
+type PersonControl = Exclude<ControlEvent, AgentControl>;
 
 export interface SpaceTab {
   tabId: number;
@@ -15,6 +17,8 @@ export interface SpaceTab {
   local: boolean;
   blockedLocal?: boolean;
   downloadStartedAt?: number;
+  foreignFrameRemovedAt?: number;
+  foreignFrames: EventTarget;
   info: chrome.tabs.Tab;
   space: Space;
   lifetime: AbortController;
@@ -90,6 +94,7 @@ interface SpaceEffects {
   send: (agentKey: string, event: AgentEvent) => void;
   detach: (tabId: number, reason: ProtocolFailure) => Promise<void>;
   changed: () => void;
+  overlayChanged: (tabId: number) => void;
 }
 
 export class SpaceRegistry {
@@ -288,9 +293,11 @@ export class SpaceRegistry {
     const tab: SpaceTab = {
       tabId, space, openedBy, managed, info, lifetime: new AbortController(), localDocument: new AbortController(),
       local: isLocalUrl(info.url) || isLocalUrl(info.pendingUrl),
+      foreignFrames: new EventTarget(),
     };
     space.tabs.set(tabId, tab);
     this.tabs.set(tabId, tab);
+    this.effects.overlayChanged(tabId);
     return tab;
   }
 
@@ -349,10 +356,11 @@ export class SpaceRegistry {
 
   changed(space: Space) {
     this.effects.changed();
+    for (const tabId of space.tabs.keys()) this.effects.overlayChanged(tabId);
     this.emit(space, { type: 'control', space: this.snapshot(space) });
   }
 
-  apply(space: Space, event: ControlEvent, agent: Agent) {
+  apply(space: Space, event: AgentControl, agent: Agent) {
     const previousOwner = this.owner(space);
     const { summary } = space;
     if (event.type === 'AGENT_CLAIM') {
@@ -362,6 +370,10 @@ export class SpaceRegistry {
       }
     } else if (event.type !== 'AGENT_RECONNECTED' && event.type !== 'AGENT_DISCONNECTED') {
       this.requireOwner(space, agent);
+      if (event.type === 'AGENT_RELEASE' && summary.userReason === 'takeover') {
+        const decision = gate(summary, agent.agentKey);
+        if (decision.kind === 'reject') throw failure(decision.code, decision.message);
+      }
     }
     const next = transition(summary, event);
     if (event.type === 'AGENT_CLAIM') {
@@ -369,11 +381,26 @@ export class SpaceRegistry {
       space.reclaim = undefined;
       summary.error = null;
     }
+    const cancel = event.type === 'AGENT_RELEASE' || event.type === 'AGENT_HANDOFF' || event.type === 'AGENT_DISCONNECTED';
+    return this.commitControl(space, next, previousOwner, agent.agentName, agent.agentKey, cancel);
+  }
+
+  personControl(space: Space, event: PersonControl) {
+    if (space.closed) throw space.closed;
+    const { summary } = space;
+    const next = transition(summary, event);
+    if (next === summary) return;
+    if (event.type === 'HUMAN_STOP') space.reclaim = undefined;
+    this.commitControl(space, next, this.owner(space), summary.ownerName, summary.owner ?? '', event.type === 'HUMAN_STOP');
+  }
+
+  private commitControl(space: Space, next: ControlSnapshot, previousOwner: Agent | undefined,
+      ownerName: string | null, agentKey: string, cancel: boolean) {
+    const { summary } = space;
     const wasDriving = shieldActive(summary);
     Object.assign(summary, next);
-    if (event.type === 'AGENT_RELEASE' || event.type === 'AGENT_HANDOFF' || event.type === 'AGENT_DISCONNECTED'
-        || (wasDriving && !shieldActive(next))) {
-      const decision = gate(next, agent.agentKey);
+    if (cancel || (wasDriving && !shieldActive(next))) {
+      const decision = gate(next, agentKey);
       if (decision.kind === 'reject') {
         const reason = failure(decision.code, decision.message);
         space.commands.abort(reason);
@@ -382,7 +409,7 @@ export class SpaceRegistry {
         for (const tab of space.tabs.values()) void this.effects.detach(tab.tabId, reason);
       }
     }
-    summary.ownerName = next.owner === null ? null : agent.agentName;
+    summary.ownerName = next.owner === null ? null : ownerName;
     if (next.owner === null) space.ownerProof = undefined;
     space.queue.executor.notify();
     if (previousOwner && previousOwner !== this.owner(space)) {
@@ -460,6 +487,7 @@ export class SpaceRegistry {
     void this.effects.detach(tab.tabId, reason);
     tab.space.tabs.delete(tab.tabId);
     this.tabs.delete(tab.tabId);
+    this.effects.overlayChanged(tab.tabId);
   }
 
   private end(space: Space, by: string) {

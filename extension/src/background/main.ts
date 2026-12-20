@@ -8,11 +8,13 @@ import { Checkpoint } from './checkpoint.ts';
 import { DebuggerSessions } from './debugger-sessions.ts';
 import { checkedFailure, failure, string } from './failure.ts';
 import { TabOperations } from './tab-ops.ts';
+import { registerPersonControls } from './person-controls.ts';
 
 const registry = new SpaceRegistry({
   send: (agentKey, event) => { if (port) send(port, { t: 'evt', agentKey, event }); },
   detach: (tabId, reason) => debuggerSessions.detach(tabId, reason),
   changed: () => checkpoint.changed(),
+  overlayChanged: (tabId) => updateOverlays(tabId),
 });
 const debuggerSessions = new DebuggerSessions(registry);
 const checkpoint = new Checkpoint(registry);
@@ -184,6 +186,7 @@ function connect() {
 }
 
 const recovered = checkpoint.recover().catch(() => undefined);
+const updateOverlays = registerPersonControls(registry, recovered);
 const connectAfterRecovery = () => { void recovered.then(connect); };
 chrome.runtime.onStartup.addListener(connectAfterRecovery);
 chrome.runtime.onInstalled.addListener(connectAfterRecovery);

@@ -31,36 +31,46 @@ export function createPerson(chrome: ChromePipe, browserPage: Awaited<ReturnType
       return browserPage.evaluate<chrome.windows.Window>(`chrome.windows.get(${JSON.stringify(windowId)})`);
     },
     async open(url: string) {
-      const page = await chrome.open(url);
-      const mouse = (type: string, point: Point, buttons: number, button = 'left') => (
-        page.input('dispatchMouseEvent', { type, ...point, button, buttons, clickCount: 1 })
-      );
-      return {
-        targetId: page.targetId,
-        evaluate: page.evaluate,
-        async click(point: Point) {
-          await mouse('mousePressed', point, 1);
-          await mouse('mouseReleased', point, 0);
-        },
-        async keys(...keys: Key[]) {
-          for (const { text, ...key } of keys) {
-            await page.input('dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', text, ...key });
-            await page.input('dispatchKeyEvent', { type: 'keyUp', ...key });
-          }
-        },
-        async drag(from: Point, to: Point) {
-          await mouse('mousePressed', from, 1);
-          try {
-            for (let step = 1; step <= 10; step++) {
-              const x = from.x + (to.x - from.x) * step / 10;
-              const y = from.y + (to.y - from.y) * step / 10;
-              await mouse('mouseMoved', { x, y }, 1, 'none');
-            }
-          } finally {
-            await mouse('mouseReleased', to, 0);
-          }
-        },
-      };
+      return personPage(await chrome.open(url));
+    },
+    async connectTab(tabId: number) {
+      const targets = await browserPage.evaluate<chrome.debugger.TargetInfo[]>('chrome.debugger.getTargets()');
+      const target = targets.find((candidate) => candidate.tabId === tabId);
+      if (!target) throw new Error(`Chrome has no debugging target for tab ${tabId}`);
+      return personPage(await chrome.attach(target.id));
+    },
+  };
+}
+
+function personPage(page: Awaited<ReturnType<ChromePipe['attach']>>) {
+  const mouse = (type: string, point: Point, buttons: number, button = 'left') => (
+    page.input('dispatchMouseEvent', { type, ...point, button, buttons, clickCount: 1 })
+  );
+  return {
+    targetId: page.targetId,
+    evaluate: page.evaluate,
+    command: page.command,
+    async click(point: Point) {
+      await mouse('mousePressed', point, 1);
+      await mouse('mouseReleased', point, 0);
+    },
+    async keys(...keys: Key[]) {
+      for (const { text, ...key } of keys) {
+        await page.input('dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', text, ...key });
+        await page.input('dispatchKeyEvent', { type: 'keyUp', ...key });
+      }
+    },
+    async drag(from: Point, to: Point) {
+      await mouse('mousePressed', from, 1);
+      try {
+        for (let step = 1; step <= 10; step++) {
+          const x = from.x + (to.x - from.x) * step / 10;
+          const y = from.y + (to.y - from.y) * step / 10;
+          await mouse('mouseMoved', { x, y }, 1, 'none');
+        }
+      } finally {
+        await mouse('mouseReleased', to, 0);
+      }
     },
   };
 }

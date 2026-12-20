@@ -16,6 +16,7 @@ interface Session {
   owner: Agent;
   controller: AbortController;
   attached: boolean;
+  detachReason?: `${chrome.debugger.DetachReason}`;
   ready: Promise<void>;
   children: Map<string, { ready: Promise<void>; targetId?: string }>;
   contexts: Map<string, Context>;
@@ -97,8 +98,15 @@ export class DebuggerSessions {
       const session = this.sessions.get(tabId);
       if (!session) return;
       session.attached = false;
-      session.controller.abort(failure('DEBUGGER_DETACHED', 'Chrome detached the debugger. Check the tab, then retry once.'));
+      session.detachReason = reason;
       this.sessions.delete(tabId);
+      const { space } = session.tab;
+      const commands = space.commands.signal;
+      if (reason === 'canceled_by_user' && (space.summary.control === 'AGENT_CONTROL' || space.summary.control === 'AGENT_PAUSED')) {
+        registry.personControl(space, { type: 'HUMAN_TAKEOVER' });
+      }
+      session.controller.abort(commands.reason
+        ?? failure('DEBUGGER_DETACHED', 'Chrome detached the debugger. Check the tab, then retry once.'));
       if (!session.tab.local) registry.emit(session.tab.space, { type: 'debugger-detached', tabId, reason }, session.owner);
     });
     chrome.debugger.onEvent.addListener((source, method, params) => {
@@ -120,7 +128,7 @@ export class DebuggerSessions {
     return info;
   }
 
-  private async attach(tab: SpaceTab, signal: AbortSignal) {
+  private async attach(tab: SpaceTab, signal: AbortSignal, retryForeignFrame = true): Promise<Session> {
     const { tabId } = tab;
     const cleanup = this.detaching.get(tabId);
     if (cleanup) await cleanup;
@@ -141,7 +149,28 @@ export class DebuggerSessions {
       pending.ready = this.initialize(pending);
       session = pending;
     }
-    await interruptible(session.ready, session.controller.signal);
+    try {
+      await interruptible(session.ready, session.controller.signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      // Chrome can close the debugger if an extension frame starts navigation
+      // just before the overlay removes it. Retry only initialization, before
+      // sending any Agent command, and only after Chrome's detach notification.
+      if (retryForeignFrame && session.detachReason === 'target_closed') {
+        let removed = performance.now() - (tab.foreignFrameRemovedAt ?? -Infinity) < 1_000;
+        if (!removed) {
+          // The renderer's cleanup message can arrive after Chrome reports the detach.
+          const wait = AbortSignal.any([signal, AbortSignal.timeout(250)]);
+          removed = await new Promise<boolean>((resolve) => {
+            tab.foreignFrames.addEventListener('removed', () => resolve(true), { once: true, signal: wait });
+            wait.addEventListener('abort', () => resolve(false), { once: true });
+          });
+          signal.throwIfAborted();
+        }
+        if (removed) return this.attach(tab, signal, false);
+      }
+      throw error;
+    }
     return session;
   }
 
@@ -157,6 +186,11 @@ export class DebuggerSessions {
       await this.inspect(session.tab);
       this.registry.emit(session.tab.space, { type: 'debugger-attached', tabId }, session.owner);
     } catch (error) {
+      if (session.attached && /detached while handling command/i.test(chromeMessage(error))) {
+        // The command can fail before onDetach is dispatched.
+        await interruptible(new Promise<void>((resolve) => setTimeout(resolve, 250)), session.controller.signal)
+          .catch(() => undefined);
+      }
       if (session.controller.signal.aborted) throw session.controller.signal.reason;
       const reason = failure('DEBUGGER_ATTACH_FAILED', `Could not attach the debugger. ${chromeMessage(error)}`);
       // Cleanup must run after this initialization promise settles.

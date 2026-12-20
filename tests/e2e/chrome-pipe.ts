@@ -97,9 +97,8 @@ export class ChromePipe {
     const { targetId } = await this.send<{ targetId: string }>(
       'Target.createTarget', { url: 'about:blank' }, undefined, signal,
     );
-    const { sessionId } = await this.send<{ sessionId: string }>(
-      'Target.attachToTarget', { targetId, flatten: true }, undefined, signal,
-    );
+    const page = await this.attach(targetId, signal);
+    const { sessionId } = page;
     await this.send('Page.enable', {}, sessionId, signal);
     const navigation = new AbortController();
     try {
@@ -113,8 +112,17 @@ export class ChromePipe {
     } finally {
       navigation.abort();
     }
+    return page;
+  }
+
+  async attach(targetId: string, signal = AbortSignal.timeout(10_000)) {
+    const { sessionId } = await this.send<{ sessionId: string }>(
+      'Target.attachToTarget', { targetId, flatten: true }, undefined, signal,
+    );
     return {
       targetId,
+      sessionId,
+      command: <T>(method: string, params = {}) => this.send<T>(method, params, sessionId),
       evaluate: async <T>(expression: string, deadline = AbortSignal.timeout(10_000)) => {
         const response = await this.send<{
           result: { value: T }; exceptionDetails?: { text: string; exception?: { description: string } };

@@ -1,0 +1,180 @@
+import type { DockState } from './dock.ts';
+import { createDock, overlayStyles } from './overlay-dock.ts';
+import { HEARTBEAT_MS, OVERLAY_PORT } from './overlay-messages.ts';
+import type { OverlayRequest, OverlayUpdate } from './overlay-messages.ts';
+
+const topFrame = window === window.top;
+const extensionId = chrome.runtime.id;
+const host = document.createElement('browser-pact-overlay');
+host.popover = 'manual';
+const shadow = host.attachShadow({ mode: 'closed' });
+const style = new CSSStyleSheet();
+style.replaceSync(overlayStyles);
+shadow.adoptedStyleSheets = [style];
+const blocker = document.createElement('div');
+blocker.className = 'blocker';
+shadow.append(blocker);
+const dock = topFrame ? createDock(send) : undefined;
+if (dock) shadow.append(dock.element);
+
+let state: DockState | null = null;
+let shield = false;
+let connection: chrome.runtime.Port | undefined;
+let leaseUntil = 0;
+let expiry: number | undefined;
+let heartbeat: number | undefined;
+
+const inputEvents = [
+  'pointerdown', 'pointerup', 'pointermove', 'pointerrawupdate', 'pointercancel',
+  'pointerover', 'pointerout', 'pointerenter', 'pointerleave',
+  'mousedown', 'mouseup', 'mousemove', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave',
+  'click', 'auxclick', 'dblclick', 'contextmenu',
+  'keydown', 'keypress', 'keyup', 'wheel',
+  'touchstart', 'touchmove', 'touchend', 'touchcancel',
+  'cut', 'copy', 'paste', 'beforeinput',
+  'dragstart', 'dragenter', 'dragover', 'dragleave', 'drop',
+];
+
+function targetsDock(event: Event) {
+  if (!dock || event.target !== host) return false;
+  const point = event instanceof MouseEvent ? event
+    : event instanceof TouchEvent ? event.changedTouches[0] : undefined;
+  return dock.element.contains(point ? shadow.elementFromPoint(point.clientX, point.clientY) : shadow.activeElement);
+}
+
+function filterInput(event: Event) {
+  if (!shield || !event.isTrusted) return;
+  if (performance.now() >= leaseUntil) {
+    setState(null);
+    // An expired blocker can still be this event's already chosen target.
+    return;
+  }
+  if (targetsDock(event)) return;
+  event.stopImmediatePropagation();
+  event.preventDefault();
+}
+
+for (const type of inputEvents) window.addEventListener(type, filterInput, { capture: true, passive: false });
+
+function raise() {
+  if (!state || (!shield && !dock) || !document.documentElement) return;
+  const fullscreen = document.fullscreenElement ?? document.documentElement;
+  const modal = Array.from(fullscreen.querySelectorAll('dialog:modal')).at(-1);
+  const parent = modal ?? fullscreen;
+  if (host.parentElement !== parent) parent.append(host);
+  if (host.matches(':popover-open')) host.hidePopover();
+  host.showPopover();
+  dock?.place();
+}
+
+function removeForeignFrames(root: ParentNode) {
+  if (root instanceof HTMLIFrameElement || root instanceof HTMLFrameElement) removeForeignFrame(root);
+  for (const frame of root.querySelectorAll<HTMLIFrameElement | HTMLFrameElement>('iframe, frame')) removeForeignFrame(frame);
+}
+
+function removeForeignFrame(frame: HTMLIFrameElement | HTMLFrameElement) {
+  if (frame instanceof HTMLIFrameElement && frame.hasAttribute('srcdoc')) return;
+  const id = /^chrome-extension:\/\/([a-p]{32})(?=[/?#]|$)/i.exec(frame.src)?.[1];
+  if (id && id.toLowerCase() !== extensionId) {
+    frame.remove();
+    send({ type: 'foreign-frame-removed' });
+  }
+}
+
+const observer = new MutationObserver((records) => {
+  if (!state) return;
+  let repair = !host.isConnected;
+  for (const record of records) {
+    if (record.type === 'attributes') {
+      if (record.target instanceof HTMLIFrameElement || record.target instanceof HTMLFrameElement) {
+        removeForeignFrame(record.target);
+      } else if (record.target instanceof HTMLDialogElement) {
+        repair = true;
+      }
+    }
+    for (const node of record.addedNodes) {
+      if (node instanceof Element && node !== host) removeForeignFrames(node);
+    }
+  }
+  if (repair) raise();
+});
+
+document.addEventListener('fullscreenchange', raise);
+document.addEventListener('toggle', (event) => {
+  if (event.target === host) {
+    if (!host.matches(':popover-open')) raise();
+  } else if (event.target instanceof HTMLElement && event.target.matches(':popover-open')) {
+    raise();
+  }
+}, true);
+window.addEventListener('resize', () => dock?.place());
+
+function setState(next: DockState | null) {
+  const entering = !state && next;
+  state = next;
+  shield = next?.control === 'AGENT_CONTROL' || next?.control === 'AGENT_PAUSED';
+  blocker.hidden = !shield;
+  if (!next) {
+    observer.disconnect();
+    dock?.cancelDrag();
+    host.remove();
+    return;
+  }
+  if (entering) {
+    observer.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['src', 'srcdoc', 'open'] });
+    removeForeignFrames(document);
+  }
+  if (shield || dock) {
+    if (!host.isConnected) raise();
+    dock?.render(next);
+  } else {
+    host.remove();
+  }
+}
+
+function send(request: OverlayRequest) {
+  try {
+    connection?.postMessage(request);
+  } catch {
+    connection?.disconnect();
+    disconnected();
+  }
+}
+
+function disconnected() {
+  connection = undefined;
+  clearInterval(heartbeat);
+  clearTimeout(expiry);
+  heartbeat = undefined;
+  setState(null);
+  if (chrome.runtime?.id) window.setTimeout(connect, HEARTBEAT_MS / 3);
+}
+
+function connect() {
+  if (connection || !chrome.runtime?.id) return;
+  const port = chrome.runtime.connect({ name: OVERLAY_PORT });
+  connection = port;
+  port.onDisconnect.addListener(() => {
+    void chrome.runtime.lastError;
+    if (connection === port) disconnected();
+  });
+  port.onMessage.addListener((message: OverlayUpdate) => {
+    if (connection !== port) return;
+    if (message.type === 'position') {
+      dock?.setPosition(message.position);
+      return;
+    }
+    clearTimeout(expiry);
+    if (message.state) {
+      leaseUntil = performance.now() + HEARTBEAT_MS;
+      expiry = window.setTimeout(() => setState(null), HEARTBEAT_MS);
+      heartbeat ??= window.setInterval(() => send({ type: 'heartbeat' }), HEARTBEAT_MS / 3);
+    } else {
+      clearInterval(heartbeat);
+      heartbeat = undefined;
+    }
+    setState(message.state);
+  });
+}
+
+connect();
