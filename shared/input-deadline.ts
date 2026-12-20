@@ -1,0 +1,68 @@
+import type { ErrorCode, JsonObject } from './protocol.ts';
+
+export const PERMIT_LIFETIME_MS = 1_500;
+export const CLEANUP_PERMIT_LIFETIME_MS = 500;
+export const MIN_PERMIT_LEFT_MS = 100;
+export const PERMIT_REASK_MS = 400;
+export const PERMIT_ASK_TOTAL_MS = 3_000;
+
+export interface InputDeadline {
+  readonly expired: boolean;
+  remainingMs(): number;
+  expire(): void;
+}
+
+/** The deadline and its timer share this object: the timer expires it before it answers. */
+export function createInputDeadline(ms: number, now: () => number = () => performance.now()): InputDeadline {
+  const end = now() + ms;
+  let forced = false;
+  return {
+    get expired() { return forced || now() >= end; },
+    remainingMs() { return forced ? 0 : Math.max(0, end - now()); },
+    expire() { forced = true; },
+  };
+}
+
+export function permitHasTime(expiresAt: number, now: number): boolean {
+  return expiresAt - now >= MIN_PERMIT_LEFT_MS;
+}
+
+export interface InputProgress {
+  dispatched: number;
+  confirmed: number;
+  total: number;
+  expired?: boolean;
+  error?: { code: ErrorCode; message: string };
+}
+
+export type InputOutcome =
+  | { ok: true }
+  | { ok: false; error: { code: ErrorCode; message: string; data: JsonObject & { dispatched: number } } };
+
+const SESSION_END: ReadonlySet<ErrorCode> = new Set(['DEBUGGER_DETACHED', 'TAB_CLOSED', 'PAGE_NAVIGATED', 'STOPPED']);
+
+function interrupted(progress: InputProgress, cause: string) {
+  return {
+    code: 'INPUT_INTERRUPTED' as const,
+    message: `${cause} ${progress.dispatched} of ${progress.total} input step(s) were dispatched. Check the page before you retry.`,
+    data: { dispatched: progress.dispatched },
+  };
+}
+
+export function inputOutcome(progress: InputProgress): InputOutcome {
+  const { dispatched, error } = progress;
+  if (error) {
+    if (dispatched > 0 && SESSION_END.has(error.code)) {
+      return { ok: false, error: interrupted(progress, `The session ended (${error.code}).`) };
+    }
+    return { ok: false, error: { code: error.code, message: error.message, data: { dispatched } } };
+  }
+  if (progress.confirmed >= progress.total && dispatched >= progress.total) return { ok: true };
+  if (dispatched === 0) {
+    return {
+      ok: false,
+      error: { code: 'TIMEOUT', message: 'The input deadline passed before anything was dispatched. It is safe to retry.', data: { dispatched: 0 } },
+    };
+  }
+  return { ok: false, error: interrupted(progress, progress.expired ? 'The input deadline passed.' : 'The input was not confirmed.') };
+}
