@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { beforeEach, test, type TestContext } from 'node:test';
-// @ts-expect-error Phase 1 provides shared/executor.ts.
 import { SpaceExecutor } from '../../shared/executor.ts';
 
 const owner = 'agent-a';

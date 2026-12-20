@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-// @ts-expect-error Phase 1 provides shared/control.ts.
 import { transition } from '../../shared/control.ts';
 
 interface ControlSnapshot {

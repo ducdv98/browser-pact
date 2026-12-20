@@ -1,0 +1,200 @@
+export const PROTOCOL_VERSION = 2;
+
+export const ERROR_CODES = [
+  'BAD_REQUEST',
+  'UNAUTHORIZED',
+  'EXTENSION_NOT_CONNECTED',
+  'SPACE_NOT_FOUND',
+  'SPACE_NAME_IN_USE',
+  'SPACE_CLOSED',
+  'TAB_NOT_FOUND',
+  'TAB_NOT_IN_SPACE',
+  'TAB_NOT_MANAGED',
+  'TAB_PROTECTED',
+  'TAB_CLOSED',
+  'NOT_OWNER',
+  'USER_IN_CONTROL',
+  'AGENT_PAUSED_TIMEOUT',
+  'STOPPED',
+  'DEBUGGER_ATTACH_FAILED',
+  'DEBUGGER_DETACHED',
+  'PROTECTED_PAGE',
+  'LOCAL_FILE',
+  'CERT_ERROR',
+  'CDP_ERROR',
+  'CDP_METHOD_DENIED',
+  'UNSUPPORTED',
+  'TIMEOUT',
+  'INPUT_INTERRUPTED',
+  'INPUT_BLOCKED',
+  'ELEMENT_NOT_FOUND',
+  'ELEMENT_AMBIGUOUS',
+  'ELEMENT_NOT_ACTIONABLE',
+  'PAGE_NAVIGATED',
+  'FFMPEG_MISSING',
+  'INTERNAL',
+] as const;
+
+export type ErrorCode = typeof ERROR_CODES[number];
+export type JsonValue = null | boolean | number | string | JsonObject | JsonValue[];
+export type JsonObject = { [key: string]: JsonValue };
+
+export interface ProtocolError {
+  code: ErrorCode;
+  message: string;
+  data?: JsonObject;
+}
+
+export interface ControlSnapshot {
+  control: 'USER_CONTROL' | 'AGENT_CONTROL' | 'AGENT_PAUSED' | 'STOPPED';
+  owner: string | null;
+  ownerConnected: boolean;
+  userReason: 'unclaimed' | 'takeover' | 'handoff' | 'released' | 'agent-disconnected' | null;
+  actionRequired: string | null;
+}
+
+export interface TabSummary {
+  tabId: number;
+  openedBy: 'agent' | 'user';
+  managed: boolean;
+  url?: string;
+  title?: string;
+  active?: boolean;
+}
+
+export interface SpaceSummary extends ControlSnapshot {
+  spaceId: number;
+  name: string;
+  windowId: number | null;
+  groupId: number | null;
+  createdBy: 'agent' | 'user';
+  ownerName: string | null;
+  statusText: string;
+  error: string | null;
+  tabs: TabSummary[];
+  isolation: 'shared-profile';
+  createdAt: number;
+}
+
+export type BrowserIdentity =
+  | { key: 'chrome' | 'brave' | 'edge' | 'chromium'; name: string }
+  | { key: 'unknown'; name?: string };
+
+export interface Hello {
+  t: 'hello';
+  protocol: number;
+  token: string;
+  agentKey: string;
+  agentName: string;
+  reconnectSecret?: string;
+}
+
+export interface Welcome {
+  t: 'welcome';
+  agentKey: string;
+  extensionReady: boolean;
+  browser: BrowserIdentity;
+  version: string;
+}
+
+export interface InputStep {
+  method:
+    | 'Input.dispatchMouseEvent'
+    | 'Input.dispatchKeyEvent'
+    | 'Input.insertText'
+    | 'Input.dispatchDragEvent'
+    | 'Input.dispatchTouchEvent'
+    | 'Input.synthesizeScrollGesture'
+    | 'Input.imeSetComposition'
+    | 'Input.emulateTouchFromMouseEvent'
+    | 'Input.synthesizePinchGesture'
+    | 'Input.synthesizeTapGesture';
+  params: JsonObject;
+  sessionId?: string;
+  delayMs?: number;
+  drag?: 'pointer' | 'native';
+  focus?: JsonObject;
+}
+
+interface SpaceIdArgs { spaceId: number }
+interface TabIdArgs { tabId: number }
+
+export interface OperationArgs {
+  hello: Record<never, never>;
+  capabilities: TabIdArgs;
+  'spaces.list': Record<never, never>;
+  'spaces.create': { name: string; url?: string };
+  'spaces.close': SpaceIdArgs;
+  'spaces.switch': SpaceIdArgs;
+  'spaces.rename': SpaceIdArgs & { name: string };
+  'space.claim': SpaceIdArgs;
+  'space.release': SpaceIdArgs;
+  'space.resume': SpaceIdArgs;
+  'space.handoff': SpaceIdArgs & { reason: string };
+  'space.setStatus': SpaceIdArgs & { text: string };
+  'space.markError': SpaceIdArgs & { message: string };
+  'tabs.list': SpaceIdArgs;
+  'tabs.create': SpaceIdArgs & { url?: string };
+  'tabs.close': TabIdArgs;
+  'tabs.activate': TabIdArgs;
+  'tabs.adopt': TabIdArgs;
+  'tabs.navigate': TabIdArgs & { url: string };
+  'downloads.list': SpaceIdArgs;
+  cdp: TabIdArgs & { method: string; params: JsonObject; sessionId?: string; deadlineMs?: number };
+  'input.batch': TabIdArgs & { steps: InputStep[]; label?: string; deadlineMs?: number };
+  screenshot: TabIdArgs & JsonObject;
+  'record.state': TabIdArgs & { mode: 'live' | 'clean' | null; startedAt?: number };
+  'panel.report': TabIdArgs & { report?: JsonValue; recording?: JsonValue };
+  'run.cancel': { runId: string };
+}
+
+export type Operation = keyof OperationArgs;
+
+export type Request<Op extends Operation = Operation> = {
+  [Name in Op]: {
+    t: 'req';
+    id: number;
+    op: Name;
+    args: OperationArgs[Name] & { runId?: string };
+  };
+}[Op];
+
+export type Response<Result = unknown> = { t: 'res'; id: number } & (
+  | { ok: true; result: Result }
+  | { ok: false; error: ProtocolError }
+);
+
+export type AgentEvent =
+  | { type: 'cdp'; tabId: number; sessionId?: string; method: string; params: JsonObject }
+  | { type: 'control'; space: SpaceSummary }
+  | { type: 'space-closed'; spaceId: number; reason?: string }
+  | { type: 'tab-closed'; tabId: number; spaceId: number; code?: ErrorCode; reason?: string }
+  | { type: 'debugger-detached'; tabId: number; reason: string }
+  | { type: 'debugger-attached'; tabId: number }
+  | { type: 'extension'; connected: boolean }
+  | { type: 'panel'; tabId: number; action: 'save-report' | 'stop-recording' };
+
+export type ClientToBroker = Hello | Request;
+export type BrokerToClient = Welcome | Response
+  | { t: 'bye'; error: ProtocolError }
+  | { t: 'evt'; event: AgentEvent };
+
+type Liveness = { t: 'ping' | 'pong'; n: number };
+
+export type BrokerToExtension = Liveness | (Request & { agentKey: string })
+  | { t: 'features'; focusGuard: boolean }
+  | { t: 'update'; state: JsonObject }
+  | { t: 'agent'; agentKey: string; agentName: string; connected: boolean; reconnectProof?: string }
+  | { t: 'quietDone'; id: number; ok: boolean }
+  | { t: 'idle?'; id: number }
+  | { t: 'prepare'; id: number }
+  | { t: 'unreserve' }
+  | { t: 'reload'; reason: string };
+
+export type ExtensionToBroker = Liveness | Response
+  | { t: 'ready'; extensionVersion: string; protocol: number; layout: 'release' | 'dev' }
+  | { t: 'evt'; agentKey: string | null; event: AgentEvent }
+  | { t: 'quiet'; id: number; ms: number; expires?: number }
+  | { t: 'idle'; id: number; idle: boolean }
+  | { t: 'prepared'; id: number; ok: boolean; reason?: string }
+  | { t: 'reloadDeclined'; reason: string };
