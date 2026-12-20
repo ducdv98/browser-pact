@@ -60,6 +60,7 @@ export interface TabState {
   applying?: Promise<void>;
   ruleCounter: number;
   windowOpens: number;
+  tracing?: boolean;
 }
 
 export function fail(code: ErrorCode, message: string, data?: JsonObject): never {
@@ -107,12 +108,21 @@ export interface Resolved {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+interface ConnectionLossHooks {
+  finalizeRecording?: () => void | Promise<void>;
+  cancelPendingRecordingStart?: () => void | Promise<void>;
+  freezeReport?: () => void | Promise<void>;
+}
+
 export class Engine {
   readonly broker: BrokerClient;
   private readonly tabs = new Map<number, TabState>();
   private seq = 0;
+  private browserConnected = false;
+  private readonly connectionLossHooks: ConnectionLossHooks;
 
-  constructor(broker: BrokerClient) {
+  constructor(broker: BrokerClient, connectionLossHooks: ConnectionLossHooks = {}) {
+    this.connectionLossHooks = connectionLossHooks;
     this.broker = broker;
     broker.on('event', (event) => this.onEvent(event));
   }
@@ -131,6 +141,10 @@ export class Engine {
 
   private onEvent(event: AgentEvent) {
     switch (event.type) {
+      case 'extension':
+        if (!event.connected) this.connectionLost();
+        this.browserConnected = event.connected;
+        break;
       case 'cdp': this.onCdp(event.tabId, event.sessionId, event.method, event.params); break;
       case 'debugger-attached': {
         const state = this.tabs.get(event.tabId);
@@ -139,7 +153,11 @@ export class Engine {
       }
       case 'debugger-detached': {
         const state = this.tabs.get(event.tabId);
-        if (state) { state.enabled = undefined; state.frameSessions.clear(); }
+        if (state) {
+          state.enabled = undefined;
+          state.frameSessions.clear();
+          state.tracing = false;
+        }
         break;
       }
       case 'tab-closed': this.tabs.delete(event.tabId); break;
@@ -157,6 +175,19 @@ export class Engine {
     }
   }
 
+  private connectionLost() {
+    this.tabs.clear();
+    if (!this.browserConnected) return;
+    const { cancelPendingRecordingStart, finalizeRecording, freezeReport } = this.connectionLossHooks;
+    for (const hook of [cancelPendingRecordingStart, finalizeRecording, freezeReport]) {
+      if (hook) void Promise.resolve().then(() => hook()).catch((error) => console.warn('Browser disconnect cleanup failed', error));
+    }
+  }
+
+  private requireCurrent(state: TabState) {
+    if (this.tabs.get(state.tabId) !== state) fail('EXTENSION_NOT_CONNECTED', 'The browser connection was lost.');
+  }
+
   onControl(listener: (space: SpaceSummary) => void) {
     this.broker.on('event', (event) => { if (event.type === 'control') listener(event.space); });
   }
@@ -166,7 +197,9 @@ export class Engine {
     let listener!: (event: AgentEvent) => void;
     const failed = new Promise<never>((_, reject) => {
       listener = (event) => {
-        if (event.type === 'control' && event.space.tabs.some((tab) => tab.tabId === tabId) && event.space.control !== 'AGENT_CONTROL') {
+        if (event.type === 'extension' && !event.connected) {
+          reject(new ProtocolFailure({ code: 'EXTENSION_NOT_CONNECTED', message: 'The browser connection was lost.' }));
+        } else if (event.type === 'control' && event.space.tabs.some((tab) => tab.tabId === tabId) && event.space.control !== 'AGENT_CONTROL') {
           reject(new ProtocolFailure({
             code: event.space.control === 'STOPPED' ? 'STOPPED' : 'USER_IN_CONTROL',
             message: 'The Person took control of this Space. Stop and wait for control to return.',
@@ -300,6 +333,7 @@ export class Engine {
   reapply(state: TabState): Promise<void> {
     if (!state.emulation && !state.rules.length) return Promise.resolve();
     const run = async () => {
+      this.requireCurrent(state);
       await this.ensureTab(state.tabId);
       await this.applyEmulation(state);
       await this.applyRules(state);
@@ -309,12 +343,16 @@ export class Engine {
   }
 
   async applyEmulation(state: TabState) {
-    for (const { method, params } of emulationCommands(state.emulation)) await this.cdp(state.tabId, method, params);
+    for (const { method, params } of emulationCommands(state.emulation)) {
+      this.requireCurrent(state);
+      await this.cdp(state.tabId, method, params);
+    }
   }
 
   async applyRules(state: TabState) {
     const sessions = [undefined, ...[...state.frameSessions.values()].map((entry) => entry.sessionId)];
     for (const sessionId of sessions) {
+      this.requireCurrent(state);
       if (!state.rules.length) await this.cdp(state.tabId, 'Fetch.disable', {}, sessionId).catch(() => undefined);
       else {
         await this.cdp(state.tabId, 'Fetch.enable', {
@@ -339,8 +377,11 @@ export class Engine {
     state.enabled ??= (async () => {
       // Accessibility is switched on with the others so the page layout settles before the first action.
       await Promise.all(['Page', 'Network', 'Log', 'DOM'].map((domain) => this.cdp(tabId, `${domain}.enable`)));
+      this.requireCurrent(state);
       await this.cdp(tabId, 'Accessibility.getFullAXTree', { depth: 0 }).catch(() => undefined);
+      this.requireCurrent(state);
       await this.cdp(tabId, 'Runtime.enable');
+      this.requireCurrent(state);
     })().catch((error) => { state.enabled = undefined; throw error; });
     return state.enabled.then(() => state);
   }
@@ -372,6 +413,7 @@ export class Engine {
     const deadline = performance.now() + timeoutMs;
     for (;;) {
       signal?.throwIfAborted();
+      this.requireCurrent(state);
       const found = state.events.find((event) => event.seq > mark && event.method === method);
       if (found) return found.params;
       if (performance.now() > deadline) fail('TIMEOUT', `Chrome did not report ${method} in time.`);

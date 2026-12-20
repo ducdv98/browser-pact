@@ -4,9 +4,9 @@
 
 **Blocked by:** 03
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] No stale breakpoints, interception, emulation or input gate after restart
-- [ ] Queued events replayed before the link opens
-- [ ] Engine state dropped on connection loss
-- [ ] A recovery failure never keeps the link closed
+- [x] No stale breakpoints, interception, emulation or input gate after restart
+- [x] Queued events replayed before the link opens
+- [x] Engine state dropped on connection loss
+- [x] A recovery failure never keeps the link closed

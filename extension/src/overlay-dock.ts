@@ -1,4 +1,4 @@
-import { defaultDockPosition, dockView } from './dock.ts';
+import { clampDockPosition, clampFraction, defaultDockPosition, dockView, tuckFor } from './dock.ts';
 import type { DockPosition, DockState } from './dock.ts';
 import type { OverlayRequest } from './overlay-messages.ts';
 
@@ -12,9 +12,11 @@ function button(label: string) {
 export function createDock(send: (request: OverlayRequest) => void) {
   const element = document.createElement('aside');
   element.className = 'dock';
+  element.dataset.testid = 'dock';
   element.setAttribute('aria-label', 'Browser Pact controls');
   const grip = document.createElement('div');
   grip.className = 'grip';
+  grip.dataset.testid = 'dock-grip';
   grip.title = 'Move Dock';
   grip.textContent = '⠿';
   const content = document.createElement('div');
@@ -30,23 +32,28 @@ export function createDock(send: (request: OverlayRequest) => void) {
   controls.className = 'controls';
   content.append(heading, line2, controls);
   const tab = button('Controls');
+  tab.dataset.testid = 'dock-tab';
   element.append(grip, content, tab);
 
   let view: ReturnType<typeof dockView> | undefined;
   let position = defaultDockPosition;
   let drag: { id: number; offsetX: number; offsetY: number; original: DockPosition; moved: boolean } | undefined;
-  const clamp = (value: number) => Math.min(1, Math.max(0, value));
 
   function place() {
-    const tucked = view?.canTuck ? position.tucked : null;
+    const tucked = tuckFor(position, view?.canTuck ?? false);
     tab.hidden = !tucked;
+    tab.dataset.side = tucked ?? '';
     grip.hidden = content.hidden = Boolean(tucked);
     element.classList.toggle('tucked', Boolean(tucked));
-    const padding = tucked ? 0 : 8;
-    const width = Math.max(0, innerWidth - element.offsetWidth - padding * 2);
-    const height = Math.max(0, innerHeight - element.offsetHeight - padding * 2);
-    element.style.left = `${padding + width * (tucked ? Number(tucked === 'right') : position.x)}px`;
-    element.style.top = `${padding + height * position.y}px`;
+    const size = { width: element.offsetWidth, height: element.offsetHeight };
+    const insetX = tucked ? 0 : Math.min(8, Math.max(0, (innerWidth - size.width) / 2));
+    const insetY = tucked ? 0 : Math.min(8, Math.max(0, (innerHeight - size.height) / 2));
+    const { x, y } = clampDockPosition({ ...position, tucked }, {
+      width: innerWidth - 2 * insetX,
+      height: innerHeight - 2 * insetY,
+    }, size);
+    element.style.left = `${insetX + x}px`;
+    element.style.top = `${insetY + y}px`;
   }
 
   function save() {
@@ -69,6 +76,7 @@ export function createDock(send: (request: OverlayRequest) => void) {
   });
   function cancelDrag() {
     if (!drag) return;
+    if (grip.hasPointerCapture(drag.id)) grip.releasePointerCapture(drag.id);
     position = drag.original;
     drag = undefined;
     place();
@@ -85,8 +93,8 @@ export function createDock(send: (request: OverlayRequest) => void) {
     event.preventDefault();
     drag.moved = true;
     position = {
-      x: clamp((event.clientX - drag.offsetX - 8) / Math.max(1, innerWidth - element.offsetWidth - 16)),
-      y: clamp((event.clientY - drag.offsetY - 8) / Math.max(1, innerHeight - element.offsetHeight - 16)),
+      x: clampFraction((event.clientX - drag.offsetX - 8) / Math.max(1, innerWidth - element.offsetWidth - 16)),
+      y: clampFraction((event.clientY - drag.offsetY - 8) / Math.max(1, innerHeight - element.offsetHeight - 16)),
       tucked: null,
     };
     place();
@@ -99,8 +107,9 @@ export function createDock(send: (request: OverlayRequest) => void) {
     drag = undefined;
     if (!moved) return;
     if (view?.canTuck) {
-      const tucked = position.x === 0 ? 'left' : position.x === 1 ? 'right' : null;
-      position = { ...position, tucked };
+      const tucked = event.clientX <= 8 ? 'left' : event.clientX >= innerWidth - 8 ? 'right'
+        : position.x === 0 ? 'left' : position.x === 1 ? 'right' : null;
+      position = { ...position, tucked, x: tucked ? Number(tucked === 'right') : position.x };
     }
     place();
     save();
@@ -114,6 +123,9 @@ export function createDock(send: (request: OverlayRequest) => void) {
     element,
     place,
     cancelDrag,
+    dragging(event: Event) {
+      return event instanceof PointerEvent && drag?.id === event.pointerId;
+    },
     setPosition(saved: DockPosition) {
       if (drag) return;
       position = saved;
@@ -173,8 +185,8 @@ export const overlayStyles = `
     align-items: center;
     gap: 8px;
     width: max-content;
-    max-width: calc(100vw - 16px);
-    max-height: calc(100vh - 16px);
+    max-width: 100vw;
+    max-height: 100vh;
     overflow: auto;
     padding: 8px 10px;
     border: 1px solid light-dark(#bdc5cb, #596068);

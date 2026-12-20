@@ -1,5 +1,5 @@
 import type { JsonObject, OperationArgs } from '../../../shared/protocol.ts';
-import type { DebuggerSessions } from './debugger-sessions.ts';
+import type { DebuggerSessions, PreviewCommand } from './debugger-sessions.ts';
 import { failure } from './failure.ts';
 import type { OverlayChannel } from './overlay-channel.ts';
 import { interruptible } from './space-queue.ts';
@@ -40,7 +40,21 @@ export class Capture {
     this.channel = channel;
   }
 
-  async capture(tab: SpaceTab, args: CaptureArgs, signal: AbortSignal) {
+  async preview(tab: SpaceTab, agentControlled: boolean) {
+    const { tabId, space, info } = tab;
+    const url = info.url;
+    if (!url || !/^(https?:\/\/|about:blank$)/i.test(url)) return null;
+    const stillActive = async () => {
+      const live = await chrome.tabs.get(tabId);
+      return !tab.lifetime.signal.aborted && live.windowId === space.windowId && live.active && live.url === url && !live.pendingUrl;
+    };
+    if (!await stillActive()) return null;
+    const signal = AbortSignal.any([tab.lifetime.signal, tab.localDocument.signal, space.commands.signal, AbortSignal.timeout(2_000)]);
+    const shot = await this.capture(tab, { tabId, preview: true }, signal, !agentControlled);
+    return await stillActive() ? `data:${shot.mimeType};base64,${shot.data}` : null;
+  }
+
+  async capture(tab: SpaceTab, args: CaptureArgs, signal: AbortSignal, temporaryPreview = false) {
     const { tabId } = tab;
     // An interrupted queue job can finish before its overlay has been restored.
     let previous: Promise<void> | undefined;
@@ -48,7 +62,19 @@ export class Capture {
     signal.throwIfAborted();
     const { promise, resolve } = Promise.withResolvers<void>();
     this.inFlight.set(tabId, promise);
-    const command = <T>(method: string, params: JsonObject = {}) => this.sessions.gate<T>(tab, method, params, signal);
+    try {
+      if (temporaryPreview) {
+        return await this.sessions.withPreview(tab, signal, (command) => this.screenshot(tabId, args, signal, command));
+      }
+      const command: PreviewCommand = (method, params = {}) => this.sessions.gate(tab, method, params, signal);
+      return await this.screenshot(tabId, args, signal, command);
+    } finally {
+      this.inFlight.delete(tabId);
+      resolve();
+    }
+  }
+
+  private async screenshot(tabId: number, args: CaptureArgs, signal: AbortSignal, command: PreviewCommand) {
     const preview = args.preview === true;
     let restoreOverlay = false;
     try {
@@ -101,8 +127,6 @@ export class Capture {
       if (restoreOverlay) {
         await this.channel.request(tabId, 0, { type: 'capture-visibility', hidden: false }, 1_000).catch(() => undefined);
       }
-      this.inFlight.delete(tabId);
-      resolve();
     }
   }
 }

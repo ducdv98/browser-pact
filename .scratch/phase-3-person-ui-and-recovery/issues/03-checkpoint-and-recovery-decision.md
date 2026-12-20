@@ -4,10 +4,10 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Checkpoint validation drops malformed Spaces and tabs only
-- [ ] Unsafe schemes saved as `about:blank`; credential parameters masked
-- [ ] Decision function covers same epoch, extension reload (window and tab ids and masked URLs match) and new epoch
-- [ ] Recovered Spaces start released with the Shield off; a recovery failure never keeps the Broker link closed
-- [ ] `space-recovery` unit and the service-worker-restart part of `restore-spaces` pass
+- [x] Checkpoint validation drops malformed Spaces and tabs only
+- [x] Unsafe schemes saved as `about:blank`; credential parameters masked
+- [x] Decision function covers same epoch, extension reload (window and tab ids and masked URLs match) and new epoch
+- [x] Recovered Spaces start released with the Shield off; a recovery failure never keeps the Broker link closed
+- [x] `space-recovery` unit and the service-worker-restart part of `restore-spaces` pass

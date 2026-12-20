@@ -2,9 +2,12 @@ import { gate, initialControl, shieldActive, transition } from '../../../shared/
 import type { ControlEvent, ControlSnapshot, GateDecision } from '../../../shared/control.ts';
 import { isLocalUrl, LOCAL_URL_MESSAGE } from '../../../shared/local-url.ts';
 import type { AgentEvent, BrokerToExtension, SpaceSummary, TabSummary } from '../../../shared/protocol.ts';
+import { assignReclaim, mayReclaim } from '../../../shared/reclaim.ts';
 import { ProtocolFailure } from '../../../shared/protocol-error.ts';
 import { failure, integer, string } from './failure.ts';
 import { interruptible, SpaceQueue } from './space-queue.ts';
+import { expireDormant, openSavedWindow } from './dormant.ts';
+import type { SavedSpace, SavedTab } from './checkpoint-model.ts';
 
 export type Agent = Extract<BrokerToExtension, { t: 'agent' }>;
 type AgentControl = Extract<ControlEvent, { agent: string }>;
@@ -27,6 +30,7 @@ export interface SpaceTab {
 
 export interface Space {
   summary: SpaceSummary;
+  lastActivityAt?: number;
   windowId: number;
   tabs: Map<number, SpaceTab>;
   queue: SpaceQueue;
@@ -35,7 +39,6 @@ export interface Space {
   ownerProof?: string;
   reclaim?: { agentKey: string; proof: string };
   recovered?: boolean;
-  personHeld?: boolean;
   closing: boolean;
   closed?: ProtocolFailure;
 }
@@ -55,8 +58,8 @@ function spaceName(value: unknown) {
   return Array.from(name).slice(0, 80).join('');
 }
 
-async function openWindow(url: string) {
-  const options = { url, focused: false, type: 'normal' } as const;
+async function openWindow(url: string, focused = false) {
+  const options = { url, focused, type: 'normal' } as const;
   const lastFocused = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => undefined);
   const bounds = lastFocused?.state !== 'minimized' && lastFocused?.width && lastFocused.height
     ? { width: lastFocused.width, height: lastFocused.height, left: lastFocused.left, top: lastFocused.top }
@@ -98,19 +101,22 @@ interface SpaceEffects {
   send: (agentKey: string, event: AgentEvent) => void;
   detach: (tabId: number, reason: ProtocolFailure) => Promise<void>;
   changed: () => void;
+  activityChanged?: () => void;
   overlayChanged: (tabId: number) => void;
 }
 
 export class SpaceRegistry {
   private readonly agents = new Map<string, Agent>();
   private readonly spaces = new Map<number, Space>();
+  private readonly dormant = new Map<number, SavedSpace>();
+  private readonly restoring = new Map<number, Promise<Space>>();
   private readonly windows = new Map<number, Space>();
   private readonly tabs = new Map<number, SpaceTab>();
   private readonly closedSpaces = new Map<number, { error: ProtocolFailure; owner?: Agent }>();
   private readonly closedTabs = new Map<number, { error: ProtocolFailure; owner?: Agent }>();
   private readonly openingNames = new Set<string>();
   private readonly intentionalCloses = new Set<number>();
-  private readonly lifecycle: (() => void)[] = [];
+  private readonly lifecycle: (() => unknown)[] = [];
   private recovering = true;
   private readonly movingPopups = new Set<number>();
   private nextSpaceId = 0;
@@ -123,46 +129,148 @@ export class SpaceRegistry {
       const space = this.windows.get(id);
       if (space) this.end(space, space.closing ? 'the Agent' : 'the Person');
     }));
-    chrome.tabs.onCreated.addListener((tab) => this.observe(() => this.discover(tab)));
+    chrome.tabs.onCreated.addListener((tab) => this.observe(() => {
+      const entry = this.discover(tab);
+      if (entry) return this.refreshTabOrder(entry.space);
+    }));
     chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId }) => this.observe(() => {
       const opener = this.tabs.get(sourceTabId);
       if (!opener?.managed || opener.space.summary.control !== 'AGENT_CONTROL' || opener.space.closing) return;
-      void this.joinPopup(opener, tabId);
+      return this.joinPopup(opener, tabId);
     }));
-    chrome.tabs.onAttached.addListener((id) => this.observe(() => {
-      void chrome.tabs.get(id).then((tab) => this.discover(tab), () => undefined);
+    chrome.tabs.onAttached.addListener((id) => this.observe(async () => {
+      const tab = await chrome.tabs.get(id).catch(() => undefined);
+      const entry = tab && this.discover(tab);
+      if (entry) await this.refreshTabOrder(entry.space);
+    }));
+    chrome.tabs.onMoved?.addListener((_id, { windowId }) => this.observe(() => {
+      const space = this.windows.get(windowId);
+      if (space) return this.refreshTabOrder(space);
     }));
     chrome.tabs.onDetached.addListener((id) => this.observe(() => this.removeTab(id, false)));
     chrome.tabs.onRemoved.addListener((id) => this.observe(() => this.removeTab(id, true)));
     chrome.tabs.onUpdated.addListener((id, _change, tab) => this.observe(() => {
       const entry = this.tabs.get(id) ?? this.discover(tab);
       if (entry) {
+        if (entry.info.url !== tab.url || entry.info.title !== tab.title) entry.space.lastActivityAt = Date.now();
         entry.info = tab;
         this.effects.changed();
       }
     }));
     chrome.tabs.onActivated.addListener(({ tabId, windowId }) => this.observe(() => {
-      for (const tab of this.windows.get(windowId)?.tabs.values() ?? []) tab.info.active = tab.tabId === tabId;
+      const space = this.windows.get(windowId);
+      if (!space) return;
+      space.lastActivityAt = Date.now();
+      for (const tab of space.tabs.values()) tab.info.active = tab.tabId === tabId;
       this.effects.changed();
     }));
   }
 
-  private observe(fn: () => void) {
+  private async refreshTabOrder(space: Space) {
+    const tabs = await chrome.tabs.query({ windowId: space.windowId }).catch(() => []);
+    if (space.closed) return;
+    for (const { id, index } of tabs) {
+      const tab = id === undefined ? undefined : space.tabs.get(id);
+      if (tab) tab.info.index = index;
+    }
+    this.effects.changed();
+  }
+
+  private observe(fn: () => unknown) {
     if (this.recovering) this.lifecycle.push(fn);
-    else fn();
+    else void fn();
   }
 
   checkpointState() {
-    return { nextSpaceId: this.nextSpaceId, spaces: this.spaces.values() };
+    return { nextSpaceId: this.nextSpaceId, spaces: this.spaces.values(), dormant: this.dormant.values() };
   }
+
+  liveSpaces() { return this.spaces.values(); }
+
+  liveSpace(id: number) { return this.spaces.get(id); }
+
+  isSpaceWindow(id: number) { return this.windows.has(id); }
 
   restoreCounter(id: unknown) {
     if (typeof id === 'number' && Number.isSafeInteger(id)) this.nextSpaceId = Math.max(this.nextSpaceId, id);
   }
 
-  finishRecovery() {
+  async finishRecovery() {
+    while (this.lifecycle.length) {
+      for (const fn of this.lifecycle.splice(0)) {
+        try { await fn(); } catch (error) { console.warn('Space lifecycle recovery failed', error); }
+      }
+    }
     this.recovering = false;
-    for (const fn of this.lifecycle.splice(0)) fn();
+  }
+
+  adoptSaved(saved: SavedSpace, windowId: number, tabs: readonly chrome.tabs.Tab[], known: ReadonlyMap<number, SavedTab>) {
+    const summary: SpaceSummary = {
+      ...initialControl(), spaceId: saved.id, name: saved.name, windowId, groupId: null,
+      createdBy: saved.createdBy, createdAt: saved.createdAt, ownerName: null, userReason: 'released',
+      error: null, statusText: '', tabs: [], isolation: 'shared-profile',
+    };
+    const space = this.register(summary, windowId);
+    space.recovered = true;
+    if (saved.reclaim.agentKey && saved.reclaim.proof) {
+      space.reclaim = { agentKey: saved.reclaim.agentKey, proof: saved.reclaim.proof };
+    }
+    for (const tab of tabs) {
+      if (tab.id === undefined) continue;
+      const prior = known.get(tab.id);
+      this.registerTab(space, tab, prior?.openedBy ?? 'user', prior?.managed ?? false);
+    }
+    this.changed(space);
+    return space;
+  }
+
+  saveDormant(saved: SavedSpace, now: number) {
+    this.restoreCounter(saved.id);
+    this.dormant.set(saved.id, { ...saved, windowId: null, dormantSince: saved.dormantSince ?? now });
+    this.effects.changed();
+  }
+
+  expireSaved(now: number) {
+    const keep = expireDormant([...this.dormant.values()], now);
+    const ids = new Set(keep.map(({ id }) => id));
+    for (const id of this.dormant.keys()) {
+      if (!ids.has(id) && !this.restoring.has(id)) this.forgetSaved(id);
+    }
+  }
+
+  listSaved() {
+    this.expireSaved(Date.now());
+    return [...this.dormant.values()].sort((a, b) => a.createdAt - b.createdAt)
+      .map(({ id, name, tabs }) => ({ spaceId: id, name, tabCount: tabs.length }));
+  }
+
+  forgetSaved(id: number) {
+    integer(id, 'spaceId');
+    if (this.dormant.delete(id)) this.effects.changed();
+  }
+
+  async restoreSaved(id: number, focused: boolean) {
+    integer(id, 'spaceId');
+    this.expireSaved(Date.now());
+    const saved = this.dormant.get(id);
+    if (!saved) throw failure('SPACE_NOT_FOUND', `Saved Space ${id} was not found.`);
+    const existing = this.restoring.get(id);
+    if (existing) return existing;
+    const opening = (async () => {
+      const { windowId, tabs, known } = await openSavedWindow(saved, focused);
+      if (this.dormant.get(id) !== saved) {
+        await chrome.windows.remove(windowId).catch(() => undefined);
+        throw failure('SPACE_NOT_FOUND', `Saved Space ${id} was forgotten.`);
+      }
+      this.dormant.delete(id);
+      return this.adoptSaved(saved, windowId, tabs, known);
+    })();
+    this.restoring.set(id, opening);
+    try {
+      return await opening;
+    } finally {
+      this.restoring.delete(id);
+    }
   }
 
   updateAgent(notice: Agent) {
@@ -174,6 +282,44 @@ export class SpaceRegistry {
       if (space.summary.owner !== agentKey || space.ownerProof !== reconnectProof) continue;
       this.apply(space, { type: connected ? 'AGENT_RECONNECTED' : 'AGENT_DISCONNECTED', agent: agentKey }, notice);
     }
+    if (connected) {
+      for (const { id, reclaim } of this.dormant.values()) {
+        if (mayReclaim(reclaim, agentKey, reconnectProof)) void this.restoreSaved(id, false).catch(() => undefined);
+      }
+    }
+  }
+
+  async claim(id: number, agent: Agent) {
+    integer(id, 'spaceId');
+    const saved = this.dormant.get(id);
+    if (saved && !mayReclaim(saved.reclaim, agent.agentKey, agent.reconnectProof)) {
+      throw failure('NOT_OWNER', 'Only the original Agent can reclaim this Space.');
+    }
+    const space = saved ? await this.restoreSaved(id, false) : this.getSpace(id, agent);
+    return space.queue.executor.exclusive(() => this.apply(space, { type: 'AGENT_CLAIM', agent: agent.agentKey }, agent));
+  }
+
+  async assign(id: number, agentKey: string) {
+    integer(id, 'spaceId');
+    string(agentKey, 'Agent key');
+    const agent = this.requireAgent(agentKey);
+    const reclaim = assignReclaim(this.spaces.get(id)?.reclaim ?? this.dormant.get(id)?.reclaim, agent);
+    const space = this.dormant.has(id) ? await this.restoreSaved(id, true) : this.getSpace(id, agent);
+    return space.queue.executor.exclusive(() => {
+      if (space.closed) throw space.closed;
+      if (this.agents.get(agentKey) !== agent) throw failure('UNAUTHORIZED', 'This Agent is disconnected.');
+      const previousOwner = this.owner(space);
+      const next = transition(space.summary, { type: 'HUMAN_ASSIGN', agent: agentKey });
+      space.reclaim = reclaim;
+      space.recovered = false;
+      space.ownerProof = reclaim.proof;
+      const replacing = previousOwner !== undefined && previousOwner !== agent;
+      return this.commitControl(space, next, previousOwner, agent.agentName, previousOwner?.agentKey ?? agentKey, replacing);
+    });
+  }
+
+  connectedAgents() {
+    return [...this.agents.values()].map(({ agentKey, agentName }) => ({ agentKey, agentName }));
   }
 
   disconnectAgents() {
@@ -242,7 +388,8 @@ export class SpaceRegistry {
   }
 
   private reserveName(name: string, except?: Space) {
-    if (this.openingNames.has(name) || [...this.spaces.values()].some((space) => space !== except && space.summary.name === name)) {
+    if (this.openingNames.has(name) || [...this.spaces.values()].some((space) => space !== except && space.summary.name === name)
+      || [...this.dormant.values()].some((space) => space.name === name)) {
       throw failure('SPACE_NAME_IN_USE', `A Space named “${name}” already exists; use its spaceId or pick another name.`);
     }
   }
@@ -251,10 +398,25 @@ export class SpaceRegistry {
     const name = spaceName(args.name);
     if (args.url !== undefined) string(args.url, 'URL');
     if (isLocalUrl(args.url)) throw failure('BAD_REQUEST', LOCAL_URL_MESSAGE);
+    return this.createSpace(name, args.url, agent);
+  }
+
+  createForPerson() {
+    const names = new Set([
+      ...this.openingNames,
+      ...Array.from(this.spaces.values(), ({ summary }) => summary.name),
+      ...Array.from(this.dormant.values(), ({ name }) => name),
+    ]);
+    let name = 'New Space';
+    for (let number = 2; names.has(name); number++) name = `New Space ${number}`;
+    return this.createSpace(name);
+  }
+
+  private async createSpace(name: string, url = 'about:blank', agent?: Agent) {
     this.reserveName(name);
     this.openingNames.add(name);
     try {
-      const window = await openWindow(args.url ?? 'about:blank').catch(() => {
+      const window = await openWindow(url, !agent).catch(() => {
         throw failure('BAD_REQUEST', 'Chrome did not open the Space. Check the URL and retry.');
       });
       const windowId = window?.id;
@@ -262,17 +424,18 @@ export class SpaceRegistry {
       if (windowId === undefined || tab?.id === undefined) {
         throw failure('INTERNAL', 'Chrome did not return the Space window and tab.');
       }
-      const live = this.agents.get(agent.agentKey);
-      const control = initialControl(agent.agentKey);
+      const live = agent && this.agents.get(agent.agentKey);
+      const control = initialControl(agent?.agentKey);
+      const createdBy = agent ? 'agent' : 'user';
       const summary: SpaceSummary = {
-        ...(live && live.reconnectProof === agent.reconnectProof ? control
-          : transition(control, { type: 'AGENT_DISCONNECTED', agent: agent.agentKey })),
-        spaceId: ++this.nextSpaceId, name, windowId, groupId: null, createdBy: 'agent',
-        ownerName: agent.agentName, statusText: 'Starting', error: null, tabs: [],
+        ...(agent && (!live || live.reconnectProof !== agent.reconnectProof)
+          ? transition(control, { type: 'AGENT_DISCONNECTED', agent: agent.agentKey }) : control),
+        spaceId: ++this.nextSpaceId, name, windowId, groupId: null, createdBy,
+        ownerName: agent?.agentName ?? null, statusText: agent ? 'Starting' : '', error: null, tabs: [],
         isolation: 'shared-profile', createdAt: Date.now(),
       };
-      const space = this.register(summary, windowId, agent.reconnectProof);
-      const first = this.registerTab(space, tab, 'agent', true);
+      const space = this.register(summary, windowId, agent?.reconnectProof);
+      const first = this.registerTab(space, tab, createdBy, !!agent);
       this.changed(space);
       const committed = await waitForFirstCommit(first.tabId);
       if (space.closed) throw space.closed;
@@ -362,9 +525,15 @@ export class SpaceRegistry {
   }
 
   changed(space: Space) {
+    space.lastActivityAt = Date.now();
     this.effects.changed();
     for (const tabId of space.tabs.keys()) this.effects.overlayChanged(tabId);
     this.emit(space, { type: 'control', space: this.snapshot(space) });
+  }
+
+  recordActivity(space: Space) {
+    space.lastActivityAt = Date.now();
+    this.effects.activityChanged?.();
   }
 
   async mutate<T>(space: Space, agent: Agent, signal: AbortSignal, run: () => T | Promise<T>): Promise<T> {
@@ -388,16 +557,15 @@ export class SpaceRegistry {
   apply(space: Space, event: AgentControl, agent: Agent) {
     const previousOwner = this.owner(space);
     const { summary } = space;
+    if (space.closed) throw space.closed;
     if (event.type === 'AGENT_CLAIM') {
       if (this.agents.get(agent.agentKey) !== agent) throw failure('UNAUTHORIZED', 'This Agent is disconnected.');
-      if (space.personHeld) {
-        throw failure('USER_IN_CONTROL', 'The Person held this Space before recovery; wait for them to assign control.');
-      }
       if (space.recovered && !space.reclaim) {
-        throw failure('NOT_OWNER', 'This restored Space requires the Person to assign control.');
+        throw failure('USER_IN_CONTROL', 'This restored Space requires the Person to assign control.');
       }
-      if (space.reclaim && (space.reclaim.agentKey !== agent.agentKey || space.reclaim.proof !== agent.reconnectProof)) {
-        throw failure('NOT_OWNER', 'Only the original Agent can reclaim this Space.');
+      if ((space.reclaim && !mayReclaim(space.reclaim, agent.agentKey, agent.reconnectProof))
+        || (summary.owner === agent.agentKey && space.ownerProof !== agent.reconnectProof)) {
+        throw failure('NOT_OWNER', 'Only the Agent with the matching reconnect proof can reclaim this Space.');
       }
     } else if (event.type !== 'AGENT_RECONNECTED' && event.type !== 'AGENT_DISCONNECTED') {
       this.requireOwner(space, agent);
@@ -413,6 +581,7 @@ export class SpaceRegistry {
       space.recovered = false;
       summary.error = null;
     }
+    if (event.type === 'AGENT_RELEASE') space.reclaim = undefined;
     const cancel = event.type === 'AGENT_RELEASE' || event.type === 'AGENT_HANDOFF' || event.type === 'AGENT_DISCONNECTED';
     return this.commitControl(space, next, previousOwner, agent.agentName, agent.agentKey, cancel);
   }
@@ -422,7 +591,9 @@ export class SpaceRegistry {
     const { summary } = space;
     const next = transition(summary, event);
     if (next === summary) return;
-    if (event.type === 'HUMAN_STOP') space.reclaim = undefined;
+    if (event.type === 'HUMAN_STOP' || event.type === 'HUMAN_TAKEOVER' || event.type === 'HUMAN_PAUSE') {
+      space.reclaim = undefined;
+    }
     this.commitControl(space, next, this.owner(space), summary.ownerName, summary.owner ?? '', event.type === 'HUMAN_STOP');
   }
 
@@ -487,6 +658,12 @@ export class SpaceRegistry {
     }
   }
 
+  async closeForPerson(space: Space) {
+    this.personControl(space, { type: 'HUMAN_STOP' });
+    await chrome.windows.remove(space.windowId);
+    this.end(space, 'the Person');
+  }
+
   async closeTab(tab: SpaceTab) {
     const { tabId } = tab;
     this.intentionalCloses.add(tabId);
@@ -518,6 +695,7 @@ export class SpaceRegistry {
       this.end(space, 'the Person');
     }
     this.effects.changed();
+    if (!space.closed) return this.refreshTabOrder(space);
   }
 
   private forgetTab(tab: SpaceTab, reason: ProtocolFailure) {

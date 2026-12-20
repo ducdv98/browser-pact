@@ -1,41 +1,15 @@
-import { maskUrl } from '../../../shared/credential-mask.ts';
-import { initialControl } from '../../../shared/control.ts';
-import type { SpaceSummary, TabSummary } from '../../../shared/protocol.ts';
+import { reclaimForSave } from '../../../shared/reclaim.ts';
+import { readCheckpoint, serializeCheckpoint } from './checkpoint-model.ts';
+import type { SavedSpace } from './checkpoint-model.ts';
+import { DebuggerSessions } from './debugger-sessions.ts';
+import { decideRecovery } from './recovery.ts';
 import type { SpaceRegistry } from './spaces.ts';
-
-interface SavedTab {
-  tabId: number;
-  openedBy: TabSummary['openedBy'];
-  managed: boolean;
-  url: string;
-  active: boolean;
-}
-
-interface SavedSpace {
-  id: number;
-  name: string;
-  windowId: number;
-  createdBy: SpaceSummary['createdBy'];
-  createdAt: number;
-  personHeld?: boolean;
-  reclaim?: { agentKey: string; proof: string };
-  tabs: SavedTab[];
-}
-
-function savedUrl(url?: string) {
-  return url && /^https?:\/\//i.test(url) ? maskUrl(url) : 'about:blank';
-}
-
-function validTab(tab: SavedTab) {
-  return tab && Number.isSafeInteger(tab.tabId) && typeof tab.managed === 'boolean'
-    && (tab.openedBy === 'agent' || tab.openedBy === 'user');
-}
 
 export class Checkpoint {
   private epoch?: string;
   private ready = false;
   private dirty = false;
-  private writing = false;
+  private writing?: Promise<void>;
 
   private readonly registry: SpaceRegistry;
 
@@ -43,80 +17,87 @@ export class Checkpoint {
     this.registry = registry;
   }
 
-  async recover() {
+  async recover(isBrowserStartup = () => false) {
     try {
       await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
-      const [{ spaceEpoch }, { spaceCheckpoint: checkpoint }] = await Promise.all([
+      const [{ spaceEpoch }, { spaceCheckpoint }] = await Promise.all([
         chrome.storage.session.get('spaceEpoch'), chrome.storage.local.get('spaceCheckpoint'),
       ]);
-      this.epoch = typeof spaceEpoch === 'string' ? spaceEpoch : crypto.randomUUID();
-      if (spaceEpoch !== this.epoch) await chrome.storage.session.set({ spaceEpoch: this.epoch });
-      const spaceCheckpoint = checkpoint as { version?: unknown; epoch?: unknown; nextSpaceId?: unknown; spaces?: unknown } | undefined;
-      if (spaceCheckpoint?.version !== 1) return;
-      this.registry.restoreCounter(spaceCheckpoint.nextSpaceId);
-      if (spaceCheckpoint.epoch !== this.epoch || !Array.isArray(spaceCheckpoint.spaces)) return;
-      const targets = await chrome.debugger.getTargets().catch(() => []);
-      for (const saved of spaceCheckpoint.spaces as SavedSpace[]) {
-        if (!saved || !Number.isSafeInteger(saved.id) || !Number.isSafeInteger(saved.windowId)
-          || typeof saved.name !== 'string' || !Number.isFinite(saved.createdAt) || !Array.isArray(saved.tabs)) continue;
-        const live = await chrome.windows.get(saved.windowId, { populate: true }).catch(() => undefined);
-        if (!live?.tabs?.length) continue;
-        const known = new Map(saved.tabs.filter(validTab).map((tab) => [tab.tabId, tab]));
-        const summary: SpaceSummary = {
-          ...initialControl(), spaceId: saved.id, name: saved.name, windowId: saved.windowId,
-          groupId: null, createdBy: saved.createdBy === 'user' ? 'user' : 'agent', createdAt: saved.createdAt,
-          ownerName: null, userReason: 'released', error: null, statusText: '', tabs: [], isolation: 'shared-profile',
-        };
-        const space = this.registry.register(summary, saved.windowId);
-        space.recovered = true;
-        space.personHeld = saved.personHeld === true;
-        if (!space.personHeld && typeof saved.reclaim?.agentKey === 'string' && typeof saved.reclaim.proof === 'string') {
-          space.reclaim = saved.reclaim;
-        }
-        for (const tab of live.tabs) {
-          if (tab.id === undefined) continue;
-          const prior = known.get(tab.id);
-          this.registry.registerTab(space, tab, prior?.openedBy ?? 'user', prior?.managed ?? false);
-          if (prior?.managed && targets.some((target) => target.tabId === tab.id && target.attached)) {
-            await chrome.debugger.detach({ tabId: tab.id }).catch(() => undefined);
-          }
-        }
+      const checkpoint = readCheckpoint(spaceCheckpoint);
+      const canReconcile = typeof spaceEpoch === 'string' && !!spaceEpoch;
+      // Session storage is also cleared on extension reload. Only a reload may
+      // validate old ids against the current windows without a session epoch.
+      this.epoch = canReconcile ? spaceEpoch : crypto.randomUUID();
+      if (!canReconcile) await chrome.storage.session.set({ spaceEpoch: this.epoch });
+      if (!checkpoint) return;
+      this.registry.restoreCounter(checkpoint.nextSpaceId);
+      const liveWindows = new Map<number, chrome.windows.Window>();
+      if (!isBrowserStartup() && (!canReconcile || checkpoint.epoch === this.epoch)) {
+        await Promise.all(checkpoint.spaces.map(async ({ windowId }) => {
+          if (windowId === null) return;
+          const live = await chrome.windows.get(windowId, { populate: true }).catch(() => undefined);
+          if (live) liveWindows.set(windowId, { ...live, id: windowId });
+        }));
       }
+      const decisions = decideRecovery({
+        saved: checkpoint.spaces, liveWindows: [...liveWindows.values()], storedEpoch: checkpoint.epoch,
+        currentEpoch: { epoch: !canReconcile && !isBrowserStartup() ? checkpoint.epoch : this.epoch, canReconcile },
+      });
+      const now = Date.now();
+      for (const [index, saved] of checkpoint.spaces.entries()) {
+        this.registry.restoreCounter(saved.id);
+        const { action } = decisions[index];
+        if (action === 'dormant') this.registry.saveDormant(saved, now);
+        if (action !== 'adopt' || saved.windowId === null) continue;
+        const live = liveWindows.get(saved.windowId)?.tabs ?? [];
+        const known = new Map(saved.tabs.map((tab) => [tab.tabId, tab]));
+        this.registry.adoptSaved(saved, saved.windowId, live, known);
+      }
+      this.registry.expireSaved(now);
+      this.changed();
     } finally {
-      this.registry.finishRecovery();
-      this.ready = true;
-      if (this.dirty) this.changed();
+      try {
+        await DebuggerSessions.detachStale().catch(() => undefined);
+        await this.registry.finishRecovery();
+      } finally {
+        this.ready = true;
+        await this.flush();
+      }
     }
   }
 
   changed() {
     this.dirty = true;
-    if (!this.ready || !this.epoch || this.writing) return;
-    this.writing = true;
-    queueMicrotask(() => void this.save());
+    void this.flush();
+  }
+
+  flush() {
+    if (!this.ready || !this.epoch || !this.dirty) return this.writing;
+    this.writing ??= Promise.resolve().then(async () => {
+      try {
+        while (this.dirty) {
+          this.dirty = false;
+          await this.save();
+        }
+      } finally {
+        this.writing = undefined;
+      }
+    });
+    return this.writing;
   }
 
   private async save() {
-    this.dirty = false;
-    const { nextSpaceId, spaces } = this.registry.checkpointState();
+    const { nextSpaceId, spaces, dormant } = this.registry.checkpointState();
     const saved = Array.from(spaces, (space): SavedSpace => {
       const { summary, ownerProof, reclaim, windowId } = space;
-      const personHeld = space.personHeld || summary.userReason === 'takeover'
-        || summary.control === 'AGENT_PAUSED' || summary.control === 'STOPPED';
-      const retain = summary.control === 'AGENT_CONTROL' || summary.userReason === 'handoff';
       return {
         id: summary.spaceId, name: summary.name, windowId, createdAt: summary.createdAt, createdBy: summary.createdBy,
-        personHeld,
-        reclaim: personHeld ? undefined
-          : retain && summary.owner && ownerProof ? { agentKey: summary.owner, proof: ownerProof } : reclaim,
-        tabs: [...space.tabs.values()].map(({ tabId, openedBy, managed, info }) => ({
-          tabId, openedBy, managed, url: savedUrl(info.url), active: info.active,
-        })),
+        reclaim: reclaimForSave({ ...summary, ownerProof, reclaim }),
+        tabs: [...space.tabs.values()].sort((a, b) => a.info.index - b.info.index)
+          .map(({ tabId, openedBy, managed, info }) => ({ tabId, openedBy, managed, url: info.pendingUrl ?? info.url ?? 'about:blank', active: info.active })),
       };
     });
-    await chrome.storage.local.set({ spaceCheckpoint: { version: 1, epoch: this.epoch, nextSpaceId, spaces: saved } })
-      .catch(() => undefined);
-    this.writing = false;
-    if (this.dirty) this.changed();
+    const model = serializeCheckpoint({ version: 1, epoch: this.epoch, nextSpaceId, spaces: [...saved, ...dormant] });
+    await chrome.storage.local.set({ spaceCheckpoint: model }).catch(() => undefined);
   }
 }

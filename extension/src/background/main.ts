@@ -5,20 +5,30 @@ import type { BrokerToExtension, ExtensionToBroker } from '../../../shared/proto
 import { SpaceRegistry } from './spaces.ts';
 import type { Agent } from './spaces.ts';
 import { Checkpoint } from './checkpoint.ts';
+import { savedSpaceExpiryAlarm } from './dormant.ts';
+import { registerOverviewApi } from './overview-api.ts';
 import { DebuggerSessions } from './debugger-sessions.ts';
 import { interruptible } from './space-queue.ts';
 import { checkedFailure, failure, string } from './failure.ts';
 import { TabOperations } from './tab-ops.ts';
 import { registerPersonControls } from './person-controls.ts';
+import { registerDockPrefs } from './dock-prefs.ts';
 import { InputGate } from './input-gate.ts';
 import { Capture } from './capture.ts';
 import { Downloads } from './downloads.ts';
 import { OverlayChannel } from './overlay-channel.ts';
+import { registerOverviewFeed } from './overview-feed.ts';
+import { registerOverviewOpen } from './overview-open.ts';
+import { registerOverviewActions } from './overview-actions.ts';
 
 const registry = new SpaceRegistry({
   send: (agentKey, event) => { if (port) send(port, { t: 'evt', agentKey, event }); },
   detach: (tabId, reason) => debuggerSessions.detach(tabId, reason),
-  changed: () => checkpoint.changed(),
+  changed: () => {
+    checkpoint.changed();
+    overviewFeed.changed();
+  },
+  activityChanged: () => overviewFeed.changed(),
   overlayChanged: (tabId) => updateOverlays(tabId),
 });
 const debuggerSessions = new DebuggerSessions(registry);
@@ -26,10 +36,12 @@ const checkpoint = new Checkpoint(registry);
 const channel = new OverlayChannel();
 const downloads = new Downloads(registry);
 debuggerSessions.downloadListener = (tab, params) => downloads.begin(tab, params as { url?: string });
-const tabs = new TabOperations(registry, debuggerSessions, new InputGate(registry, debuggerSessions, channel), new Capture(debuggerSessions, channel));
+const capture = new Capture(debuggerSessions, channel);
+const tabs = new TabOperations(registry, debuggerSessions, new InputGate(registry, debuggerSessions, channel), capture);
 let port: chrome.runtime.Port | undefined;
 let retry: ReturnType<typeof setTimeout> | undefined;
 let retryDelay = 1_000;
+let cleaningUp = false;
 
 function scheduleReconnect() {
   retry = setTimeout(() => {
@@ -60,9 +72,14 @@ function send(connection: chrome.runtime.Port, message: ExtensionToBroker) {
 function disconnected(connection: chrome.runtime.Port) {
   if (connection !== port) return;
   port = undefined;
+  overviewFeed.setBrokerConnected(false);
   connection.disconnect();
+  cleaningUp = true;
   registry.disconnectAgents();
-  scheduleReconnect();
+  void debuggerSessions.connectionLost().finally(() => {
+    cleaningUp = false;
+    scheduleReconnect();
+  });
 }
 
 type BrokerRequest = Extract<BrokerToExtension, { t: 'req' }>;
@@ -129,7 +146,7 @@ async function operate(agent: Agent, request: BrokerRequest) {
       string(args.reason, 'hand-off reason', 200);
       return registry.apply(space, { type: 'AGENT_HANDOFF', agent: agent.agentKey, reason: args.reason }, agent);
     }
-    case 'space.claim':
+    case 'space.claim': return registry.claim(args.spaceId, agent);
     case 'space.resume':
     case 'space.setStatus':
     case 'space.markError': {
@@ -137,7 +154,6 @@ async function operate(agent: Agent, request: BrokerRequest) {
       return space.queue.executor.exclusive(() => {
         const agentKey = agent.agentKey;
         switch (op) {
-          case 'space.claim': return registry.apply(space, { type: 'AGENT_CLAIM', agent: agentKey }, agent);
           case 'space.resume': return registry.apply(space, { type: 'AGENT_RESUME', agent: agentKey }, agent);
           case 'space.setStatus': {
             const decision = registry.decision(space, agent);
@@ -170,7 +186,7 @@ async function handleRequest(connection: chrome.runtime.Port, request: BrokerReq
 }
 
 function connect() {
-  if (port || retry !== undefined) return;
+  if (port || retry !== undefined || cleaningUp) return;
   let connection: chrome.runtime.Port;
   try {
     connection = chrome.runtime.connectNative(NATIVE_HOST_NAME);
@@ -189,6 +205,10 @@ function connect() {
     switch (message.t) {
       case 'features':
         retryDelay = 1_000;
+        overviewFeed.setBrokerConnected(true);
+        break;
+      case 'update':
+        overviewFeed.setUpdate(message.state);
         break;
       case 'agent':
         registry.updateAgent(message);
@@ -204,8 +224,23 @@ function connect() {
   void sendReady(connection);
 }
 
-const recovered = checkpoint.recover().catch(() => undefined);
+let browserStarting = false;
+chrome.runtime.onStartup.addListener(() => { browserStarting = true; });
+const recovered = checkpoint.recover(() => browserStarting).catch((error) => {
+  console.warn('Space recovery failed', error);
+});
+const overviewFeed = registerOverviewFeed(registry, recovered, capture);
+registerOverviewOpen(registry, recovered);
+registerOverviewActions(registry, recovered);
+registerOverviewApi(registry, checkpoint, recovered);
+chrome.alarms.onAlarm.addListener(({ name }) => {
+  if (name === savedSpaceExpiryAlarm) void recovered.then(() => registry.expireSaved(Date.now()));
+});
+void chrome.alarms.get(savedSpaceExpiryAlarm).then((alarm) => {
+  if (!alarm) return chrome.alarms.create(savedSpaceExpiryAlarm, { periodInMinutes: 60 });
+}).catch(() => undefined);
 const updateOverlays = registerPersonControls(registry, recovered, channel);
+registerDockPrefs(registry, recovered);
 const connectAfterRecovery = () => { void recovered.then(connect); };
 chrome.runtime.onStartup.addListener(connectAfterRecovery);
 chrome.runtime.onInstalled.addListener(connectAfterRecovery);

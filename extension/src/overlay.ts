@@ -1,7 +1,9 @@
 import type { DockState } from './dock.ts';
+import { createAgentCursor, cursorStyles } from './agent-cursor.ts';
+import { createAgentField, fieldStyles } from './agent-field.ts';
 import { createDock, overlayStyles } from './overlay-dock.ts';
 import { HEARTBEAT_MS, OVERLAY_PORT } from './overlay-messages.ts';
-import type { CursorUpdate, OverlayRequest, OverlayUpdate } from './overlay-messages.ts';
+import type { OverlayRequest, OverlayUpdate } from './overlay-messages.ts';
 import { createGate } from './overlay-gate.ts';
 
 const topFrame = window === window.top;
@@ -10,11 +12,16 @@ const host = document.createElement('browser-pact-overlay');
 host.popover = 'manual';
 const shadow = host.attachShadow({ mode: 'closed' });
 const style = new CSSStyleSheet();
-style.replaceSync(overlayStyles);
+style.replaceSync(overlayStyles + fieldStyles + cursorStyles);
 shadow.adoptedStyleSheets = [style];
+const field = topFrame ? createAgentField() : undefined;
 const blocker = document.createElement('div');
 blocker.className = 'blocker';
+if (field) shadow.append(field.edge);
 shadow.append(blocker);
+if (field) shadow.append(field.canvas);
+const cursor = topFrame ? createAgentCursor() : undefined;
+if (cursor) shadow.append(cursor.element);
 const dock = topFrame ? createDock(send) : undefined;
 if (dock) shadow.append(dock.element);
 
@@ -24,7 +31,6 @@ const gate = createGate({
   claim: (nonce) => send({ type: 'claimed', nonce }),
 });
 let state: DockState | null = null;
-let activity: { label?: string; cursor?: CursorUpdate } = {};
 let shield = false;
 let connection: chrome.runtime.Port | undefined;
 let leaseUntil = 0;
@@ -76,7 +82,7 @@ function filterInput(event: Event) {
       return;
     }
   }
-  if (targetsDock(event)) return;
+  if (dock?.dragging(event) || targetsDock(event)) return;
   if (gate.admits(event)) return;
   event.stopImmediatePropagation();
   // A cancelled pointerdown would make Chrome hold back the Agent's mousedown too.
@@ -142,20 +148,24 @@ function setState(next: DockState | null) {
   const entering = !state && next;
   state = next;
   shield = next?.control === 'AGENT_CONTROL' || next?.control === 'AGENT_PAUSED';
-  if (!shield) activity = {};
   blocker.hidden = !shield;
+  field?.setControl(next?.control);
+  cursor?.setControl(next?.control);
   if (!next) {
     // Nothing of an interrupted burst may outlive its connection.
     gate.release();
     blocker.style.pointerEvents = '';
     blocker.style.visibility = '';
     host.removeAttribute('data-capture');
+    field?.setVisible(true);
+    cursor?.setVisible(true);
     observer.disconnect();
     dock?.cancelDrag();
     host.remove();
     return;
   }
   if (entering) {
+    if (dock) send({ type: 'position-get' });
     observer.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['src', 'srcdoc', 'open'] });
     removeForeignFrames(document);
   }
@@ -205,14 +215,20 @@ function connect() {
       return;
     }
     if (message.type === 'action-label' || message.type === 'cursor') {
-      if (topFrame && shield && state?.control === 'AGENT_CONTROL') {
-        if (message.type === 'cursor') activity = { ...activity, cursor: message };
-        else activity = { ...activity, label: message.label };
+      if (shield && state?.control === 'AGENT_CONTROL') {
+        if (message.type === 'cursor') {
+          field?.move(message);
+          cursor?.move(message);
+        } else {
+          cursor?.showLabel(message.label);
+        }
       }
       return;
     }
     if (message.type === 'capture-visibility') {
       host.toggleAttribute('data-capture', message.hidden && !!state);
+      field?.setVisible(!host.hasAttribute('data-capture'));
+      cursor?.setVisible(!host.hasAttribute('data-capture'));
       const reply = () => { if (connection === port) send({ type: 'gate-reply', id: message.id }); };
       if (host.hasAttribute('data-capture') && host.isConnected && document.visibilityState === 'visible') {
         requestAnimationFrame(() => requestAnimationFrame(reply));

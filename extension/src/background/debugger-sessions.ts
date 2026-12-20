@@ -12,6 +12,9 @@ interface Context {
   sessionId?: string;
 }
 
+type PreviewMethod = 'Page.getLayoutMetrics' | 'Runtime.evaluate' | 'Page.captureScreenshot';
+export type PreviewCommand = <T>(method: PreviewMethod, params?: JsonObject) => Promise<T>;
+
 interface Session {
   tab: SpaceTab;
   owner: Agent;
@@ -80,6 +83,9 @@ export class DebuggerSessions {
   downloadListener?: (tab: SpaceTab, params: JsonObject) => void;
   private readonly sessions = new Map<number, Session>();
   private readonly detaching = new Map<number, Promise<void>>();
+  private readonly previewing = new Map<number, Promise<void>>();
+  private readonly previewTargets = new Map<number, SpaceTab>();
+  private readonly dismissedPreviews = new WeakMap<SpaceTab, string>();
 
   private readonly registry: SpaceRegistry;
 
@@ -89,6 +95,8 @@ export class DebuggerSessions {
     chrome.debugger.onDetach.addListener(({ tabId }, reason) => {
       if (tabId === undefined) return;
       const session = this.sessions.get(tabId);
+      const tab = session?.tab ?? this.previewTargets.get(tabId);
+      if (reason === 'canceled_by_user' && tab?.info.url) this.dismissedPreviews.set(tab, tab.info.url);
       if (!session) return;
       session.attached = false;
       session.detachReason = reason;
@@ -128,6 +136,11 @@ export class DebuggerSessions {
     const cleanup = this.detaching.get(tabId);
     if (cleanup) await cleanup;
     const current = await this.inspect(tab);
+    const preview = this.previewing.get(tabId);
+    if (preview) {
+      await interruptible(preview, signal);
+      return this.attach(tab, signal, retryForeignFrame);
+    }
     signal.throwIfAborted();
     if (protectedPage(current.url) || protectedPage(current.pendingUrl)) {
       throw failure('PROTECTED_PAGE', 'Chrome protects this page from the debugger. Navigate to a web page.');
@@ -170,6 +183,48 @@ export class DebuggerSessions {
     return session;
   }
 
+  async withPreview<T>(tab: SpaceTab, signal: AbortSignal, capture: (command: PreviewCommand) => Promise<T>) {
+    const { tabId } = tab;
+    const pending = this.previewing.get(tabId);
+    if (pending) await interruptible(pending, signal);
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.previewing.set(tabId, promise);
+    const destination = target(tabId);
+    let attached = false;
+    try {
+      const cleanup = this.detaching.get(tabId);
+      if (cleanup) await interruptible(cleanup, signal);
+      const current = await this.inspect(tab);
+      signal.throwIfAborted();
+      if (protectedPage(current.url) || protectedPage(current.pendingUrl)) {
+        throw failure('PROTECTED_PAGE', 'Chrome protects this page from the debugger.');
+      }
+      if (current.url && this.dismissedPreviews.get(tab) === current.url) {
+        throw failure('DEBUGGER_DETACHED', 'The Person cancelled preview capture for this page.');
+      }
+      const session = this.sessions.get(tabId);
+      if (session) await interruptible(session.ready, signal);
+      else {
+        // Preview-only attachments skip Agent initialization and are released after the image.
+        this.previewTargets.set(tabId, tab);
+        await chrome.debugger.attach(destination, '1.3');
+        attached = true;
+      }
+      const command: PreviewCommand = <Result>(method: PreviewMethod, params?: JsonObject) => {
+        signal.throwIfAborted();
+        const result = session ? this.send<Result>(session, method, params)
+          : chrome.debugger.sendCommand(destination, method, params) as Promise<Result>;
+        return interruptible(result, signal);
+      };
+      return await capture(command);
+    } finally {
+      this.previewTargets.delete(tabId);
+      if (attached) await chrome.debugger.detach(destination).catch(() => undefined);
+      this.previewing.delete(tabId);
+      resolve();
+    }
+  }
+
   private async initialize(session: Session) {
     const { tabId } = session.tab;
     try {
@@ -194,6 +249,20 @@ export class DebuggerSessions {
       void this.detach(tabId, reason);
       throw reason;
     }
+  }
+
+  async connectionLost() {
+    const reason = failure('EXTENSION_NOT_CONNECTED', 'The Broker disconnected.');
+    await Promise.allSettled([
+      ...this.detaching.values(),
+      ...[...this.sessions.keys()].map((tabId) => this.detach(tabId, reason)),
+    ]);
+  }
+
+  static async detachStale() {
+    const targets = await chrome.debugger.getTargets();
+    await Promise.allSettled(targets.flatMap(({ tabId, attached }) =>
+      attached && tabId !== undefined ? [chrome.debugger.detach({ tabId })] : []));
   }
 
   detach(tabId: number, reason: ProtocolFailure) {

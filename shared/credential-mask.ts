@@ -9,12 +9,17 @@ function redacted(value: unknown) {
   return `[redacted ${typeof value === 'string' ? Array.from(value).length : JSON.stringify(value)?.length ?? 0} chars]`;
 }
 
+function maskUrlValue(value: string) {
+  // Saved URLs may pass through masking repeatedly during recovery.
+  return /^\[redacted \d+ chars\]$/.test(value) ? value : redacted(value);
+}
+
 function maskParameters(params: URLSearchParams) {
   for (const name of new Set(params.keys())) {
     if (!secret(name)) continue;
     const values = params.getAll(name);
     params.delete(name);
-    for (const value of values) params.append(name, redacted(value));
+    for (const value of values) params.append(name, maskUrlValue(value));
   }
 }
 
@@ -22,8 +27,12 @@ export function maskUrl(value: string) {
   if (!/^https?:\/\//i.test(value)) return value;
   try {
     const url = new URL(value);
-    if (url.password) url.password = redacted(url.password);
-    if (url.username) url.username = redacted(url.username);
+    for (const field of ['username', 'password'] as const) {
+      if (!url[field]) continue;
+      let decoded = url[field];
+      try { decoded = decodeURIComponent(decoded); } catch { /* The URL may contain a malformed escape. */ }
+      if (maskUrlValue(decoded) !== decoded) url[field] = redacted(url[field]);
+    }
     if ([...url.searchParams.keys()].some(secret)) maskParameters(url.searchParams);
     if (url.hash.includes('=')) {
       const separator = url.hash.indexOf('?');

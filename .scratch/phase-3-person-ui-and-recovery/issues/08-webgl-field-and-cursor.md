@@ -4,9 +4,9 @@
 
 **Blocked by:** 07
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] WebGL used when available and 2D otherwise, same behaviour
-- [ ] Cursor follows relayed coordinates; label shows the action and fades
-- [ ] Ambient frames capped near 30 fps; pointer activity uses display refresh
-- [ ] `agent-field` passes in full
+- [x] WebGL used when available and 2D otherwise, same behaviour
+- [x] Cursor follows relayed coordinates; label shows the action and fades
+- [x] Ambient frames capped near 30 fps; pointer activity uses display refresh
+- [x] `agent-field` passes in full

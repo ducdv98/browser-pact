@@ -1,0 +1,23 @@
+import type { BrowserIdentity, JsonObject } from '../../../shared/protocol.ts';
+import type { CardAction, OverviewSpace } from './cards.ts';
+
+export const OVERVIEW_PAGE = 'overview.html';
+export const OVERVIEW_PORT = 'overview';
+
+export type OverviewUpdate =
+  | { type: 'state'; spaces: OverviewSpace[]; brokerConnected: boolean; browser: BrowserIdentity; version: string; update?: JsonObject }
+  | { type: 'preview'; spaceId: number; tabId: number; image: string };
+
+export type OverviewRequest = { type: 'preview'; spaceId: number };
+
+export type OverviewAction =
+  | { action: 'create' }
+  | { action: CardAction | 'stop' | 'close' | 'panel'; spaceId: number }
+  | { action: 'rename'; spaceId: number; name: string };
+
+export type OverviewActionResult = { ok: true } | { ok: false; error: string };
+
+export function isOverviewSender(sender?: chrome.runtime.MessageSender) {
+  return sender?.id === chrome.runtime.id && sender.frameId === 0 &&
+    sender.url === chrome.runtime.getURL(OVERVIEW_PAGE);
+}

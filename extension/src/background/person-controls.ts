@@ -1,12 +1,11 @@
 import { shieldActive } from '../../../shared/control.ts';
-import { dockView, validDockPosition } from '../dock.ts';
-import type { DockAction, DockPosition, DockState } from '../dock.ts';
+import { dockView } from '../dock.ts';
+import type { DockAction, DockState } from '../dock.ts';
 import { OVERLAY_PORT } from '../overlay-messages.ts';
 import type { OverlayRequest, OverlayUpdate } from '../overlay-messages.ts';
 import type { SpaceRegistry } from './spaces.ts';
 import { OverlayChannel } from './overlay-channel.ts';
 
-const positionKey = 'dockPosition';
 const controlEvents = {
   'Take over': 'HUMAN_TAKEOVER',
   Pause: 'HUMAN_PAUSE',
@@ -25,10 +24,6 @@ function send(port: chrome.runtime.Port, message: OverlayUpdate) {
 
 export function registerPersonControls(registry: SpaceRegistry, recovered: Promise<unknown>, channel = new OverlayChannel()) {
   const overlays = new Map<number, Set<chrome.runtime.Port>>();
-  let position: DockPosition | undefined;
-  const positionLoaded = chrome.storage.local.get(positionKey).then((saved) => {
-    if (!position && validDockPosition(saved[positionKey])) position = saved[positionKey];
-  }).catch(() => undefined);
 
   function stateFor(tabId: number): DockState | null {
     const summary = registry.byTab(tabId)?.space.summary;
@@ -82,45 +77,28 @@ export function registerPersonControls(registry: SpaceRegistry, recovered: Promi
         }
       } else if (topFrame && request?.type === 'action') {
         dockAction(tabId, request.action);
-      } else if (topFrame && request?.type === 'position' && registry.byTab(tabId) && validDockPosition(request.position)) {
-        position = request.position;
-        void chrome.storage.local.set({ [positionKey]: position }).catch(() => undefined);
       }
     });
     void recovered.then(() => {
       if (ports.has(port)) send(port, { type: 'state', state: stateFor(tabId) });
     });
-    if (topFrame) {
-      void positionLoaded.then(() => {
-        if (position) send(port, { type: 'position', position });
-      });
-    }
   });
 
-  function escape(tabId: number | undefined, giveBack: boolean) {
+  function toggleControl(tabId: number | undefined) {
     const space = tabId === undefined ? undefined : registry.byTab(tabId)?.space;
     if (!space) return;
     if (shieldActive(space.summary)) registry.personControl(space, { type: 'HUMAN_TAKEOVER' });
-    else if (giveBack && space.summary.control === 'USER_CONTROL' && registry.owner(space)) {
+    else if (space.summary.control === 'USER_CONTROL' && registry.owner(space)) {
       registry.personControl(space, { type: 'HUMAN_GIVE_BACK' });
     }
   }
 
-  const openOverview = () => chrome.windows.create({ url: chrome.runtime.getURL('panel.html'), type: 'popup' });
-  chrome.action.onClicked.addListener((tab) => {
-    void recovered.then(() => {
-      escape(tab.id, false);
-      return openOverview();
-    }).catch(() => undefined);
-  });
   chrome.commands.onCommand.addListener((command, tab) => {
     if (command === 'toggle-control') {
       void recovered.then(async () => {
         const active = tab ?? (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
-        escape(active?.id, true);
+        toggleControl(active?.id);
       }).catch(() => undefined);
-    } else if (command === 'open-overview') {
-      void openOverview().catch(() => undefined);
     }
   });
 

@@ -61,6 +61,7 @@ export type OverlayRequest =
   | { type: 'heartbeat' }
   | { type: 'foreign-frame-removed' }
   | { type: 'action'; action: DockAction }
+  | { type: 'position-get' }
   | { type: 'position'; position: DockPosition }
   | { type: 'claimed'; nonce: string }
   | GateReply;

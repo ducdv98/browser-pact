@@ -27,18 +27,16 @@ async function writePrivate(path: string, data: string | Buffer, overwrite: bool
 }
 
 export function registerAdvanced(handle: Register, engine: Engine) {
-  const tracing = new Set<number>();
-
   handle(definition('browser_trace'), async ({ tabId, action, categories, path, overwrite }) => {
-    await engine.ensureTab(tabId);
+    const state = await engine.ensureTab(tabId);
     if (action === 'start') {
-      if (tracing.has(tabId)) fail('BAD_REQUEST', 'A trace is already running on this tab. Stop it first.');
+      if (state.tracing) fail('BAD_REQUEST', 'A trace is already running on this tab. Stop it first.');
       await engine.cdp(tabId, 'Performance.enable').catch(() => undefined);
       await engine.cdp(tabId, 'Tracing.start', { categories: categories ?? DEFAULT_CATEGORIES, transferMode: 'ReturnAsStream' });
-      tracing.add(tabId);
+      state.tracing = true;
       return { tracing: true, categories: categories ?? DEFAULT_CATEGORIES };
     }
-    if (!tracing.has(tabId)) fail('BAD_REQUEST', 'No trace is running on this tab.');
+    if (!state.tracing) fail('BAD_REQUEST', 'No trace is running on this tab.');
     const captures = join(resolveStateFolder(homedir(), process.env), 'captures');
     const stamp = `${Date.now()}`;
     let target = join(captures, `trace-${stamp}.json`);
@@ -55,7 +53,7 @@ export function registerAdvanced(handle: Register, engine: Engine) {
     const complete = engine.waitForEvent(tabId, 'Tracing.tracingComplete', 30_000);
     void complete.catch(() => undefined);
     await engine.cdp(tabId, 'Tracing.end');
-    tracing.delete(tabId);
+    state.tracing = false;
     const { stream } = await complete as { stream?: string };
     let json = '';
     if (stream) {

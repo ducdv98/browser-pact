@@ -67,3 +67,21 @@ export function validDockPosition(value: unknown): value is DockPosition {
   return typeof x === 'number' && x >= 0 && x <= 1 && typeof y === 'number' && y >= 0 && y <= 1
     && (tucked === null || tucked === 'left' || tucked === 'right');
 }
+
+interface Size { width: number; height: number }
+
+export function clampDockPosition(position: DockPosition, viewport: Size, size: Size) {
+  const tucked = position.tucked;
+  return {
+    x: Math.max(0, viewport.width - size.width) * (tucked ? Number(tucked === 'right') : clampFraction(position.x)),
+    y: Math.max(0, viewport.height - size.height) * clampFraction(position.y),
+  };
+}
+
+export function clampFraction(value: number) {
+  return Math.min(1, Math.max(0, value));
+}
+
+export function tuckFor(position: DockPosition, canTuck: boolean) {
+  return canTuck ? position.tucked : null;
+}

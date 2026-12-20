@@ -4,11 +4,13 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Card mapping unit covers every state row
-- [ ] Previews update in place without rebuilding cards
-- [ ] Addresses never show query or fragment
-- [ ] Filters and counts correct, including failed under Needs you
-- [ ] Themes follow the system and switch live
-- [ ] `overview-theme` passes
+- [x] Card mapping unit covers every state row
+- [x] Previews update in place without rebuilding cards
+- [x] Addresses never show query or fragment
+- [x] Filters and counts correct, including failed under Needs you
+- [x] Themes follow the system and switch live
+- [x] `overview-theme` passes
+
+Preview requests use the shared screenshot pipeline. Person-controlled previews use a temporary debugger attachment when needed and release it after the image.

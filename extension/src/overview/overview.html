@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Spaces · browser-pact</title>
+  <link rel="stylesheet" href="overview.css">
+  <script type="module" src="overview.js"></script>
+</head>
+<body data-testid="overview-root">
+  <header class="page-header">
+    <div class="page-width header-content">
+      <h1>Spaces</h1>
+      <div class="system-status" aria-label="System status">
+        <span id="broker-status">Broker reconnecting</span>
+        <span id="browser-status"></span>
+        <span id="update-status"></span>
+      </div>
+    </div>
+  </header>
+  <main class="page-width">
+    <div id="filters" class="filters" role="group" aria-label="Filter Spaces" inert>
+      <button type="button" data-testid="filter-all" aria-pressed="true">All <span>0</span></button>
+      <button type="button" data-testid="filter-needs-you" aria-pressed="false">Needs you <span>0</span></button>
+      <button type="button" data-testid="filter-paused" aria-pressed="false">Paused <span>0</span></button>
+    </div>
+    <p id="connection-status" role="status" data-testid="overview-reconnecting">Reconnecting to Spaces…</p>
+    <p id="action-error" role="alert" hidden></p>
+    <section id="empty" data-testid="overview-empty" class="empty" hidden>
+      <h2>No Spaces yet</h2>
+      <p>Create a Space below, or ask a connected agent to start one for you.</p>
+      <ul>
+        <li>“Open a Space to compare these two products.”</li>
+        <li>“Use a Space to check the order status and let me know what you find.”</li>
+      </ul>
+    </section>
+    <p id="no-matches" role="status" hidden>No Spaces match this filter.</p>
+    <section id="spaces" class="space-grid" aria-label="Spaces" hidden inert>
+      <button type="button" class="new-space" data-testid="new-space" aria-keyshortcuts="N">
+        <span aria-hidden="true">+</span> New Space <kbd>N</kbd>
+      </button>
+    </section>
+  </main>
+
+  <template id="space-template">
+    <article class="space-card" data-testid="space-card">
+      <button type="button" class="space-open" data-testid="space-open">
+        <span class="preview">
+          <span>Preview unavailable</span>
+          <img data-testid="space-preview" alt="" hidden>
+        </span>
+        <span class="card-body">
+          <span class="card-heading">
+            <strong class="space-name" data-testid="space-name"></strong>
+            <span class="state" data-testid="space-state"></span>
+          </span>
+          <span class="address" data-testid="space-address"></span>
+          <span class="last-line" data-testid="space-last-line"></span>
+          <span class="card-meta">
+            <span data-testid="space-agent"></span>
+            <span data-testid="space-activity"></span>
+          </span>
+        </span>
+      </button>
+      <div class="card-actions">
+        <button type="button" class="primary" data-testid="space-primary"></button>
+        <button type="button" data-testid="space-pause" aria-label="Pause" title="Pause" hidden>Ⅱ</button>
+        <button type="button" data-testid="space-hand-back" hidden>Hand back to agent</button>
+        <details class="card-menu">
+          <summary data-testid="space-menu" aria-label="Space menu" title="Space menu">⋯</summary>
+          <div class="menu-items">
+            <button type="button" data-testid="space-rename">Rename</button>
+            <button type="button" data-testid="space-panel">Open side panel</button>
+            <button type="button" data-testid="space-stop">Stop agent, keep window</button>
+            <button type="button" class="destructive" data-testid="space-close">Stop and close Space</button>
+            <button type="button" data-testid="space-details">Details</button>
+          </div>
+        </details>
+      </div>
+    </article>
+  </template>
+
+  <dialog id="card-dialog" aria-labelledby="dialog-title">
+    <h2 id="dialog-title"></h2>
+    <label id="rename-field" hidden>Space name <input type="text" data-testid="space-name-input"></label>
+    <dl id="owner-details" hidden>
+      <dt>Agent name</dt><dd id="owner-name"></dd>
+      <dt>Agent key</dt><dd id="owner-key"></dd>
+    </dl>
+    <div class="dialog-actions">
+      <button type="button" data-testid="cancel" autofocus>Cancel</button>
+      <button type="button" class="primary" data-testid="confirm">Confirm</button>
+    </div>
+  </dialog>
+</body>
+</html>

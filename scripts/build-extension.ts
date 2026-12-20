@@ -41,10 +41,17 @@ const manifest = {
 
 await build({
   absWorkingDir: root,
-  entryPoints: { background: 'extension/src/background/main.ts', overlay: 'extension/src/overlay.ts' },
+  entryPoints: {
+    background: 'extension/src/background/main.ts',
+    overlay: 'extension/src/overlay.ts',
+    overview: 'extension/src/overview/overview.ts',
+  },
   bundle: true,
   target: 'chrome125',
   outdir: fileURLToPath(dist),
 });
 await cp(new URL('../extension/assets/', import.meta.url), dist, { recursive: true });
+for (const file of ['overview.html', 'overview.css']) {
+  await cp(new URL(`../extension/src/overview/${file}`, import.meta.url), new URL(file, dist));
+}
 await writeFile(new URL('manifest.json', dist), JSON.stringify(manifest, null, 2) + '\n');

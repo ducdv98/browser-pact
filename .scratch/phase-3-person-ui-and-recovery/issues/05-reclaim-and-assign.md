@@ -4,10 +4,10 @@
 
 **Blocked by:** 03, 04
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Matching key and proof reclaims; mismatch gets `NOT_OWNER`
-- [ ] No automatic claim on reconnect
-- [ ] Reclaim kept or cleared per control state at save
-- [ ] Assign replaces the record; old Broker gives the specified error
-- [ ] `recovery-*` units and the reclaim-proof part of `restore-spaces` pass
+- [x] Matching key and proof reclaims; mismatch gets `NOT_OWNER`
+- [x] No automatic claim on reconnect
+- [x] Reclaim kept or cleared per control state at save
+- [x] Assign replaces the record; old Broker gives the specified error
+- [x] `recovery-*` units and the reclaim-proof part of `restore-spaces` pass

@@ -4,10 +4,12 @@
 
 **Blocked by:** 09
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Existing Overview outside Spaces is focused, not duplicated
-- [ ] Never opens in a Space window
-- [ ] New window when every window is a Space
-- [ ] Works while the Shield is up
-- [ ] Opening rules covered in `overview`
+- [x] Existing Overview outside Spaces is focused, not duplicated
+- [x] Never opens in a Space window
+- [x] New window when every window is a Space
+- [x] Works while the Shield is up
+- [x] Opening rules covered in `overview`
+
+The earlier Dock unit case still expects a toolbar click to Take over and open `panel.html`. The Overview e2e verifies that the toolbar opens `overview.html` while the Agent keeps control.

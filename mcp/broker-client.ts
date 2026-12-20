@@ -49,7 +49,8 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
   request<Result = unknown, Op extends Operation = Operation>(
     op: Op, args: OperationArgs[Op] & { runId?: string }, timeoutMs = 60_000,
   ): Promise<Result> {
-    const connection = this.connection && !this.connection.socket.destroyed ? this.connection : this.connect();
+    if (this.connection?.socket.destroyed) this.connectionLost(this.connection);
+    const connection = this.connection ?? this.connect();
     const id = ++this.nextId;
     const replyBudget = timeoutMs + (pausable.has(op) ? PAUSE_TIMEOUT_MS : 0);
     return new Promise((resolve, reject) => {
@@ -82,6 +83,12 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
     this.connection?.socket.destroy();
   }
 
+  private connectionLost(connection: Connection) {
+    if (this.connection !== connection) return;
+    this.connection = undefined;
+    this.emit('event', { type: 'extension', connected: false });
+  }
+
   private connect(): Connection {
     const socket = createConnection(join(this.home, 'run', 'broker.sock'));
     const { promise: ready, resolve, reject } = Promise.withResolvers<Welcome>();
@@ -108,12 +115,10 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
       const error = new ProtocolFailure(unavailable);
       reject(error);
       for (const { finish } of connection.pending.values()) finish(undefined, error);
-      if (this.connection === connection) {
-        this.connection = undefined;
-        this.emit('event', { type: 'extension', connected: false });
-      }
+      this.connectionLost(connection);
     });
     readClientLines(socket, (line) => {
+      if (this.connection !== connection) return;
       let message: BrokerToClient;
       try {
         message = JSON.parse(line.toString('utf8'));

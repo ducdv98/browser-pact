@@ -250,7 +250,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
   }) {
     const steps = stepsForClick(resolved.point, args.button, args.clickCount, args.humanlike ?? false, lastPoint.get(tabId));
     if (args.mark) steps[steps.length - 1].focus = { mark: true };
-    await engine.inputBatch(tabId, steps, labelFor(args.label, `click ${resolved.desc}`));
+    await engine.inputBatch(tabId, steps, labelFor(args.label, 'Clicking'));
     lastPoint.set(tabId, resolved.point);
   }
 
@@ -282,7 +282,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
   handle(definition('browser_hover'), async ({ tabId, target, label }) => {
     const resolved = await engine.resolve(tabId, target, { force: true });
     await engine.inputBatch(tabId, [{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: resolved.point.x, y: resolved.point.y, button: 'none', buttons: 0 } }],
-      labelFor(label, `hover ${resolved.desc}`));
+      labelFor(label, 'Hovering'));
     lastPoint.set(tabId, resolved.point);
     return { hovered: resolved.desc, at: { x: resolved.point.x, y: resolved.point.y } };
   });
@@ -332,7 +332,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     }
     if (first && steps.length && args.target !== undefined) steps[0].focus = { check: true };
     if (args.submit) steps.push(...chordSteps('Enter', process.platform));
-    if (steps.length) await engine.inputBatch(args.tabId, steps, labelFor(args.label, 'type'), 10_000 + args.text.length * 40);
+    if (steps.length) await engine.inputBatch(args.tabId, steps, labelFor(args.label, 'Typing'), 10_000 + args.text.length * 40);
     const read = `function() {
       let element = this;
       if (!element || element.type === 'password') return undefined;
@@ -355,7 +355,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     for (let i = 0; i < args.repeat; i += 1) {
       try { steps.push(...chordSteps(args.keys, process.platform)); } catch (error) { fail('BAD_REQUEST', (error as Error).message); }
     }
-    await engine.inputBatch(args.tabId, steps, clip(`press ${args.keys}`, 60), 10_000 + steps.length * 20);
+    await engine.inputBatch(args.tabId, steps, 'Pressing keys', 10_000 + steps.length * 20);
     return { pressed: args.keys, repeat: args.repeat };
   }));
 
@@ -378,7 +378,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     const before = await signature();
     await engine.inputBatch(tabId, [{
       method: 'Input.dispatchMouseEvent', params: { type: 'mouseWheel', x: point.x, y: point.y, deltaX: dx, deltaY: dy, button: 'none', buttons: 0 },
-    }], labelFor(label, 'scroll'));
+    }], labelFor(label, 'Scrolling'));
     let last = before;
     let stable = 0;
     const deadline = performance.now() + 3_000;
@@ -397,7 +397,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       fail('ELEMENT_NOT_ACTIONABLE', `${resolved.desc} is a <${resolved.tag}>, not a <select>. For a custom dropdown, click it, then click the option.`);
     }
     await engine.inputBatch(args.tabId, [{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: resolved.point.x, y: resolved.point.y, button: 'none', buttons: 0 } }],
-      labelFor(args.label, `select ${resolved.desc}`));
+      labelFor(args.label, 'Selecting'));
     const wanted = Array.isArray(args.values) ? args.values : [args.values];
     const chosen = await engine.callOn<string[] | { missing: string }>(args.tabId, resolved.objectId!, declaration(function (this: HTMLSelectElement, values: string[]) {
       const options = Array.from(this.options);
@@ -441,7 +441,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       fail('ELEMENT_NOT_ACTIONABLE', 'Drag events cannot reach a cross-site iframe, so this drag was not started. Use browser_evaluate or click-based controls inside that frame.');
     }
     const { pointer, native } = buildDragPaths(from.point, to.point);
-    const result = await engine.inputBatch(args.tabId, [...pointer, ...native], labelFor(args.label, `drag ${from.desc} to ${to.desc}`), 15_000);
+    const result = await engine.inputBatch(args.tabId, [...pointer, ...native], labelFor(args.label, 'Dragging'), 15_000);
     lastPoint.set(args.tabId, to.point);
     return { dragged: from.desc, to: to.desc, kind: result.kind ?? 'pointer' };
   }));
@@ -542,7 +542,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     try {
       const opened = engine.waitForEvent(tabId, 'Page.fileChooserOpened', 8_000);
       void opened.catch(() => undefined);
-      await clickTarget(tabId, resolved, { button: 'left', clickCount: 1, label: labelFor(label, `upload ${resolved.desc}`) });
+      await clickTarget(tabId, resolved, { button: 'left', clickCount: 1, label: labelFor(label, 'Uploading') });
       const chooser = await opened as { backendNodeId?: number; frameId?: string };
       if (chooser.backendNodeId === undefined) fail('CDP_ERROR', 'Chrome did not say which input opened the chooser.');
       const frame = (await engine.frames(tabId)).find((item) => item.frameId === chooser.frameId);

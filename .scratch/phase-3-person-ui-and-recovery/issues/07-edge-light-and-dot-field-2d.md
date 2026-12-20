@@ -4,11 +4,11 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Edge colour follows control state
-- [ ] Ripple appears on relayed mousePressed
-- [ ] Pause and take-over visuals as specified
-- [ ] Reduced motion gives a static field and reacts to changes live
-- [ ] Subframes draw nothing; overlay stays above modal and fullscreen content
-- [ ] Field maths units and the matching parts of `agent-field` pass
+- [x] Edge colour follows control state
+- [x] Ripple appears on relayed mousePressed
+- [x] Pause and take-over visuals as specified
+- [x] Reduced motion gives a static field and reacts to changes live
+- [x] Subframes draw nothing; overlay stays above modal and fullscreen content
+- [x] Field maths units and the matching parts of `agent-field` pass

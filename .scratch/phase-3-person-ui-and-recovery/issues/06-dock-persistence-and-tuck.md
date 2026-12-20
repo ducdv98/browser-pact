@@ -4,10 +4,10 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Position persists and is clamped when the viewport shrinks
-- [ ] Edge drag tucks; click on the tab untucks
-- [ ] No tuck during a hand-off
-- [ ] A page cannot read or write the preference
-- [ ] Dock clamping and tuck unit tests and `dock-persistence` pass
+- [x] Position persists and is clamped when the viewport shrinks
+- [x] Edge drag tucks; click on the tab untucks
+- [x] No tuck during a hand-off
+- [x] A page cannot read or write the preference
+- [x] Dock clamping and tuck unit tests and `dock-persistence` pass
