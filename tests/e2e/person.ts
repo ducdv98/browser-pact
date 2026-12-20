@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict';
+import { waitFor } from './g1-tools.ts';
 import type { ChromePipe } from './chrome-pipe.ts';
 
 type Point = { x: number; y: number };
@@ -33,6 +35,14 @@ export function createPerson(chrome: ChromePipe, browserPage: Awaited<ReturnType
     async open(url: string) {
       return personPage(await chrome.open(url));
     },
+    async connectFrame(url: string) {
+      const { targetInfos } = await chrome.send<{ targetInfos: { targetId: string; url: string; type: string }[] }>(
+        'Target.getTargets',
+      );
+      const target = targetInfos.find((item) => item.type === 'iframe' && item.url === url);
+      if (!target) throw new Error(`Chrome has no iframe debugging target for ${url}`);
+      return personPage(await chrome.attach(target.targetId));
+    },
     async connectTab(tabId: number) {
       const targets = await browserPage.evaluate<chrome.debugger.TargetInfo[]>('chrome.debugger.getTargets()');
       const target = targets.find((candidate) => candidate.tabId === tabId);
@@ -50,6 +60,17 @@ function personPage(page: Awaited<ReturnType<ChromePipe['attach']>>) {
     targetId: page.targetId,
     evaluate: page.evaluate,
     command: page.command,
+    pressMouse: (point: Point) => mouse('mousePressed', point, 1),
+    releaseMouse: (point: Point) => mouse('mouseReleased', point, 0),
+    async clickBurst(point: Point, count: number) {
+      const input = [];
+      for (let index = 0; index < count; index++) {
+        input.push(mouse('mousePressed', point, 1), mouse('mouseReleased', point, 0));
+      }
+      const sentAt = Date.now();
+      await Promise.all(input);
+      return { sentAt, count };
+    },
     async click(point: Point) {
       await mouse('mousePressed', point, 1);
       await mouse('mouseReleased', point, 0);
@@ -60,17 +81,65 @@ function personPage(page: Awaited<ReturnType<ChromePipe['attach']>>) {
         await page.input('dispatchKeyEvent', { type: 'keyUp', ...key });
       }
     },
-    async drag(from: Point, to: Point) {
+    async drag(from: Point, to: Point, kind: 'pointer' | 'html5' = 'pointer') {
+      const native = kind === 'html5';
+      if (native) await mouse('mouseMoved', from, 0, 'none');
       await mouse('mousePressed', from, 1);
       try {
         for (let step = 1; step <= 10; step++) {
           const x = from.x + (to.x - from.x) * step / 10;
           const y = from.y + (to.y - from.y) * step / 10;
-          await mouse('mouseMoved', { x, y }, 1, 'none');
+          await mouse('mouseMoved', { x, y }, 1, native ? 'left' : 'none');
         }
       } finally {
         await mouse('mouseReleased', to, 0);
       }
+    },
+  };
+}
+
+interface DomNode {
+  nodeId: number;
+  localName: string;
+  nodeValue: string;
+  attributes?: string[];
+  children?: DomNode[];
+  shadowRoots?: DomNode[];
+}
+
+function findNode(node: DomNode, matches: (candidate: DomNode) => boolean): DomNode | undefined {
+  if (matches(node)) return node;
+  for (const child of [...node.children ?? [], ...node.shadowRoots ?? []]) {
+    const found = findNode(child, matches);
+    if (found) return found;
+  }
+}
+
+export function dockOn(tab: ReturnType<typeof personPage>) {
+  async function find(matches: (node: DomNode) => boolean) {
+    const { root } = await tab.command<{ root: DomNode }>('DOM.getDocument', { depth: -1, pierce: true });
+    const host = findNode(root, (node) => node.localName === 'browser-pact-overlay');
+    return host && findNode(host, matches);
+  }
+
+  async function button(label: string) {
+    const node = await waitFor(
+      () => find((node) => node.localName === 'button' && node.children?.some((child) => child.nodeValue === label) === true),
+      Boolean, `The Dock should show ${label}`,
+    );
+    assert.ok(node);
+    return node;
+  }
+
+  async function center({ nodeId }: DomNode) {
+    const { model: { content } } = await tab.command<{ model: { content: number[] } }>('DOM.getBoxModel', { nodeId });
+    return { x: (content[0] + content[4]) / 2, y: (content[1] + content[5]) / 2 };
+  }
+
+  return {
+    find, button, center,
+    async click(label: string) {
+      await tab.click(await center(await button(label)));
     },
   };
 }

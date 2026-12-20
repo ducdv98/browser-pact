@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Drag lab</title>
+<style>
+  #pointer, #native, #drop { display: inline-block; padding: 10px; background: #bde; margin: 5px; }
+  #drop { background: #deb; min-width: 160px; }
+  iframe { display: block; width: 470px; height: 115px; margin: 8px; }
+</style>
+<h1>Drag lab</h1>
+<button id="pointer">Pointer card</button>
+<div id="native" draggable="true">Native card</div>
+<div id="drop">Drop zone</div>
+<output></output>
+<script>
+  const pointer = document.querySelector('#pointer');
+  const native = document.querySelector('#native');
+  const drop = document.querySelector('#drop');
+  const output = document.querySelector('output');
+  window.drags = [];
+  let pointerStarted = false;
+  pointer.addEventListener('pointerdown', event => { if (event.isTrusted) pointerStarted = true; });
+  document.addEventListener('pointerup', event => {
+    if (pointerStarted && event.isTrusted && drop.contains(event.target)) {
+      drags.push('pointer');
+      output.value = 'Pointer card dropped';
+    }
+    pointerStarted = false;
+  });
+  native.addEventListener('dragstart', event => {
+    if (event.isTrusted) event.dataTransfer.setData('text/plain', native.textContent);
+  });
+  drop.addEventListener('dragover', event => event.preventDefault());
+  drop.addEventListener('drop', event => {
+    event.preventDefault();
+    if (event.isTrusted) {
+      const value = event.dataTransfer.getData('text/plain');
+      drags.push(value);
+      output.value = value + ' dropped';
+    }
+  });
+  const params = new URLSearchParams(location.search);
+  if (params.has('name')) {
+    for (const element of [pointer, native, drop]) {
+      element.id = params.get('name') + '-' + element.id;
+    }
+  }
+  if (params.has('child')) {
+    for (const [id, src] of [['same-drag', '/drag.html?name=same'], ['cross-drag', params.get('cross')]]) {
+      if (!src) continue;
+      const frame = document.createElement('iframe');
+      frame.id = frame.title = id;
+      frame.src = src;
+      document.body.append(frame);
+    }
+  }
+</script>

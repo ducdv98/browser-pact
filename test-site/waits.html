@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wait lab</title>
+<style>
+  body { margin: 0; background: rgb(8, 20, 30); color: white; min-height: 1600px; }
+  #tile { position: absolute; top: 0; left: 0; width: 180px; height: 100px; background: rgb(190, 30, 45); }
+  #controls { margin-left: 200px; }
+  iframe { display: block; width: 380px; height: 140px; }
+  #scroll { overflow: auto; height: 90px; width: 220px; }
+  #scroll > div { height: 650px; }
+</style>
+<div id="tile"></div>
+<main id="controls">
+  <h1>Wait lab</h1>
+  <button id="start">Start update</button>
+  <button id="hover">Reveal on hover</button>
+  <p id="hovered" hidden>Mouse moved here</p>
+  <div id="scroll"><div>Wheel scroller</div></div>
+  <p id="progress">Working on order</p>
+  <p id="ready" hidden>Updated order is ready</p>
+</main>
+<script>
+  const params = new URLSearchParams(location.search);
+  const frame = params.get('frame');
+  if (frame) {
+    const child = document.createElement('iframe');
+    child.title = 'Wait lab frame';
+    child.src = frame;
+    document.querySelector('main').append(child);
+  }
+  window.update = async () => {
+    window.working = true;
+    await fetch('/wait-api', { keepalive: true });
+    const tile = document.querySelector('#tile');
+    tile.style.background = 'rgb(20, 80, 240)';
+    setTimeout(() => {
+      tile.style.background = 'rgb(13, 171, 97)';
+      document.querySelector('#progress').remove();
+      document.querySelector('#ready').hidden = false;
+      window.working = false;
+      window.lastChange = performance.timeOrigin + performance.now();
+    }, 55);
+  };
+  document.querySelector('#start').onclick = window.update;
+  document.querySelector('#hover').onpointermove = event => {
+    if (event.isTrusted) document.querySelector('#hovered').hidden = false;
+  };
+</script>

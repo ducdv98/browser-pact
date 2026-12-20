@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Console lab</title>
+<h1>Console lab</h1>
+<button id="emit">Emit log messages</button>
+<script>
+  function fixtureException() {
+    throw new Error('fixture exception');
+  }
+  document.querySelector('#emit').onclick = () => {
+    console.info('fixture info');
+    console.warn('fixture warning');
+    fetch('/missing-console-resource').catch(() => {});
+    setTimeout(fixtureException, 0);
+  };
+</script>

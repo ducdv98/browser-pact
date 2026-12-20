@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Render-blocked lab</title>
+<link rel="stylesheet" href="/render-blocking.css">
+<h1>Render-blocked lab</h1>
+<button id="render-target" onclick="if (event.isTrusted) document.querySelector('output').value = 'trusted click through render delay'">Input before paint</button>
+<output></output>

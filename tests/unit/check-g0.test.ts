@@ -7,10 +7,12 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { g1E2eFiles, g1UnitFiles } from '../../scripts/g1-files.ts';
+import { g2E2eFiles, g2UnitFiles } from '../../scripts/g2-files.ts';
 
 const gate = fileURLToPath(new URL('../../scripts/check-g0.ts', import.meta.url));
 const smoke = 'tests/e2e/harness-smoke.test.ts';
 const g1Files = [...g1UnitFiles.keys(), ...g1E2eFiles, smoke];
+const g2Files = [...g2UnitFiles.keys(), ...g2E2eFiles];
 
 function fixture(t: TestContext) {
   const cwd = mkdtempSync(join(tmpdir(), 'check-g0-'));
@@ -76,7 +78,7 @@ test('the gate reports planned module failures and failures against the placehol
 
   const { status, output } = run(control, brokerClient, broker, isolation);
   assert.equal(status, 0, output);
-  assert.match(output, /G1 file.+Failure.+Classification/);
+  assert.match(output, /Test file.+Failure.+Classification/);
   assert.match(output, /control\.test\.ts.+feature missing.+shared\/control\.ts/);
   assert.match(output, /dynamic import.+feature missing.+mcp\/broker-client\.ts/);
   assert.match(output, /require resolution.+feature missing.+broker-client\.ts/);
@@ -152,6 +154,7 @@ test('G1 passes when all required files and the harness smoke test pass', (t) =>
 test('G0 with passes allowed accepts a feature failure that G1 rejects', (t) => {
   const { cases, run } = fixture(t);
   for (const file of g1Files) cases(file, `test('passes', () => {});`);
+  for (const file of g2Files) cases(file, `test('passes', () => {});`);
   cases('tests/e2e/isolation.test.ts', `
     test('space creation report', () => {
       throw Object.assign(new Error('INTERNAL: Not implemented in this build.'), { placeholderReply: true });
@@ -221,4 +224,55 @@ test('G1 rejects feature failures, harness errors, and incomplete runs', (t) => 
   assert.match(output, /close-space\.test\.ts.+harness error.+No tests ran/);
   assert.match(output, /local-files\.test\.ts.+harness error.+file is missing/);
   assert.match(output, /harness-smoke\.test\.ts.+out-of-phase tool.+harness error/);
+});
+
+test('G0 classifies G2 placeholders and rejects other import and setup failures', (t) => {
+  const { write, cases, run } = fixture(t);
+  const snapshot = 'tests/unit/snapshot.test.ts';
+  const focus = 'tests/unit/focus.test.ts';
+  const acceptance = 'tests/e2e/acceptance.test.ts';
+  write(snapshot, "import '../../mcp/snapshot.ts';");
+  write(focus, "import '../../shared/missing-helper.ts';");
+  cases(acceptance, `
+    test('missing input', () => {
+      throw Object.assign(new Error('INTERNAL: Not implemented in this build.'), { placeholderReply: true });
+    });
+    test('failed setup', () => {
+      throw Object.assign(new Error('INTERNAL: Not implemented in this build.'), {
+        name: 'HarnessError', placeholderReply: true,
+      });
+    });
+  `);
+
+  const { status, output } = run('--allow-passes', snapshot, focus, acceptance);
+  assert.equal(status, 1, output);
+  assert.match(output, /snapshot\.test\.ts.+feature missing.+mcp\/snapshot\.ts/);
+  assert.match(output, /focus\.test\.ts.+harness error.+missing-helper\.ts/);
+  assert.match(output, /missing input.+feature missing/);
+  assert.match(output, /failed setup.+harness error/);
+});
+
+test('G2 requires every G2 test and the full G1 gate', (t) => {
+  const { write, cases, run } = fixture(t);
+  assert.equal(g2UnitFiles.size, 7);
+  assert.equal(g2E2eFiles.size, 12);
+  for (const file of [...g1Files, ...g2Files]) cases(file, `test('passes', () => {});`);
+
+  const passing = run('--g2', '--retry-e2e');
+  assert.equal(passing.status, 0, passing.output);
+  for (const file of [...g1Files, ...g2Files]) assert.ok(passing.output.includes(`| ${file} | (file) | pass |`));
+
+  write('tests/unit/snapshot.test.ts', "import '../../mcp/snapshot.ts';");
+  cases('tests/e2e/preview-capture.test.ts', `test('preview missing', { skip: true }, () => {});`);
+  cases(smoke, `test('smoke failure', () => assert.fail('Chrome unavailable'));`);
+  const failing = run('--g2');
+  assert.equal(failing.status, 1, failing.output);
+  assert.match(failing.output, /snapshot\.test\.ts.+feature missing/);
+  assert.match(failing.output, /preview missing.+harness error.+skipped/);
+  assert.match(failing.output, /smoke failure.+harness error/);
+
+  cases(smoke, `test('passes', () => {});`);
+  const g1 = run('--g1', '--retry-e2e');
+  assert.equal(g1.status, 0, g1.output);
+  assert.doesNotMatch(g1.output, /tests\/unit\/snapshot\.test\.ts|tests\/e2e\/preview-capture\.test\.ts/);
 });

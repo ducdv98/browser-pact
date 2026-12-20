@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Blocked input lab</title>
+<h1>Blocked input lab</h1>
+<input id="key-target" aria-label="Printable key target" autofocus>
+<button id="press-target">Press target</button>
+<select id="picker" aria-label="Picker"><option>Choice</option></select>
+<output></output>
+<script>
+  window.trustedInput = [];
+  for (const type of ['mousedown', 'click', 'keydown']) {
+    document.addEventListener(type, event => {
+      if (event.isTrusted) trustedInput.push([type, event.target.id]);
+    });
+  }
+  window.challenge = () => {
+    const image = new Image();
+    image.src = '/auth-challenge';
+    document.body.append(image);
+  };
+  const params = new URLSearchParams(location.search);
+  if (params.has('child')) document.querySelector('#press-target').id = 'frame-press-target';
+  if (params.has('frame')) {
+    const frame = document.createElement('iframe');
+    frame.id = 'challenge-frame';
+    frame.src = '/blocked-input.html?child=1';
+    document.body.append(frame);
+  }
+</script>

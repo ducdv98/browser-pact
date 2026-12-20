@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Input lab</title>
+<style>
+  button, input { display: block; margin: 12px; }
+  #agent, #human { width: 160px; height: 36px; }
+</style>
+<main>
+  <h1>Input lab</h1>
+  <label for="editor">Editor</label><input id="editor">
+  <label for="other">Other</label><input id="other">
+  <button id="agent">Agent target</button>
+  <button id="human">Person target</button>
+  <label id="label" for="check">Forward to checkbox</label><input id="check" type="checkbox">
+  <button id="move-focus">Move focus</button>
+  <button id="next" onclick="location.href='/input-next.html'">Next document</button>
+  <output id="status"></output>
+</main>
+<script>
+  const params = new URLSearchParams(location.search);
+  const editor = document.querySelector('#editor');
+  const other = document.querySelector('#other');
+  const status = document.querySelector('#status');
+  window.observed = { mouse: [], keys: [], submissions: 0 };
+  for (const type of ['mousedown', 'mouseup', 'click', 'keydown', 'keyup']) {
+    document.addEventListener(type, event => {
+      if (!event.isTrusted) return;
+      const { id } = event.target;
+      if (type.startsWith('key')) {
+        observed.keys.push({ type, id, key: event.key, time: performance.timeOrigin + performance.now() });
+      } else {
+        observed.mouse.push({ type, id, detail: event.detail });
+      }
+    });
+  }
+  document.querySelector('#agent').addEventListener('click', event => {
+    if (event.isTrusted) status.value = 'Agent target clicked';
+  });
+  editor.addEventListener('keydown', event => {
+    if (event.isTrusted && event.key === 'Enter') {
+      observed.submissions++;
+      status.value = 'Editor submitted';
+    }
+  });
+  editor.addEventListener('keyup', event => {
+    if (event.isTrusted && params.has('navigate')) {
+      sessionStorage.setItem('oldEditor', editor.value);
+      location.href = '/input-next.html';
+    }
+  });
+  document.querySelector('#move-focus').addEventListener('focus', () => other.focus());
+</script>

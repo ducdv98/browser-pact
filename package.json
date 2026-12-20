@@ -20,6 +20,8 @@
     "check:g0": "node scripts/check-g0.ts --allow-passes",
     "precheck:g1": "npm run build",
     "check:g1": "node scripts/check-g0.ts --g1 --retry-e2e",
+    "precheck:g2": "npm run build",
+    "check:g2": "node scripts/check-g0.ts --g2 --retry-e2e",
     "check:tool-schemas": "node scripts/check-tool-schemas.ts",
     "generate:cdp-known-methods": "node scripts/cdp-protocol-diff.mjs --history",
     "check:cdp-known-methods": "node scripts/cdp-protocol-diff.mjs --check"

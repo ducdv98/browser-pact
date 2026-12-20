@@ -9,7 +9,28 @@ const origins = {
   extra2: ['E2E_EXTRA_PORT_2', 8768],
 } as const;
 
-const pageNames = ['index.html', 'cdp-scope.html', 'foreign-extension.html', 'local-file.html'];
+const pageNames = [
+  'index.html', 'cdp-scope.html', 'foreign-extension.html', 'local-file.html',
+  'input.html', 'input-next.html', 'results.html', 'ambiguous.html', 'frame.html',
+  'drag.html', 'files.html', 'popup.html', 'console.html', 'blocked-input.html',
+  'render-blocked.html', 'waits.html',
+];
+
+export const downloadText = 'This is the fixture receipt.\n';
+
+const resources = new Map([
+  ['/order-api', { headers: { 'Content-Type': 'application/json' }, body: '{"saved":true}', delayMs: 110 }],
+  ['/wait-api', { headers: { 'Content-Type': 'application/json' }, body: '{"ready":true}', delayMs: 200 }],
+  ['/render-blocking.css', { headers: { 'Content-Type': 'text/css' }, body: 'button { color: darkgreen; }', delayMs: 1800 }],
+  ['/fixture-pixel.svg', {
+    headers: { 'Content-Type': 'image/svg+xml' },
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>',
+  }],
+  ['/download-fixture', {
+    headers: { 'Content-Type': 'text/plain', 'Content-Disposition': 'attachment; filename="receipt.txt"' },
+    body: downloadText,
+  }],
+]);
 
 export type SiteUrls = Record<keyof typeof origins | 'localhost', string>;
 
@@ -41,8 +62,19 @@ export async function startTestSite(env = process.env) {
     const server = createServer((request, response) => {
       const path = request.url?.split('?')[0] ?? '';
       const page = pages.get(path === '/' ? '/index.html' : path);
+      const resource = resources.get(path);
       if (page) {
         response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(page);
+      } else if (path === '/auth-challenge') {
+        response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Input lab"' }).end('Authentication required');
+      } else if (resource) {
+        const send = () => response.writeHead(200, resource.headers).end(resource.body);
+        if (resource.delayMs) {
+          const timer = setTimeout(send, resource.delayMs);
+          response.once('close', () => clearTimeout(timer));
+        } else {
+          send();
+        }
       } else {
         response.writeHead(404).end();
       }

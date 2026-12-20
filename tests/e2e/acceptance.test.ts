@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { expectToolError, toolResult, waitFor } from './g1-tools.ts';
+import { center, openPage, snapshotRef, textBlock } from './g2-tools.ts';
+import { withHarness } from './harness.ts';
+import { dockOn } from './person.ts';
+
+test('an Agent sees, clicks, types, navigates, and gives control to the Person', async () => {
+  await withHarness({}, async (harness) => {
+    const url = `${harness.urls.main}/input.html`;
+    const { page, call, reply, action, spaceId, readSpace } = await openPage(harness, 'Engine acceptance', url);
+    const snapshot = textBlock(await reply('snapshot'));
+    assert.equal(snapshot.split('\n')[0], `url: ${url}`);
+    assert.equal(snapshot.split('\n')[1], 'title: Input lab');
+    assert.doesNotMatch(snapshot, /Take over|Give back|browser-pact-overlay/);
+
+    const buttonRef = snapshotRef(snapshot, 'button', 'Agent target');
+    const receipt = await action<{ clicked: string; at: { x: number; y: number } }>('click', { target: buttonRef });
+    assert.match(receipt.clicked, /Agent target/i);
+    assert.deepEqual(receipt.at, await center(page, '#agent'));
+    assert.equal(await page.evaluate('document.querySelector("#status").value'), 'Agent target clicked');
+    const capabilities = await action<{ inputGate: boolean }>('capabilities');
+    assert.equal(capabilities.inputGate, true);
+    for (const [type, buttons] of [['mousePressed', 1], ['mouseReleased', 0]]) {
+      toolResult(await call('cdp', { method: 'Input.dispatchMouseEvent', params: {
+        ...receipt.at, type, button: 'left', buttons, clickCount: 1,
+      } }));
+    }
+    assert.equal(await page.evaluate('observed.mouse.filter(x => x.type === "click" && x.id === "agent").length'), 2);
+
+    const typed = await action<{ value: string }>('type', {
+      target: snapshotRef(snapshot, 'textbox', 'Editor'), text: 'Order 42', clear: true, submit: true,
+    });
+    assert.equal(typed.value, 'Order 42');
+    assert.deepEqual(await page.evaluate('[document.querySelector("#editor").value, observed.submissions]'), ['Order 42', 1]);
+
+    const dock = dockOn(page);
+    await dock.click('Take over');
+    expectToolError(await call('click', { target: '#agent' }), 'USER_IN_CONTROL');
+    const point = await center(page, '#human');
+    await page.click(point);
+    assert.equal(await page.evaluate('observed.mouse.filter(x => x.type === "click" && x.id === "human").length'), 1);
+    await dock.click('Give back');
+    await waitFor(readSpace, (space) => space?.control === 'AGENT_CONTROL', 'The Agent should regain control');
+
+    const next = `${harness.urls.extra}/input-next.html`;
+    const navigation = await reply('navigate', { url: next, snapshot: true });
+    assert.equal(JSON.parse(textBlock(navigation)).url, next);
+    assert.match(textBlock(navigation, 1), /heading "Next input document"/);
+    assert.equal(
+      await call('click', { target: buttonRef }),
+      `ELEMENT_NOT_FOUND: Ref ${buttonRef} is unknown or stale (the page navigated or a newer snapshot replaced it). Take a new browser_snapshot.`,
+    );
+
+    const handoff = await harness.callTool(0, 'space_handoff', { spaceId, reason: 'Review the fresh editor' });
+    toolResult(handoff);
+    expectToolError(await call('type', { target: '#fresh', text: 'Agent' }), 'USER_IN_CONTROL');
+    await page.click(await center(page, '#fresh'));
+    await page.keys({ key: 'h', code: 'KeyH', text: 'h' });
+    assert.equal(await page.evaluate('document.querySelector("#fresh").value'), 'h');
+    toolResult(await harness.callTool(0, 'space_resume', { spaceId }));
+    await dock.click('Pause');
+    await dock.button('Resume');
+    assert.equal((await readSpace())?.control, 'AGENT_PAUSED');
+    const pending = call('type', { target: '#fresh', text: 'late' });
+    await dock.click('Stop');
+    expectToolError(await pending, 'STOPPED');
+    assert.equal(await page.evaluate('document.querySelector("#fresh").value'), 'h');
+  });
+});
+
+test('a 120-event typing burst admits all 60 Agent keys and none of 10,001 Person clicks', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, call, spaceId } = await openPage(harness, 'Typing under load', `${harness.urls.main}/input.html`);
+    toolResult(await harness.callTool(0, 'spaces_switch', { spaceId }));
+    const text = 'abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwx';
+    assert.equal(text.length, 60);
+    const point = await center(page, '#human');
+    const firstKey = page.evaluate(`new Promise(resolve => {
+      function onKey(event) {
+        if (!event.isTrusted) return;
+        document.querySelector('#editor').removeEventListener('keydown', onKey);
+        resolve(performance.timeOrigin + performance.now());
+      }
+      document.querySelector('#editor').addEventListener('keydown', onKey);
+    })`);
+    const action = call('type', { target: '#editor', text, slowly: true });
+    const first = await Promise.race([
+      firstKey.then((timestamp) => ({ timestamp, state: 'typing' as const })),
+      action.then((result) => ({ result, state: 'done' as const })),
+    ]);
+    if (first.state === 'done') {
+      toolResult(first.result);
+      assert.fail('Typing returned before the first trusted key was observed');
+    }
+
+    const flood = await page.clickBurst(point, 10_001);
+    const receipt = toolResult<{ value: string }>(await action);
+    assert.equal(receipt.value, text);
+    const observed = await page.evaluate<{
+      keys: { type: string; key: string; id: string; time: number }[];
+      mouse: { type: string; id: string }[];
+    }>('observed');
+    assert.equal(observed.keys.length, 120);
+    assert.deepEqual(observed.keys.map(({ key, type, id }) => [key, type, id]),
+      [...text].flatMap((key) => [[key, 'keydown', 'editor'], [key, 'keyup', 'editor']]));
+    assert.equal(observed.mouse.filter(({ id }) => id === 'human').length, 0);
+    assert.equal(flood.count, 10_001);
+    assert.ok(flood.sentAt < observed.keys.at(-1)!.time, 'All Person events must be sent before the last Agent key');
+    assert.equal(await page.evaluate('document.querySelector("#editor").value'), text);
+
+    await page.click(point);
+    assert.equal(await page.evaluate('observed.mouse.filter(x => x.id === "human").length'), 0);
+    await dockOn(page).click('Take over');
+    await page.click(point);
+    assert.equal(await page.evaluate('observed.mouse.filter(x => x.id === "human" && x.type === "click").length'), 1);
+  });
+});

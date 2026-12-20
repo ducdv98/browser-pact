@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { expectToolError, waitFor } from './g1-tools.ts';
+import { openPage, textBlock } from './g2-tools.ts';
+import { withHarness } from './harness.ts';
+import { dockOn } from './person.ts';
+
+test('action receipts show only relevant redacted requests, navigation, modals, and control state', async () => {
+  await withHarness({}, async (harness) => {
+    const url = `${harness.urls.main}/results.html`;
+    const { page, call, reply, action } = await openPage(harness, 'Order receipts', url);
+    assert.match(textBlock(await reply('snapshot')), /- cell "Order 42"/);
+
+    const click = await reply('click', { target: '#save', waitForText: 'Order saved', snapshot: true });
+    const receipt = JSON.parse(textBlock(click));
+    assert.match(receipt.clicked, /Save order/);
+    assert.deepEqual(receipt.requests.map(({ method, url, status, ms }: {
+      method: string; url: string; status: number; ms: number;
+    }) => ({ method, url, status, timed: Number.isFinite(ms) && ms >= 0 })), [{
+      method: 'POST', url: `${harness.urls.main}/order-api?token=…&order=…`, status: 200, timed: true,
+    }]);
+    assert.doesNotMatch(JSON.stringify(receipt), /private-token|private-fragment|fixture-pixel/);
+    assert.equal(receipt.navigated, 'same-document');
+    assert.equal(receipt.url, `${url}#saved`);
+    assert.equal(receipt.title, 'Order saved');
+    assert.match(textBlock(click, 1), /- cell "Order saved"/);
+
+    const unchanged = await action('click', { target: '#noop', requests: false });
+    for (const key of ['requests', 'url', 'title', 'navigated']) assert.ok(!(key in unchanged), key);
+    const timeout = expectToolError(await call('click', {
+      target: '#noop', waitForText: 'Already saved', waitTimeoutMs: 250,
+    }), 'TIMEOUT');
+    assert.match(timeout, /The action ran/);
+    assert.equal(await page.evaluate('counted'), 2);
+
+    const { disabled, note } = await action<{ disabled: boolean; note: string }>('click', { target: '#disabled' });
+    assert.equal(disabled, true);
+    assert.match(note, /disabled/i);
+    const { state } = await action<{ state: { checked: boolean } }>('click', { target: '#notify' });
+    assert.equal(state.checked, true);
+    assert.equal(await page.evaluate('document.querySelector("#notify").checked'), true);
+
+    const { modal } = await action<{ modal: { name: string; buttons: string[] } }>('click', { target: '#modal' });
+    assert.deepEqual(modal, { name: 'Review this order', buttons: ['Confirm order', 'Return to orders'] });
+    await action('click', { target: 'text="Return to orders"' });
+    assert.equal(await page.evaluate('document.querySelector("dialog").open'), false);
+
+    const covered = expectToolError(await call('click', { target: '#covered' }), 'ELEMENT_NOT_ACTIONABLE');
+    assert.match(covered, /^ELEMENT_NOT_ACTIONABLE: The element is covered by .+ at its center\. Close the covering element or pass force:true\.$/);
+    assert.match(covered, /covered by [^.]*#cover/);
+    await action('click', { target: '#covered', force: true });
+    assert.deepEqual(await page.evaluate('coverClicks'), ['cover']);
+
+    await action('select', { target: '#shipping', values: 'Next day' });
+    assert.deepEqual(await page.evaluate('selections'), [['input', 'express'], ['change', 'express']]);
+    const badSelect = expectToolError(await call('select', { target: '#cover', values: 'express' }), 'ELEMENT_NOT_ACTIONABLE');
+    assert.match(badSelect, /is a <div>, not a <select>\. For a custom dropdown, click it, then click the option\./);
+
+    const navigated = await action<{ navigated: boolean; url: string; title: string }>('click', { target: '#finish' });
+    assert.equal(navigated.navigated, true);
+    assert.equal(navigated.url, `${harness.urls.main}/input-next.html`);
+    assert.equal(navigated.title, 'Next input document');
+  });
+});
+
+test('waits require every condition across frames and end when the Person takes over', async () => {
+  await withHarness({}, async (harness) => {
+    const frame = `${harness.urls.localhost}/frame.html?name=wait-child`;
+    const { page, call, action } = await openPage(harness, 'Changing waits',
+      `${harness.urls.main}/waits.html?${new URLSearchParams({ frame })}`);
+
+    const start = performance.now();
+    const pending = call('wait', {
+      selector: '#wait-child-editor', state: 'visible', text: 'wait-child frame heading',
+      textGone: 'Working on order', urlIncludes: '/waits.html', function: 'Promise.resolve(window.working === false)',
+      load: true, networkIdleMs: 160, delayMs: 650, timeoutMs: 4_000,
+    });
+    await page.evaluate('void update()');
+    const result = await pending;
+    if (typeof result === 'string') throw new Error(result);
+    assert.ok(performance.now() - start >= 650);
+    assert.equal(await page.evaluate('document.querySelector("#ready").hidden'), false);
+
+    const timeout = expectToolError(await call('wait', { selector: '#never-appears', load: true, timeoutMs: 250 }), 'TIMEOUT');
+    assert.match(timeout, /#never-appears/);
+    await action('hover', { target: '#hover' });
+    assert.equal(await page.evaluate('document.querySelector("#hovered").hidden'), false);
+    await action('scroll', { target: '#scroll', dy: 200 });
+    assert.ok(await page.evaluate<number>('document.querySelector("#scroll").scrollTop') > 0);
+
+    const dock = dockOn(page);
+    const waiting = call('wait', {
+      function: '(window.waitStarted = true, false)', text: 'Never present', timeoutMs: 30_000,
+    });
+    await waitFor(() => page.evaluate('window.waitStarted'), Boolean, 'The Agent wait should start polling');
+    await dock.click('Take over');
+    const taken = performance.now();
+    expectToolError(await waiting, 'USER_IN_CONTROL');
+    assert.ok(performance.now() - taken < 3_000, 'Take over should end the wait promptly');
+  });
+});
+
+test('console and raw event logs preserve order, exception stacks and sequence filtering', async () => {
+  await withHarness({}, async (harness) => {
+    const { action, call } = await openPage(harness, 'Console and events', `${harness.urls.extra}/console.html`);
+    type ConsoleEntry = { seq: number; level: string; text: string; stack?: unknown };
+    const read = (args = {}) => action<{ entries: ConsoleEntry[] }>('console', args);
+    const before = await read();
+    const seq = before.entries.at(-1)?.seq ?? 0;
+    await action('cdp', { method: 'Runtime.enable' });
+    const eventsBefore = await action<{ latestSeq: number }>('events', { methodPrefix: 'Runtime.' });
+    await action('click', { target: '#emit' });
+
+    const { entries } = await waitFor(() => read({ sinceSeq: seq }),
+      ({ entries }) => entries.some(({ text }) => text.includes('fixture exception')) &&
+        entries.some(({ text }) => text.includes('404')),
+      'Console should contain the exception and the failed resource');
+    const info = entries.find(({ text }) => text.includes('fixture info'));
+    const warning = entries.find(({ text }) => text.includes('fixture warning'));
+    const exception = entries.find(({ text }) => text.includes('fixture exception'));
+    assert.ok(info && warning && exception);
+    assert.ok(seq < info.seq && info.seq < warning.seq && warning.seq < exception.seq);
+    assert.match(JSON.stringify(exception.stack), /fixtureException/);
+    const filtered = await read({ level: warning.level, sinceSeq: info.seq });
+    assert.ok(filtered.entries.some(({ seq }) => seq === warning.seq));
+    assert.ok(filtered.entries.every(({ level, seq }) => level === warning.level && seq > info.seq));
+
+    const raw = await action<{ latestSeq: number; events: { method: string; seq: number }[] }>('events', {
+      methodPrefix: 'Runtime.console', sinceSeq: eventsBefore.latestSeq,
+    });
+    assert.equal(raw.events.filter(({ method }) => method === 'Runtime.consoleAPICalled').length, 2);
+    assert.ok(raw.events.every(({ seq }) => seq > eventsBefore.latestSeq && seq <= raw.latestSeq));
+
+    const network = await action('network', { urlIncludes: 'missing-console-resource', status: 404 });
+    assert.match(JSON.stringify(network), /missing-console-resource/);
+    await action('network', { action: 'clear' });
+    assert.doesNotMatch(JSON.stringify(await call('network')), /missing-console-resource/);
+  });
+});

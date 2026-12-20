@@ -3,54 +3,7 @@ import { test } from 'node:test';
 import { createSpace, expectToolError, toolResult, waitFor } from './g1-tools.ts';
 import { withHarness } from './harness.ts';
 
-interface DomNode {
-  nodeId: number;
-  localName: string;
-  nodeValue: string;
-  attributes?: string[];
-  children?: DomNode[];
-  shadowRoots?: DomNode[];
-}
-
-function findNode(node: DomNode, matches: (candidate: DomNode) => boolean): DomNode | undefined {
-  if (matches(node)) return node;
-  for (const child of [...node.children ?? [], ...node.shadowRoots ?? []]) {
-    const found = findNode(child, matches);
-    if (found) return found;
-  }
-}
-
-type Harness = Parameters<Parameters<typeof withHarness>[1]>[0];
-type PersonTab = Awaited<ReturnType<Harness['person']['connectTab']>>;
-
-function dockOn(tab: PersonTab) {
-  async function find(matches: (node: DomNode) => boolean) {
-    const { root } = await tab.command<{ root: DomNode }>('DOM.getDocument', { depth: -1, pierce: true });
-    const host = findNode(root, (node) => node.localName === 'browser-pact-overlay');
-    return host && findNode(host, matches);
-  }
-
-  async function button(label: string) {
-    const node = await waitFor(
-      () => find((node) => node.localName === 'button' && node.children?.some((child) => child.nodeValue === label) === true),
-      Boolean, `The Dock should show ${label}`,
-    );
-    assert.ok(node);
-    return node;
-  }
-
-  async function center({ nodeId }: DomNode) {
-    const { model: { content } } = await tab.command<{ model: { content: number[] } }>('DOM.getBoxModel', { nodeId });
-    return { x: (content[0] + content[4]) / 2, y: (content[1] + content[5]) / 2 };
-  }
-
-  return {
-    find, button, center,
-    async click(label: string) {
-      await tab.click(await center(await button(label)));
-    },
-  };
-}
+import { dockOn } from './person.ts';
 
 test('the Shield blocks page input and the Dock accepts only trusted actions', async () => {
   await withHarness({}, async (harness) => {

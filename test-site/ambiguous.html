@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Match lab</title>
+<main>
+  <h1>Match lab</h1>
+  <button hidden class="shared">Hidden top match</button>
+  <button id="file">File</button>
+  <button id="file-menu">File menu</button>
+  <button id="spacing">See    all orders</button>
+  <button class="match">Top match</button>
+  <label for="first">First field</label><input id="first" class="match" value="private first value">
+  <label for="password">Secret phrase</label><input type="password" class="match" id="password" value="private password">
+  <a href="#details" class="match">Top details</a>
+  <button class="match">Additional choice</button>
+  <button class="match">Overflow candidate</button>
+  <div id="shadow"></div>
+  <section id="frames"></section>
+</main>
+<style>
+  iframe { width: 520px; height: 215px; border: 4px solid black; display: block; margin: 10px; }
+</style>
+<script>
+  window.activated = [];
+  document.querySelector('main').addEventListener('click', event => {
+    if (event.isTrusted) activated.push(event.composedPath()[0].id);
+  });
+  const shadow = document.querySelector('#shadow').attachShadow({ mode: 'open' });
+  shadow.innerHTML = '<button id="shadow-choice">Shadow choice</button><div id="frame-slot"></div>';
+  const urls = new URLSearchParams(location.search);
+  for (const [name, source, parent] of [
+    ['same', '/frame.html?name=same&nested=1', shadow.querySelector('#frame-slot')],
+    ['cross', urls.get('cross'), document.querySelector('#frames')],
+  ]) {
+    if (!source) continue;
+    const frame = document.createElement('iframe');
+    frame.id = frame.name = name;
+    frame.title = name + ' app';
+    frame.src = source;
+    parent.append(frame);
+  }
+</script>

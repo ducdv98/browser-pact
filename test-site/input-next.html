@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Next input document</title>
+<h1>Next input document</h1>
+<label for="fresh">Fresh editor</label><input id="fresh" autofocus>
+<script>
+  window.newKeys = [];
+  document.addEventListener('keydown', event => {
+    if (event.isTrusted) newKeys.push(event.key);
+  });
+</script>

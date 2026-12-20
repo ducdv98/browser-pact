@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Frame lab</title>
+<h2></h2>
+<button class="shared">Visible frame match</button>
+<button class="match">Frame match</button>
+<label>Frame editor <input></label>
+<output></output>
+<script>
+  const params = new URLSearchParams(location.search);
+  const name = params.get('name');
+  document.querySelector('h2').textContent = name + ' frame heading';
+  const shared = document.querySelector('.shared');
+  shared.id = name + '-choice';
+  shared.textContent = name + ' frame choice';
+  document.querySelector('input').id = name + '-editor';
+  for (const button of document.querySelectorAll('button')) {
+    button.onclick = event => {
+      if (event.isTrusted) document.querySelector('output').value = name + ' activated';
+    };
+  }
+  for (const [url, title] of [
+    [params.has('nested') ? '/frame.html?name=inner' : null, 'inner'],
+    [params.get('nestedUrl'), 'remote-inner'],
+  ]) {
+    if (!url) continue;
+    const frame = document.createElement('iframe');
+    frame.src = url;
+    frame.title = frame.name = frame.id = title;
+    frame.style.cssText = 'width: 385px; height: 103px; border: 3px solid black';
+    document.body.append(frame);
+  }
+</script>

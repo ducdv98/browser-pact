@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Order results</title>
+<main>
+  <h1>Order results</h1>
+  <table>
+    <caption>Orders</caption>
+    <thead><tr><th>Order</th><th>Status</th></tr></thead>
+    <tbody><tr><td>Order 42</td><td id="status">Ready</td></tr></tbody>
+  </table>
+  <p id="existing">Already saved</p>
+  <button id="save">Save order</button>
+  <button id="noop">Count only</button>
+  <input type="checkbox" id="notify"><label for="notify">Send notice</label>
+  <button id="disabled" disabled>Cancel shipment</button>
+  <button id="modal">Review order</button>
+  <dialog aria-labelledby="modal-heading">
+    <h2 id="modal-heading">Review this order</h2>
+    <form method="dialog"><button>Confirm order</button><button>Return to orders</button></form>
+  </dialog>
+  <button id="covered">Covered button</button>
+  <div id="cover">Cover</div>
+  <label for="shipping">Shipping</label>
+  <select id="shipping"><option value="standard">Standard</option><option value="express">Next day</option></select>
+  <button id="finish">Finish orders</button>
+</main>
+<style>
+  #covered { position: absolute; top: 310px; left: 20px; width: 120px; height: 32px; }
+  #cover { position: absolute; top: 310px; left: 20px; width: 120px; height: 32px; background: white; }
+</style>
+<script>
+  window.counted = 0;
+  window.selections = [];
+  window.coverClicks = [];
+  for (const id of ['cover', 'covered']) {
+    document.getElementById(id).onclick = event => { if (event.isTrusted) coverClicks.push(id); };
+  }
+  for (const type of ['input', 'change']) {
+    document.querySelector('#shipping').addEventListener(type, event => selections.push([type, event.target.value]));
+  }
+  document.querySelector('#noop').onclick = () => { counted++; };
+  document.querySelector('#modal').onclick = () => document.querySelector('dialog').showModal();
+  document.querySelector('#finish').onclick = () => { location.href = '/input-next.html'; };
+  document.querySelector('#save').onclick = async () => {
+    const asset = new Image();
+    asset.src = '/fixture-pixel.svg';
+    await fetch('/order-api?token=private-token&order=42#private-fragment', { method: 'POST', keepalive: true });
+    document.querySelector('#status').textContent = 'Order saved';
+    history.pushState({}, '', '/results.html#saved');
+    document.title = 'Order saved';
+  };
+</script>

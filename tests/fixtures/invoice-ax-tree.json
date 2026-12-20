@@ -1,0 +1,275 @@
+[
+  {
+    "nodeId": "2",
+    "ignored": false,
+    "role": {
+      "type": "internalRole",
+      "value": "RootWebArea"
+    },
+    "name": {
+      "type": "computedString",
+      "value": "Invoice"
+    },
+    "backendDOMNodeId": 2,
+    "childIds": [
+      "3"
+    ],
+    "properties": [
+      {
+        "name": "focusable",
+        "value": {
+          "type": "booleanOrUndefined",
+          "value": true
+        }
+      },
+      {
+        "name": "focused",
+        "value": {
+          "type": "booleanOrUndefined",
+          "value": true
+        }
+      },
+      {
+        "name": "url",
+        "value": {
+          "type": "string",
+          "value": "data:text/html,%3C!doctype%20html%3E%3Ctitle%3EInvoice%3C%2Ftitle%3E%3Cmain%3E%3Ch1%3EInvoice%3C%2Fh1%3E%3Clabel%3E%3Cinput%20type%3Dcheckbox%20checked%3EPaid%3C%2Flabel%3E%3Cbutton%20disabled%3ERemind%3C%2Fbutton%3E%3C%2Fmain%3E"
+        }
+      }
+    ]
+  },
+  {
+    "nodeId": "3",
+    "ignored": true,
+    "role": {
+      "type": "role",
+      "value": "none"
+    },
+    "backendDOMNodeId": 3,
+    "childIds": [
+      "4"
+    ]
+  },
+  {
+    "nodeId": "4",
+    "ignored": true,
+    "role": {
+      "type": "role",
+      "value": "none"
+    },
+    "backendDOMNodeId": 4,
+    "childIds": [
+      "5"
+    ]
+  },
+  {
+    "nodeId": "5",
+    "ignored": false,
+    "role": {
+      "type": "role",
+      "value": "main"
+    },
+    "name": {
+      "type": "computedString",
+      "value": ""
+    },
+    "backendDOMNodeId": 5,
+    "childIds": [
+      "6",
+      "8",
+      "11"
+    ],
+    "properties": []
+  },
+  {
+    "nodeId": "6",
+    "ignored": false,
+    "role": {
+      "type": "role",
+      "value": "heading"
+    },
+    "name": {
+      "type": "computedString",
+      "value": "Invoice"
+    },
+    "backendDOMNodeId": 6,
+    "childIds": [
+      "7"
+    ],
+    "properties": [
+      {
+        "name": "level",
+        "value": {
+          "type": "integer",
+          "value": 1
+        }
+      }
+    ]
+  },
+  {
+    "nodeId": "8",
+    "ignored": true,
+    "role": {
+      "type": "role",
+      "value": "none"
+    },
+    "backendDOMNodeId": 8,
+    "childIds": [
+      "9",
+      "10"
+    ]
+  },
+  {
+    "nodeId": "9",
+    "ignored": false,
+    "role": {
+      "type": "role",
+      "value": "checkbox"
+    },
+    "name": {
+      "type": "computedString",
+      "value": "Paid"
+    },
+    "backendDOMNodeId": 9,
+    "childIds": [],
+    "properties": [
+      {
+        "name": "invalid",
+        "value": {
+          "type": "token",
+          "value": "false"
+        }
+      },
+      {
+        "name": "focusable",
+        "value": {
+          "type": "booleanOrUndefined",
+          "value": true
+        }
+      },
+      {
+        "name": "checked",
+        "value": {
+          "type": "tristate",
+          "value": "true"
+        }
+      },
+      {
+        "name": "labelledby",
+        "value": {
+          "type": "nodeList",
+          "relatedNodes": [
+            {
+              "backendDOMNodeId": 8,
+              "text": "Paid"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "nodeId": "10",
+    "ignored": true,
+    "role": {
+      "type": "role",
+      "value": "none"
+    },
+    "backendDOMNodeId": 10,
+    "childIds": []
+  },
+  {
+    "nodeId": "11",
+    "ignored": false,
+    "role": {
+      "type": "role",
+      "value": "button"
+    },
+    "name": {
+      "type": "computedString",
+      "value": "Remind"
+    },
+    "backendDOMNodeId": 11,
+    "childIds": [
+      "12"
+    ],
+    "properties": [
+      {
+        "name": "disabled",
+        "value": {
+          "type": "boolean",
+          "value": true
+        }
+      },
+      {
+        "name": "invalid",
+        "value": {
+          "type": "token",
+          "value": "false"
+        }
+      }
+    ]
+  },
+  {
+    "nodeId": "7",
+    "ignored": false,
+    "role": {
+      "type": "internalRole",
+      "value": "StaticText"
+    },
+    "name": {
+      "type": "computedString",
+      "value": "Invoice"
+    },
+    "backendDOMNodeId": 7,
+    "childIds": [
+      "-1000000002"
+    ],
+    "properties": []
+  },
+  {
+    "nodeId": "12",
+    "ignored": false,
+    "role": {
+      "type": "internalRole",
+      "value": "StaticText"
+    },
+    "name": {
+      "type": "computedString",
+      "value": "Remind"
+    },
+    "backendDOMNodeId": 12,
+    "childIds": [
+      "-1000000004"
+    ],
+    "properties": []
+  },
+  {
+    "nodeId": "-1000000002",
+    "ignored": false,
+    "role": {
+      "type": "internalRole",
+      "value": "InlineTextBox"
+    },
+    "name": {
+      "type": "computedString",
+      "value": "Invoice"
+    },
+    "childIds": [],
+    "properties": []
+  },
+  {
+    "nodeId": "-1000000004",
+    "ignored": false,
+    "role": {
+      "type": "internalRole",
+      "value": "InlineTextBox"
+    },
+    "name": {
+      "type": "computedString",
+      "value": "Remind"
+    },
+    "childIds": [],
+    "properties": []
+  }
+]

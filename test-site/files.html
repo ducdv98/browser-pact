@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>File lab</title>
+<h1>File lab</h1>
+<label for="upload">Upload receipt</label><input id="upload" type="file" multiple>
+<button id="chooser">Choose a receipt</button><input id="second-upload" type="file" hidden>
+<output id="direct"></output><output id="chosen"></output>
+<a id="download" href="/download-fixture">Download receipt</a>
+<button id="popup" onclick="window.open('/popup.html', '_blank')">Open popup</button>
+<button id="prompt">Ask for note</button>
+<button id="confirm">Confirm shipment</button>
+<button id="alert">Show alert</button>
+<output id="answer"></output>
+<script>
+  const files = document.querySelector('#upload');
+  const second = document.querySelector('#second-upload');
+  for (const [input, output] of [[files, '#direct'], [second, '#chosen']]) {
+    input.addEventListener('change', async () => {
+      document.querySelector(output).value = JSON.stringify(await Promise.all(
+        Array.from(input.files, async file => [file.name, await file.text()])
+      ));
+    });
+  }
+  document.querySelector('#chooser').onclick = () => second.click();
+  const answer = document.querySelector('#answer');
+  document.querySelector('#prompt').onclick = () => { answer.value = String(prompt('Shipment note?', '')); };
+  document.querySelector('#confirm').onclick = () => { answer.value = String(confirm('Ship today?')); };
+  document.querySelector('#alert').onclick = () => { alert('Check shipment'); answer.value = 'alert closed'; };
+</script>

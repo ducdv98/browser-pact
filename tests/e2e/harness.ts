@@ -1,13 +1,18 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { randomBytes } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { EXTENSION_ID, NATIVE_HOST_NAME, STATE_FOLDER_ENV } from '../../shared/identity.ts';
+import { PROTOCOL_VERSION } from '../../shared/protocol.ts';
+import type { Operation, OperationArgs, Response } from '../../shared/protocol.ts';
 import { startTestSite } from '../../test-site/server.ts';
 import type { SiteUrls } from '../../test-site/server.ts';
+import { jsonLines } from '../unit/broker-wire.ts';
 import { ChromePipe } from './chrome-pipe.ts';
 import { createPerson } from './person.ts';
 import { isPlaceholderFailure, placeholderToolError } from './placeholder.ts';
@@ -33,7 +38,11 @@ interface Harness {
   agents: readonly Client[];
   person: ReturnType<typeof createPerson>;
   pids: { chrome: number; broker: number; agents: number[] };
+  callToolReply(agent: number, name: string, args?: Record<string, unknown>): ReturnType<Client['callTool']>;
   callTool(agent: number, name: string, args?: Record<string, unknown>): Promise<unknown>;
+  connectBroker(): Promise<{
+    request<Op extends Operation>(op: Op, args: OperationArgs[Op]): Promise<Response>;
+  }>;
 }
 
 async function makeEnvironment(directory: string) {
@@ -135,6 +144,7 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
   let chrome: ChromePipe | undefined;
   let site: Awaited<ReturnType<typeof startTestSite>> | undefined;
   const clients: Client[] = [];
+  const peers: ReturnType<typeof jsonLines>[] = [];
   let setup = true;
   let receivedPlaceholder = false;
   let failed = false;
@@ -230,19 +240,54 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
     }
 
     setup = false;
+    function sawPlaceholder(text: unknown) {
+      if (text === placeholderToolError) receivedPlaceholder = true;
+    }
+    const callToolReply: Harness['callToolReply'] = async (index, name, args = {}) => {
+      const agent = clients[index];
+      if (!agent) throw new RangeError(`No Agent at index ${index}`);
+      const reply = await agent.callTool({ name, arguments: args });
+      if (reply.isError && Array.isArray(reply.content)) {
+        sawPlaceholder(reply.content.find((part) => part.type === 'text')?.text);
+      }
+      return reply;
+    };
     return await run({
       extensionId, directory, urls: site.urls, agents: clients, person: createPerson(chrome, panel),
       pids: { chrome: chrome.pid, broker: brokerPid, agents: agentPids },
+      callToolReply,
       async callTool(index, name, args = {}) {
-        const agent = clients[index];
-        if (!agent) throw new RangeError(`No Agent at index ${index}`);
-        const reply = await agent.callTool({ name, arguments: args });
+        const reply = await callToolReply(index, name, args);
         if (!reply.isError && reply.structuredContent !== undefined) return reply.structuredContent;
         if (!Array.isArray(reply.content)) throw new Error(`${name} returned no tool content`);
         const text = reply.content.find((part) => part.type === 'text')?.text;
         if (typeof text !== 'string') throw new Error(`${name} returned no text result`);
-        if (reply.isError && text === placeholderToolError) receivedPlaceholder = true;
         return reply.isError ? text : JSON.parse(text);
+      },
+      async connectBroker() {
+        const state = env[STATE_FOLDER_ENV];
+        const token = (await readFile(join(state, 'token'), 'utf8')).trim();
+        const peer = jsonLines(createConnection(join(state, 'run', 'broker.sock')));
+        peers.push(peer);
+        peer.send({
+          t: 'hello', protocol: PROTOCOL_VERSION, token,
+          agentKey: randomBytes(12).toString('base64url'), agentName: 'browser-pact-wire-e2e',
+        });
+        const welcome = await peer.receive();
+        if (welcome.t !== 'welcome' || welcome.extensionReady !== true) {
+          throw new HarnessError('Broker did not welcome the test Agent with the extension connected');
+        }
+        let nextId = 0;
+        return {
+          async request(op, args) {
+            const id = ++nextId;
+            peer.send({ t: 'req', id, op, args });
+            const response = await peer.receive('res') as Response;
+            if (response.id !== id) throw new HarnessError('Broker returned the wrong request id');
+            if (!response.ok) sawPlaceholder(`${response.error.code}: ${response.error.message}`);
+            return response;
+          },
+        };
       },
     });
   } catch (error) {
@@ -253,8 +298,10 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
     }
     throw failure;
   } finally {
+    for (const peer of peers) peer.destroy();
     const cleanup = await Promise.allSettled([
       ...clients.map((agent) => agent.close()),
+      ...peers.map((peer) => peer.closed),
       chrome?.stop(),
       site?.stop(),
     ]);

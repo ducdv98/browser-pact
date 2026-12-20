@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { downloadText } from '../../test-site/server.ts';
+import { expectToolError, toolResult, waitFor } from './g1-tools.ts';
+import { openPage, textBlock } from './g2-tools.ts';
+import { withHarness } from './harness.ts';
+
+test('uploads bytes through a file input and chooser, and saves real downloads with overwrite protection', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, call, action, spaceId } = await openPage(harness, 'Upload and download', `${harness.urls.files}/files.html`);
+    const first = join(harness.directory, 'first.txt');
+    const second = join(harness.directory, 'second.txt');
+    const privateFolder = join(harness.directory, 'home', '.private');
+    const privateFile = join(privateFolder, 'private.txt');
+    await mkdir(privateFolder);
+    await Promise.all([
+      writeFile(first, 'first fixture'), writeFile(second, 'second fixture'), writeFile(privateFile, 'protected fixture'),
+    ]);
+
+    await action('upload', { target: '#upload', files: [first, second] });
+    const direct = () => page.evaluate<string>('document.querySelector("#direct").value');
+    assert.deepEqual(JSON.parse(await waitFor(direct, Boolean, 'Direct input should get both files')),
+      [['first.txt', 'first fixture'], ['second.txt', 'second fixture']]);
+    await action('upload', { target: '#chooser', files: [second] });
+    const chosen = () => page.evaluate<string>('document.querySelector("#chosen").value');
+    assert.deepEqual(JSON.parse(await waitFor(chosen, Boolean, 'The chooser should select the file')),
+      [['second.txt', 'second fixture']]);
+    expectToolError(await call('upload', { target: '#upload', files: [privateFile] }), 'BAD_REQUEST');
+    assert.deepEqual(JSON.parse(await direct()), [['first.txt', 'first fixture'], ['second.txt', 'second fixture']]);
+
+    const downloads = (args: Record<string, unknown>) =>
+      harness.callTool(0, 'browser_downloads', { spaceId, ...args });
+    await action('click', { target: '#download' });
+    const download = toolResult<{ id: number; filename: string; state: string }>(
+      await downloads({ action: 'wait', timeoutMs: 10_000 }),
+    );
+    assert.ok(Number.isInteger(download.id));
+    assert.match(download.filename, /receipt\.txt$/);
+    assert.equal(download.state, 'complete');
+    const list = toolResult<{ downloads: { id: number }[] }>(await downloads({ action: 'list' }));
+    assert.ok(list.downloads.some(({ id }) => id === download.id));
+
+    const path = join(harness.directory, 'saved-receipt.txt');
+    const save = (overwrite = false) => downloads({ action: 'save', downloadId: download.id, path, overwrite });
+    await writeFile(path, 'existing');
+    expectToolError(await save(), 'BAD_REQUEST');
+    assert.equal(await readFile(path, 'utf8'), 'existing');
+    toolResult(await save(true));
+    assert.equal(await readFile(path, 'utf8'), downloadText);
+    assert.equal((await stat(path)).mode & 0o777, 0o600);
+  });
+});
+
+test('joins popups to the Space and retains a download after the popup closes', async () => {
+  await withHarness({}, async (harness) => {
+    const { action, call, spaceId, readSpace } = await openPage(harness, 'Popup downloads', `${harness.urls.files}/files.html`);
+    const receipt = await action<{ popups: { tabId: number }[] }>('click', { target: '#popup' });
+    assert.equal(receipt.popups.length, 1);
+    const [{ tabId }] = receipt.popups;
+    assert.ok(Number.isInteger(tabId));
+    const popup = await harness.person.connectTab(tabId);
+    await waitFor(() => popup.evaluate('document.title'), (title) => title === 'Receipt popup', 'The popup should load');
+    const space = await readSpace();
+    assert.ok(space?.tabs.some((tab) => tab.tabId === tabId && tab.managed));
+
+    const answer = await call('click', { tabId, target: '#download-close', waitForText: 'Never present' });
+    assert.match(expectToolError(answer, 'TAB_CLOSED'), /download/i);
+    const download = toolResult<{ id: number; filename: string }>(
+      await harness.callTool(0, 'browser_downloads', { spaceId, action: 'wait', timeoutMs: 10_000 }),
+    );
+    assert.match(download.filename, /receipt\.txt$/);
+    assert.ok(Number.isInteger(download.id));
+    const after = await readSpace();
+    assert.ok(after && !after.tabs.some((tab) => tab.tabId === tabId));
+  });
+});
+
+test('JavaScript dialogs are reported, skip the snapshot, and can be answered while work is queued', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, call, action, reply } = await openPage(harness, 'JavaScript dialogs', `${harness.urls.files}/files.html`);
+    for (const [target, type, message, options, expected] of [
+      ['#prompt', 'prompt', 'Shipment note?', { accept: true, promptText: 'Leave at reception' }, 'Leave at reception'],
+      ['#confirm', 'confirm', 'Ship today?', { accept: false }, 'false'],
+      ['#alert', 'alert', 'Check shipment', { accept: true }, 'alert closed'],
+    ] as const) {
+      const click = await reply('click', { target, snapshot: true });
+      const { dialog } = JSON.parse(textBlock(click));
+      assert.equal(dialog.type, type);
+      assert.equal(dialog.message, message);
+      assert.match(textBlock(click, 1), /^snapshot skipped: .*dialog/i);
+      const queued = call('evaluate', { expression: 'document.querySelector("#answer").value' });
+      await action('dialog', options);
+      assert.equal(await queued, expected);
+      assert.equal(await page.evaluate('document.querySelector("#answer").value'), expected);
+    }
+  });
+});

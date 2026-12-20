@@ -8,6 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { shardFiles } from './e2e-shard.mjs';
 import { g1E2eFiles, harnessSmokeFile } from './g1-files.ts';
+import { g2E2eFiles } from './g2-files.ts';
+
+const classifiedFiles = new Set([...g1E2eFiles, ...g2E2eFiles]);
 
 const gate = fileURLToPath(new URL('./check-g0.ts', import.meta.url));
 
@@ -61,7 +64,7 @@ if (values.g1 && (values.g0 || positionals.length || count !== 1)) {
 }
 const available = values.g1 ? [...g1E2eFiles, harnessSmokeFile] : globSync('tests/e2e/*.test.ts');
 if (values.g0) {
-  for (const file of g1E2eFiles) {
+  for (const file of classifiedFiles) {
     if (!available.includes(file)) available.push(file);
   }
 }
@@ -81,7 +84,7 @@ console.log(`E2E shard ${index}/${count} has ${chosen.length} file(s)`);
 /** @type {Record<string, number>} */
 const measured = {};
 for (const file of chosen) {
-  const check = values.g1 ? 'g1' : values.g0 && g1E2eFiles.has(file) ? 'g0' : undefined;
+  const check = values.g1 ? 'g1' : values.g0 && classifiedFiles.has(file) ? 'g0' : undefined;
   let start = performance.now();
   if (runFile(file, check)) {
     measured[file] = Math.ceil(performance.now() - start);
