@@ -1,0 +1,525 @@
+import { ProtocolFailure } from '../shared/protocol-error.ts';
+import type { AgentEvent, ErrorCode, InputStep, JsonObject, SpaceSummary } from '../shared/protocol.ts';
+import { maskCredentials } from '../shared/credential-mask.ts';
+import type { BrokerClient } from './broker-client.ts';
+import { actionability, declaration, elementState, expression, findElements, focusDeps, focusElement } from './page-scripts.ts';
+import type { Actionable, MatchInfo, TargetSpec } from './page-scripts.ts';
+import type { RequestRecord } from './receipt.ts';
+import { summarizeRequests } from './receipt.ts';
+import { ambiguousTarget, checkSelectorSyntax, coveredTarget, notFoundTarget, removedTarget, staleRef } from './selector-errors.ts';
+import type { TargetError } from './selector-errors.ts';
+import { buildSnapshot, createSnapshotRefs } from './snapshot.ts';
+import type { DomInfo, SnapshotDocument, SnapshotRefs } from './snapshot.ts';
+
+export const NETWORK_LIMIT = 400;
+export const CONSOLE_LIMIT = 400;
+export const EVENT_LIMIT = 1500;
+const IN_FLIGHT_GRACE_MS = 150;
+
+export interface NetRecord extends RequestRecord {
+  id: string;
+  sessionId?: string;
+  headers?: JsonObject;
+  postData?: string;
+  responseHeaders?: JsonObject;
+  mimeType?: string;
+  finishedAt?: number;
+  respondedAt?: number;
+  startedMs: number;
+}
+
+export interface ConsoleEntry { seq: number; kind: 'console' | 'exception' | 'log'; level: string; text: string; stack?: unknown; url?: string }
+export interface RawEvent { seq: number; tabId: number; sessionId?: string; method: string; params: JsonObject }
+export interface FrameInfo { frameId: string; parentId?: string; url: string; name?: string; sessionId?: string; origin: string }
+
+export interface TabState {
+  tabId: number;
+  refs: SnapshotRefs;
+  net: Map<string, NetRecord>;
+  console: ConsoleEntry[];
+  events: RawEvent[];
+  frameSessions: Map<string, string>;
+  enabled?: Promise<void>;
+  lastUrl?: string;
+  lastTitle?: string;
+  navigations: number;
+  sameDocument: number;
+  dialog?: { type: string; message: string; defaultPrompt?: string; url?: string };
+  popups: number[];
+  controlChanged: number;
+  extra: Map<string, unknown>;
+}
+
+export function fail(code: ErrorCode, message: string, data?: JsonObject): never {
+  throw new ProtocolFailure({ code, message, ...(data ? { data } : {}) });
+}
+
+export function fromTargetError(error: TargetError): never {
+  return fail(error.code, error.message);
+}
+
+export type ParsedTarget =
+  | { kind: 'ref'; ref: number; text: string }
+  | { kind: 'point'; x: number; y: number }
+  | { kind: 'spec'; spec: TargetSpec };
+
+export function parseTarget(target: string): ParsedTarget {
+  const text = target.trim();
+  const ref = /^@(\d+)$/.exec(text);
+  if (ref) return { kind: 'ref', ref: Number(ref[1]), text };
+  const point = /^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/.exec(text);
+  if (point) return { kind: 'point', x: Number(point[1]), y: Number(point[2]) };
+  const syntax = checkSelectorSyntax(text);
+  if (syntax) fromTargetError(syntax);
+  if (text.startsWith('text="') && text.endsWith('"') && text.length >= 7) {
+    return { kind: 'spec', spec: { kind: 'exact', value: text.slice(6, -1) } };
+  }
+  if (text.startsWith('text=')) return { kind: 'spec', spec: { kind: 'text', value: text.slice(5) } };
+  if (text.startsWith('xpath=')) return { kind: 'spec', spec: { kind: 'xpath', value: text.slice(6) } };
+  if (text.startsWith('css=')) return { kind: 'spec', spec: { kind: 'css', value: text.slice(4) } };
+  return { kind: 'spec', spec: { kind: 'css', value: text } };
+}
+
+export interface Resolved {
+  point: { x: number; y: number };
+  desc: string;
+  target: string;
+  frameId?: string;
+  sessionId?: string;
+  objectId?: string;
+  disabled: boolean;
+  tag: string;
+  inFrame: boolean;
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+export class Engine {
+  readonly broker: BrokerClient;
+  private readonly tabs = new Map<number, TabState>();
+  private seq = 0;
+  private readonly waiters = new Set<() => void>();
+
+  constructor(broker: BrokerClient) {
+    this.broker = broker;
+    broker.on('event', (event) => this.onEvent(event));
+  }
+
+  tab(tabId: number): TabState {
+    let state = this.tabs.get(tabId);
+    if (!state) {
+      state = {
+        tabId, refs: createSnapshotRefs(), net: new Map(), console: [], events: [], frameSessions: new Map(),
+        navigations: 0, sameDocument: 0, popups: [], controlChanged: 0, extra: new Map(),
+      };
+      this.tabs.set(tabId, state);
+    }
+    return state;
+  }
+
+  private onEvent(event: AgentEvent) {
+    switch (event.type) {
+      case 'cdp': this.onCdp(event.tabId, event.sessionId, event.method, event.params); break;
+      case 'debugger-attached': {
+        const state = this.tabs.get(event.tabId);
+        if (state) { state.enabled = undefined; state.frameSessions.clear(); }
+        break;
+      }
+      case 'tab-closed': this.tabs.delete(event.tabId); break;
+      case 'control': for (const wake of this.waiters) wake(); break;
+      default: break;
+    }
+  }
+
+  onControl(listener: (space: SpaceSummary) => void) {
+    this.broker.on('event', (event) => { if (event.type === 'control') listener(event.space); });
+  }
+
+  /** Resolves when the Space changes control state, for waits that stop on take over. */
+  controlSignal(): { promise: Promise<void>; dispose: () => void } {
+    let wake!: () => void;
+    const promise = new Promise<void>((resolve) => { wake = resolve; this.waiters.add(wake); });
+    return { promise, dispose: () => this.waiters.delete(wake) };
+  }
+
+  private onCdp(tabId: number, sessionId: string | undefined, method: string, params: JsonObject) {
+    const state = this.tab(tabId);
+    this.seq += 1;
+    state.events.push({ seq: this.seq, tabId, sessionId, method, params });
+    if (state.events.length > EVENT_LIMIT) state.events.shift();
+    const p = params as Record<string, any>;
+    switch (method) {
+      case 'Network.requestWillBeSent': {
+        const record: NetRecord = {
+          id: p.requestId, sessionId, method: p.request.method, url: p.request.url, type: p.type,
+          startedAt: performance.now(), startedMs: Date.now(), headers: p.request.headers, postData: p.request.postData,
+        };
+        if (p.redirectResponse) {
+          const previous = state.net.get(p.requestId);
+          if (previous) { previous.status = p.redirectResponse.status; previous.finishedAt = performance.now(); }
+          state.net.delete(p.requestId);
+          state.net.set(`${p.requestId}#${performance.now()}`, previous ?? record);
+        }
+        state.net.set(p.requestId, record);
+        while (state.net.size > NETWORK_LIMIT) state.net.delete(state.net.keys().next().value!);
+        break;
+      }
+      case 'Network.responseReceived': {
+        const record = state.net.get(p.requestId);
+        if (record) {
+          record.status = p.response.status; record.mimeType = p.response.mimeType;
+          record.responseHeaders = p.response.headers; record.respondedAt = performance.now();
+          record.type = p.type ?? record.type;
+          record.ms = Math.round(performance.now() - record.startedAt);
+        }
+        break;
+      }
+      case 'Network.loadingFinished': {
+        const record = state.net.get(p.requestId);
+        if (record) { record.finishedAt = performance.now(); record.ms ??= Math.round(record.finishedAt - record.startedAt); }
+        break;
+      }
+      case 'Network.loadingFailed': {
+        const record = state.net.get(p.requestId);
+        if (record) {
+          record.failure = p.errorText ?? 'failed'; record.finishedAt = performance.now();
+          record.ms = Math.round(record.finishedAt - record.startedAt);
+        }
+        break;
+      }
+      case 'Runtime.consoleAPICalled':
+        this.log(state, {
+          kind: 'console', level: String(p.type),
+          text: (p.args as { value?: unknown; description?: string; unserializableValue?: string }[])
+            .map((arg) => (arg.value !== undefined ? String(arg.value) : arg.description ?? arg.unserializableValue ?? '')).join(' '),
+          stack: p.stackTrace,
+        });
+        break;
+      case 'Runtime.exceptionThrown':
+        this.log(state, {
+          kind: 'exception', level: 'error',
+          text: p.exceptionDetails?.exception?.description ?? p.exceptionDetails?.text ?? 'Exception',
+          stack: p.exceptionDetails?.stackTrace, url: p.exceptionDetails?.url,
+        });
+        break;
+      case 'Log.entryAdded':
+        this.log(state, { kind: 'log', level: String(p.entry.level), text: String(p.entry.text), url: p.entry.url, stack: p.entry.stackTrace });
+        break;
+      case 'Page.frameNavigated':
+        if (!p.frame.parentId && sessionId === undefined) {
+          state.refs.clear(); state.navigations += 1;
+        }
+        break;
+      case 'Page.navigatedWithinDocument':
+        if (sessionId === undefined) state.sameDocument += 1;
+        break;
+      case 'Page.javascriptDialogOpening':
+        state.dialog = { type: p.type, message: p.message, defaultPrompt: p.defaultPrompt, url: p.url };
+        break;
+      case 'Page.javascriptDialogClosed': state.dialog = undefined; break;
+      case 'Target.attachedToTarget':
+        if (p.targetInfo?.type === 'iframe' && typeof p.sessionId === 'string') {
+          state.frameSessions.set(String(p.targetInfo.targetId), p.sessionId);
+        }
+        break;
+      case 'Target.detachedFromTarget':
+        for (const [frame, session] of state.frameSessions) if (session === p.sessionId) state.frameSessions.delete(frame);
+        break;
+      default: break;
+    }
+  }
+
+  private log(state: TabState, entry: Omit<ConsoleEntry, 'seq'>) {
+    this.seq += 1;
+    state.console.push({ seq: this.seq, ...entry });
+    if (state.console.length > CONSOLE_LIMIT) state.console.shift();
+  }
+
+  async cdp<T = any>(tabId: number, method: string, params: JsonObject = {}, sessionId?: string, deadlineMs?: number): Promise<T> {
+    return this.broker.request<T>('cdp', { tabId, method, params, sessionId, ...(deadlineMs ? { deadlineMs } : {}) });
+  }
+
+  ensureTab(tabId: number) {
+    const state = this.tab(tabId);
+    state.enabled ??= (async () => {
+      await Promise.all(['Page', 'Network', 'Log', 'DOM'].map((domain) => this.cdp(tabId, `${domain}.enable`)));
+      await this.cdp(tabId, 'Runtime.enable');
+    })().catch((error) => { state.enabled = undefined; throw error; });
+    return state.enabled.then(() => state);
+  }
+
+  async evaluate<T = unknown>(tabId: number, code: string, options: { frameId?: string; sessionId?: string; awaitPromise?: boolean; byValue?: boolean } = {}) {
+    const reply = await this.broker.request<any>('cdp', {
+      tabId, method: 'Runtime.evaluate', frameId: options.frameId, sessionId: options.frameId ? undefined : options.sessionId, evaluate: options.byValue === false ? undefined : true,
+      params: { expression: code, returnByValue: options.byValue ?? true, awaitPromise: options.awaitPromise ?? false, objectGroup: 'bp' },
+    });
+    if (reply.exceptionDetails) {
+      const description = reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text ?? 'The page script failed.';
+      fail('BAD_REQUEST', String(description).split('\n')[0]);
+    }
+    return (options.byValue === false ? reply.result : reply.result?.value) as T;
+  }
+
+  async callOn<T = unknown>(tabId: number, objectId: string, fn: string, args: unknown[] = [], sessionId?: string, byValue = true) {
+    const reply = await this.cdp<any>(tabId, 'Runtime.callFunctionOn', {
+      objectId, functionDeclaration: fn, arguments: args.map((value) => ({ value: value as never })), returnByValue: byValue, awaitPromise: true,
+    }, sessionId);
+    if (reply.exceptionDetails) fail('BAD_REQUEST', String(reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text).split('\n')[0]);
+    return (byValue ? reply.result?.value : reply.result) as T;
+  }
+
+  async pageState(tabId: number) {
+    const info = await this.evaluate<{ url: string; title: string }>(tabId, '({url: location.href, title: document.title})');
+    return info;
+  }
+
+  async frames(tabId: number): Promise<FrameInfo[]> {
+    const state = await this.ensureTab(tabId);
+    const { frameTree } = await this.cdp<any>(tabId, 'Page.getFrameTree');
+    const out: FrameInfo[] = [];
+    const walk = (node: any, parentId?: string) => {
+      const frame = node.frame;
+      out.push({
+        frameId: frame.id, parentId, url: frame.url, name: frame.name,
+        origin: frame.securityOrigin ?? new URL(frame.url, 'about:blank').origin,
+        sessionId: state.frameSessions.get(frame.id),
+      });
+      for (const child of node.childFrames ?? []) walk(child, frame.id);
+    };
+    walk(frameTree);
+    return out;
+  }
+
+  /** The documents to search, top first, then same-origin frames, then cross-site frames. */
+  async searchOrder(tabId: number): Promise<FrameInfo[]> {
+    const all = await this.frames(tabId);
+    const [top, ...rest] = all;
+    return [top, ...rest.filter((frame) => !frame.sessionId), ...rest.filter((frame) => frame.sessionId)];
+  }
+
+  /** Offset of a frame's viewport inside the top viewport, through iframe content boxes. */
+  async frameOffset(tabId: number, frame: FrameInfo, all: FrameInfo[]): Promise<{ x: number; y: number }> {
+    let x = 0;
+    let y = 0;
+    let current: FrameInfo | undefined = frame;
+    while (current?.parentId) {
+      const parent: FrameInfo | undefined = all.find((item) => item.frameId === current!.parentId);
+      if (!parent) break;
+      const owner = await this.cdp<{ backendNodeId: number }>(tabId, 'DOM.getFrameOwner', { frameId: current.frameId }, parent.sessionId);
+      const quads = await this.cdp<{ quads: number[][] }>(tabId, 'DOM.getContentQuads', { backendNodeId: owner.backendNodeId }, parent.sessionId);
+      const quad = quads.quads[0];
+      if (!quad) break;
+      x += quad[0];
+      y += quad[1];
+      current = parent;
+    }
+    return { x, y };
+  }
+
+  async resolve(tabId: number, targetText: string, options: { force?: boolean } = {}): Promise<Resolved> {
+    const state = await this.ensureTab(tabId);
+    const parsed = parseTarget(targetText);
+    if (parsed.kind === 'point') {
+      return { point: { x: parsed.x, y: parsed.y }, desc: `point ${parsed.x},${parsed.y}`, target: targetText, disabled: false, tag: 'point', inFrame: false };
+    }
+    let objectId: string | undefined;
+    let sessionId: string | undefined;
+    let frame: FrameInfo | undefined;
+    const all = await this.frames(tabId);
+    if (parsed.kind === 'ref') {
+      const entry = state.refs.get(parsed.ref);
+      if (!entry) fromTargetError(staleRef(parsed.text));
+      sessionId = entry.sessionId || undefined;
+      try {
+        const node = await this.cdp<any>(tabId, 'DOM.resolveNode', { backendNodeId: entry.backendNodeId, objectGroup: 'bp' }, sessionId);
+        objectId = node.object?.objectId;
+        const described = await this.cdp<any>(tabId, 'DOM.describeNode', { backendNodeId: entry.backendNodeId }, sessionId);
+        frame = all.find((item) => item.frameId === described.node?.frameId) ?? (sessionId ? all.find((item) => item.sessionId === sessionId) : all[0]);
+      } catch {
+        fromTargetError(staleRef(parsed.text));
+      }
+      if (!objectId) fromTargetError(staleRef(parsed.text));
+    } else {
+      const found: { frame: FrameInfo; total: number; visible: number; info: MatchInfo[]; objectIds: string[] }[] = [];
+      for (const candidate of await this.searchOrder(tabId)) {
+        const result = await this.evaluate<any>(tabId, expression(findElements, [parsed.spec]), {
+          frameId: candidate.frameId, byValue: false,
+        }).catch((error) => {
+          if (error instanceof ProtocolFailure && /SyntaxError|XPath|not a valid selector|Evaluation|expression|is not a valid/i.test(error.message)) {
+            fail('BAD_REQUEST', `${targetText} is not a valid target: ${error.message}`);
+          }
+          return undefined;
+        });
+        if (!result?.objectId) { continue; }
+        const meta = await this.callOn<{ total: number; visibleCount: number; info: MatchInfo[] }>(
+          tabId, result.objectId, 'function(){ return { total: this.total, visibleCount: this.visibleCount, info: this.info }; }', [], candidate.sessionId);
+        if (!meta.total) continue;
+        const props = await this.cdp<any>(tabId, 'Runtime.getProperties', { objectId: result.objectId, ownProperties: true }, candidate.sessionId);
+        const objectIds = (props.result as any[]).filter((item) => /^\d+$/.test(item.name)).sort((a, b) => a.name - b.name)
+          .map((item) => item.value.objectId as string);
+        found.push({ frame: candidate, total: meta.total, visible: meta.visibleCount, info: meta.info, objectIds });
+      }
+      const withVisible = found.filter((item) => item.visible > 0);
+      const pool = withVisible.length ? withVisible : found;
+      const total = pool.reduce((sum, item) => sum + (withVisible.length ? item.visible : item.total), 0);
+      if (!total) fromTargetError(notFoundTarget(targetText));
+      if (total > 1) {
+        const candidates = pool.flatMap((item) => item.info.filter((info) => !withVisible.length || info.visible));
+        const sized = candidates.length >= total ? candidates : [...candidates, ...Array.from({ length: total - candidates.length }, () => ({ role: 'element', field: false, password: false, containsField: false, visible: true }))];
+        fromTargetError(ambiguousTarget(targetText, sized));
+      }
+      const hit = pool[0];
+      const index = withVisible.length ? hit.info.findIndex((info) => info.visible) : 0;
+      objectId = hit.objectIds[index];
+      frame = hit.frame;
+      sessionId = hit.frame.sessionId;
+    }
+    const check = await this.callOn<Actionable>(tabId, objectId!, declaration(actionability), [options.force ?? false], sessionId)
+      .catch((): undefined => undefined);
+    if (!check || check.removed) fromTargetError(removedTarget());
+    if (check.coveredBy) fromTargetError(coveredTarget(check.coveredBy));
+    const offset = frame ? await this.frameOffset(tabId, frame, all) : { x: 0, y: 0 };
+    return {
+      point: { x: check.x + offset.x, y: check.y + offset.y }, desc: check.desc, target: targetText, frameId: frame?.frameId,
+      sessionId, objectId, disabled: check.disabled, tag: check.tag, inFrame: check.inFrame || !!frame?.parentId,
+    };
+  }
+
+  async snapshotText(tabId: number, options: { scope: 'viewport' | 'full_page'; maxLines?: number; root?: string }) {
+    const state = await this.ensureTab(tabId);
+    const all = await this.frames(tabId);
+    const metrics = await this.cdp<any>(tabId, 'Page.getLayoutMetrics');
+    const viewport = metrics.cssVisualViewport ?? metrics.visualViewport;
+    const documents: SnapshotDocument[] = [];
+    const page = await this.pageState(tabId);
+
+    let rootHandle: string | undefined = options.root;
+    const frameDocs = await Promise.all(all.map(async (frame, index) => {
+      const sessionId = frame.sessionId;
+      const topLevelOfSession = index === 0 || !!sessionId;
+      const ax = await this.cdp<any>(tabId, 'Accessibility.getFullAXTree', topLevelOfSession && !sessionId ? {} : { frameId: frame.frameId }, sessionId)
+        .catch(() => ({ nodes: [] }));
+      const snap = await this.cdp<any>(tabId, 'DOMSnapshot.captureSnapshot', { computedStyles: [], includeDOMRects: true }, sessionId)
+        .catch(() => undefined);
+      return { frame, ax, snap, sessionId };
+    }));
+
+    const ownerOf = new Map<string, { backendNodeId: number; sessionId: string }>();
+    await Promise.all(all.filter((frame) => frame.parentId).map(async (frame) => {
+      const parent = all.find((item) => item.frameId === frame.parentId);
+      try {
+        const owner = await this.cdp<{ backendNodeId: number }>(tabId, 'DOM.getFrameOwner', { frameId: frame.frameId }, parent?.sessionId);
+        ownerOf.set(frame.frameId, { backendNodeId: owner.backendNodeId, sessionId: parent?.sessionId ?? '' });
+      } catch { /* the frame is going away */ }
+    }));
+
+    const inViewportByOwner = new Map<string, boolean>();
+    for (const { frame, ax, snap, sessionId } of frameDocs) {
+      const dom = new Map<number, DomInfo>();
+      if (snap) {
+        const strings: string[] = snap.strings;
+        const docs: any[] = snap.documents;
+        const docIndex = Math.max(0, docs.findIndex((doc, i) => (i === 0 && !frame.parentId) || (frame.parentId && strings[doc.frameId] === frame.frameId)));
+        const doc = docs[docIndex] ?? docs[0];
+        if (doc) {
+          const layout = new Map<number, number[]>();
+          doc.layout.nodeIndex.forEach((nodeIndex: number, i: number) => layout.set(nodeIndex, doc.layout.bounds[i]));
+          const overlays = new Set<number>();
+          const nodes = doc.nodes;
+          for (let i = 0; i < nodes.backendNodeId.length; i += 1) {
+            const name = strings[nodes.nodeName[i]];
+            const parent = nodes.parentIndex[i];
+            if (name === 'BROWSER-PACT-OVERLAY' || overlays.has(parent)) overlays.add(i);
+            const attrs: Record<string, string> = {};
+            const pairs: number[] = nodes.attributes[i] ?? [];
+            for (let k = 0; k < pairs.length; k += 2) attrs[strings[pairs[k]]] = strings[pairs[k + 1]];
+            const bounds = layout.get(i);
+            let inViewport = false;
+            if (bounds) {
+              const [bx, by, bw, bh] = bounds;
+              const sx = doc.scrollOffsetX ?? 0;
+              const sy = doc.scrollOffsetY ?? 0;
+              const vw = frame.parentId ? Number.POSITIVE_INFINITY : viewport.clientWidth;
+              const vh = frame.parentId ? Number.POSITIVE_INFINITY : viewport.clientHeight;
+              inViewport = bx + bw > sx && bx < sx + vw && by + bh > sy && by < sy + vh;
+            }
+            dom.set(nodes.backendNodeId[i], { attributes: attrs, inViewport, overlay: overlays.has(i) });
+          }
+        }
+      }
+      const owner = ownerOf.get(frame.frameId);
+      const parentDoc = owner ? { ...owner } : undefined;
+      documents.push({
+        sessionId: sessionId ?? '',
+        nodes: ax.nodes ?? [],
+        dom,
+        ...(parentDoc ? { ownerBackendNodeId: parentDoc.backendNodeId, ownerSessionId: parentDoc.sessionId } : {}),
+      });
+    }
+    // Content of an iframe is in view when the iframe is.
+    const topDocs = documents;
+    for (const doc of topDocs) {
+      if (doc.ownerBackendNodeId === undefined) continue;
+      const parent = topDocs.find((item) => (item.sessionId ?? '') === (doc.ownerSessionId ?? '') && item.dom?.has(doc.ownerBackendNodeId!));
+      const inside = parent?.dom?.get(doc.ownerBackendNodeId)?.inViewport ?? true;
+      for (const info of doc.dom?.values() ?? []) info.inViewport = inside;
+    }
+    void inViewportByOwner;
+
+    if (rootHandle !== undefined && !/^@\d+$/.test(rootHandle)) {
+      rootHandle = await this.rootRef(tabId, state, rootHandle);
+    }
+    return buildSnapshot({ url: page.url, title: page.title, documents }, {
+      scope: options.scope, refs: state.refs, maxLines: options.maxLines, root: rootHandle,
+    });
+  }
+
+  /** Turns a `root` selector into a ref by allocating one for the element. */
+  private async rootRef(tabId: number, state: TabState, root: string): Promise<string> {
+    let selector = root;
+    if (root === 'main') {
+      for (const query of ['main', '[role=main]']) {
+        const found = await this.evaluate<boolean>(tabId, `(() => { const e = document.querySelector(${JSON.stringify(query)}); return !!e && e.getClientRects().length > 0; })()`);
+        if (found) { selector = query; break; }
+      }
+      if (selector === 'main') selector = 'main, [role=main]';
+    }
+    const resolved = await this.resolve(tabId, selector, { force: true }).catch((error) => { throw error; });
+    const described = await this.cdp<any>(tabId, 'DOM.describeNode', { objectId: resolved.objectId! }, resolved.sessionId);
+    const backendNodeId = described.node.backendNodeId as number;
+    return `@${state.refs.allocate(resolved.sessionId ?? '', backendNodeId, described.node.nodeName?.toLowerCase() ?? 'element', '')}`;
+  }
+
+  async inputBatch(tabId: number, steps: InputStep[], label?: string, deadlineMs?: number) {
+    return this.broker.request<{ dispatched: number }>('input.batch', { tabId, steps, label, deadlineMs }, (deadlineMs ?? 10_000) + 8_000);
+  }
+
+  async sleep(ms: number, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    await sleep(ms);
+  }
+
+  /** Requests that have started and not finished, counted finished 150 ms after their response. */
+  inFlight(state: TabState): number {
+    const now = performance.now();
+    let count = 0;
+    for (const record of state.net.values()) {
+      if (record.finishedAt !== undefined || record.failure !== undefined) continue;
+      if (record.respondedAt !== undefined && now - record.respondedAt >= IN_FLIGHT_GRACE_MS) continue;
+      if (/^(data|blob):/.test(record.url) || record.type === 'WebSocket' || record.type === 'EventSource') continue;
+      count += 1;
+    }
+    return count;
+  }
+
+  requestSummary(state: TabState, since: number) {
+    return summarizeRequests([...state.net.values()], { startedAt: since });
+  }
+
+  state(tabId: number) { return this.tab(tabId); }
+
+  elementState = elementState;
+  focusElement = focusElement;
+  focusDeps = focusDeps;
+  mask<T>(value: T): T { return maskCredentials(value as never) as T; }
+}

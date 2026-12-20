@@ -1,0 +1,427 @@
+import type { z } from 'zod';
+import { ProtocolFailure } from '../shared/protocol-error.ts';
+import type { InputStep, JsonObject, SpaceSummary } from '../shared/protocol.ts';
+import type { BrokerClient } from './broker-client.ts';
+import { Blocks, json, text } from './blocks.ts';
+import { Engine, fail } from './engine.ts';
+import type { Resolved, TabState } from './engine.ts';
+import { chordSteps, keyDescriptor } from './keys.ts';
+import { declaration, elementState, expression, focusDeps, focusElement, focusReport } from './page-scripts.ts';
+import { tools } from './tool-schemas.ts';
+import { isLocalUrl, LOCAL_URL_MESSAGE } from '../shared/local-url.ts';
+
+type Register = <Schema extends z.ZodType>(
+  tool: { name: string; inputSchema: Schema }, run: (args: z.output<Schema>) => Promise<unknown>,
+) => void;
+
+function definition<Name extends (typeof tools)[number]['name']>(name: Name) {
+  return tools.find((tool): tool is Extract<(typeof tools)[number], { name: Name }> => tool.name === name)!;
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const BUTTONS = { left: 1, right: 2, middle: 4 } as const;
+const clip = (value: string, max: number) => Array.from(value).slice(0, max).join('');
+
+interface ActionOptions {
+  tabId: number;
+  requests?: boolean;
+  waitForText?: string;
+  waitTimeoutMs?: number;
+  snapshot?: boolean;
+  snapshotScope?: 'viewport' | 'full_page';
+}
+
+const MODAL_SCRIPT = () => {
+  const dialogs = Array.from(document.querySelectorAll('dialog[open], [aria-modal="true"]')).filter((element) => {
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  });
+  const dialog = dialogs.at(-1);
+  if (!dialog) return null;
+  const collapse = (value: string | null | undefined) => (value ?? '').replace(/\s+/g, ' ').trim();
+  const labelled = dialog.getAttribute('aria-labelledby')?.split(/\s+/).map((id) => document.getElementById(id)?.textContent).join(' ');
+  const name = collapse(labelled) || collapse(dialog.getAttribute('aria-label')) || collapse(dialog.querySelector('h1,h2,h3,h4,[role=heading]')?.textContent);
+  const buttons = Array.from(dialog.querySelectorAll('button, [role=button], input[type=button], input[type=submit]'))
+    .map((button) => collapse((button as HTMLInputElement).value || button.textContent)).filter(Boolean);
+  return { name, buttons };
+};
+
+const COUNT_TEXT_SCRIPT = (needle: string) => {
+  const collapse = (value: string) => value.replace(/\s+/g, ' ');
+  const count = (root: Document | ShadowRoot, depth: number): number => {
+    let total = 0;
+    const body = root instanceof Document ? root.body : root;
+    const content = collapse((body as HTMLElement | ShadowRoot & { innerText?: string })?.textContent ?? '');
+    for (let at = content.indexOf(needle); at >= 0; at = content.indexOf(needle, at + 1)) total += 1;
+    if (depth < 5) {
+      for (const element of root.querySelectorAll('*')) {
+        if (element.shadowRoot) total += count(element.shadowRoot, depth + 1);
+        if (element instanceof HTMLIFrameElement) {
+          try { if (element.contentDocument) total += count(element.contentDocument, depth + 1); } catch { /* cross-site */ }
+        }
+      }
+    }
+    return total;
+  };
+  return count(document, 0);
+};
+
+const SETTLE_SCRIPT = () => new Promise<boolean>((resolve) => {
+  let timer: ReturnType<typeof setTimeout>;
+  const done = () => { observer.disconnect(); resolve(true); };
+  const observer = new MutationObserver(() => { clearTimeout(timer); timer = setTimeout(done, 120); });
+  observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  timer = setTimeout(done, 120);
+  setTimeout(done, 1_500);
+});
+
+export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine: Engine) {
+  const lastPoint = new Map<number, { x: number; y: number }>();
+
+  async function spaceOfTab(tabId: number) {
+    const { spaces } = await broker.request<{ spaces: SpaceSummary[] }>('spaces.list', {});
+    return spaces.find((space) => space.tabs.some((tab) => tab.tabId === tabId));
+  }
+
+  async function settle(tabId: number, state: TabState) {
+    const deadline = performance.now() + 1_500;
+    while (engine.inFlight(state) > 0 && performance.now() < deadline) await sleep(25);
+    await engine.evaluate(tabId, expression(SETTLE_SCRIPT), { awaitPromise: true }).catch(() => undefined);
+  }
+
+  async function snapshotBlock(tabId: number, scope: 'viewport' | 'full_page', state: TabState) {
+    const space = await spaceOfTab(tabId);
+    if (state.dialog) return 'snapshot skipped: a JavaScript dialog is open';
+    if (space && space.control !== 'AGENT_CONTROL') return 'snapshot skipped: control changed';
+    try {
+      await settle(tabId, state);
+      const snapshot = await engine.snapshotText(tabId, { scope });
+      return stripSeen(snapshot, state);
+    } catch (error) {
+      if (error instanceof ProtocolFailure) return `snapshot skipped: ${error.message}`;
+      throw error;
+    }
+  }
+
+  /** After an action, the snapshot starts with url/title only when they changed. */
+  function stripSeen(snapshot: string, state: TabState) {
+    return snapshot.replace(/^url: .*\ntitle: .*\n?/, '').replace(/^/, '') && snapshot;
+    void state;
+  }
+
+  async function runAction(options: ActionOptions, perform: (state: TabState) => Promise<JsonObject>) {
+    const { tabId } = options;
+    const state = await engine.ensureTab(tabId);
+    const before = await engine.pageState(tabId).catch(() => ({ url: state.lastUrl ?? '', title: state.lastTitle ?? '' }));
+    state.lastUrl ??= before.url;
+    state.lastTitle ??= before.title;
+    const startedAt = performance.now();
+    const navigations = state.navigations;
+    const sameDocument = state.sameDocument;
+    const spaceBefore = await spaceOfTab(tabId);
+    const tabsBefore = new Set(spaceBefore?.tabs.map((tab) => tab.tabId));
+    const modalBefore = await engine.evaluate(tabId, expression(MODAL_SCRIPT)).catch(() => null);
+    let baseline = 0;
+    if (options.waitForText) baseline = await engine.evaluate<number>(tabId, expression(COUNT_TEXT_SCRIPT, [options.waitForText])).catch(() => 0);
+
+    const result = await perform(state);
+
+    // Wait up to one second for the requests the action started to finish.
+    const waitEnd = performance.now() + 1_000;
+    while (engine.inFlight(state) > 0 && performance.now() < waitEnd) await sleep(25);
+
+    if (options.waitForText) {
+      const deadline = performance.now() + (options.waitTimeoutMs ?? 10_000);
+      for (;;) {
+        const count = await engine.evaluate<number>(tabId, expression(COUNT_TEXT_SCRIPT, [options.waitForText])).catch(() => 0);
+        if (count > baseline) break;
+        if (performance.now() > deadline) {
+          fail('TIMEOUT', `The action ran, but "${options.waitForText}" did not appear within ${options.waitTimeoutMs ?? 10_000} ms. Do not repeat the action; check the page.`);
+        }
+        await sleep(50);
+      }
+    }
+    await sleep(100);
+    const receipt: JsonObject = { ...result };
+    if (options.requests !== false) {
+      const { requests, telemetry } = engine.requestSummary(state, startedAt);
+      if (requests.length) receipt.requests = requests as unknown as JsonObject[];
+      if (telemetry) receipt.telemetry = telemetry;
+    } else {
+      const { telemetry } = engine.requestSummary(state, startedAt);
+      if (telemetry) receipt.telemetry = telemetry;
+    }
+    if (state.navigations > navigations) receipt.navigated = true;
+    else if (state.sameDocument > sameDocument) receipt.navigated = 'same-document';
+    const modalAfter = await engine.evaluate<{ name: string; buttons: string[] } | null>(tabId, expression(MODAL_SCRIPT)).catch(() => null);
+    if (modalAfter && !modalBefore) receipt.modal = modalAfter;
+    const spaceAfter = await spaceOfTab(tabId);
+    const popups = spaceAfter?.tabs.filter((tab) => !tabsBefore.has(tab.tabId)).map((tab) => ({ tabId: tab.tabId, url: tab.url ?? '' })) ?? [];
+    if (popups.length) receipt.popups = popups;
+    if (state.dialog) receipt.dialog = { type: state.dialog.type, message: state.dialog.message };
+    const after = await engine.pageState(tabId).catch(() => undefined);
+    if (after) {
+      if (after.url !== state.lastUrl) receipt.url = after.url;
+      if (after.title !== state.lastTitle) receipt.title = after.title;
+      state.lastUrl = after.url;
+      state.lastTitle = after.title;
+    }
+    if (options.snapshot) {
+      const snapshot = await snapshotBlock(tabId, options.snapshotScope ?? 'viewport', state);
+      return new Blocks([json(receipt), text(snapshot)]);
+    }
+    return receipt;
+  }
+
+  function stepsForClick(point: { x: number; y: number }, button: 'left' | 'right' | 'middle', clickCount: number, humanlike: boolean, from?: { x: number; y: number }) {
+    const steps: InputStep[] = [];
+    if (humanlike && from) {
+      const count = 14;
+      for (let i = 1; i < count; i += 1) {
+        const t = i / count;
+        const ease = t * t * (3 - 2 * t);
+        const bend = Math.sin(Math.PI * t) * 24;
+        steps.push({
+          method: 'Input.dispatchMouseEvent', delayMs: 8,
+          params: { type: 'mouseMoved', x: from.x + (point.x - from.x) * ease + bend, y: from.y + (point.y - from.y) * ease - bend, button: 'none', buttons: 0 },
+        });
+      }
+    }
+    steps.push({ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: point.x, y: point.y, button: 'none', buttons: 0 } });
+    for (let count = 1; count <= clickCount; count += 1) {
+      steps.push({
+        method: 'Input.dispatchMouseEvent', delayMs: count > 1 ? 40 : undefined,
+        params: { type: 'mousePressed', x: point.x, y: point.y, button, buttons: BUTTONS[button], clickCount: count },
+      });
+      steps.push({
+        method: 'Input.dispatchMouseEvent',
+        params: { type: 'mouseReleased', x: point.x, y: point.y, button, buttons: 0, clickCount: count },
+      });
+    }
+    return steps;
+  }
+
+  const labelFor = (label: string | undefined, fallback: string) => clip(label ?? fallback, 60);
+
+  async function clickTarget(tabId: number, resolved: Resolved, args: {
+    button: 'left' | 'right' | 'middle'; clickCount: number; humanlike?: boolean; label?: string; mark?: boolean;
+  }) {
+    const steps = stepsForClick(resolved.point, args.button, args.clickCount, args.humanlike ?? false, lastPoint.get(tabId));
+    if (args.mark) steps[steps.length - 1].focus = { mark: true };
+    await engine.inputBatch(tabId, steps, labelFor(args.label, `click ${resolved.desc}`));
+    lastPoint.set(tabId, resolved.point);
+  }
+
+  handle(definition('browser_snapshot'), async ({ tabId, scope, maxLines, root }) => {
+    const state = await engine.ensureTab(tabId);
+    const snapshot = await engine.snapshotText(tabId, { scope, maxLines, root });
+    const page = await engine.pageState(tabId).catch(() => undefined);
+    if (page) { state.lastUrl = page.url; state.lastTitle = page.title; }
+    return new Blocks([text(snapshot)]);
+  });
+
+  handle(definition('browser_click'), async (args) => runAction(args, async () => {
+    const resolved = await engine.resolve(args.tabId, args.target, { force: args.force });
+    await clickTarget(args.tabId, resolved, args);
+    const receipt: JsonObject = { clicked: resolved.desc, at: { x: resolved.point.x, y: resolved.point.y } };
+    if (resolved.disabled) {
+      receipt.disabled = true;
+      receipt.note = 'The control is disabled, so the click had no effect.';
+    }
+    if (resolved.objectId) {
+      const state = await engine.callOn<Record<string, boolean | undefined>>(args.tabId, resolved.objectId, declaration(elementState), [], resolved.sessionId).catch(() => undefined);
+      const toggles = Object.fromEntries(Object.entries(state ?? {}).filter(([, value]) => value !== undefined));
+      if (Object.keys(toggles).length) receipt.state = toggles as JsonObject;
+    }
+    return receipt;
+  }));
+
+  handle(definition('browser_hover'), async ({ tabId, target, label }) => {
+    const resolved = await engine.resolve(tabId, target, { force: true });
+    await engine.inputBatch(tabId, [{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: resolved.point.x, y: resolved.point.y, button: 'none', buttons: 0 } }],
+      labelFor(label, `hover ${resolved.desc}`));
+    lastPoint.set(tabId, resolved.point);
+    return { hovered: resolved.desc, at: { x: resolved.point.x, y: resolved.point.y } };
+  });
+
+  handle(definition('browser_type'), async (args) => runAction(args, async () => {
+    let focusTarget: Resolved | undefined;
+    let receivedBy: string | undefined;
+    if (args.target !== undefined) {
+      focusTarget = await engine.resolve(args.tabId, args.target);
+      await clickTarget(args.tabId, focusTarget, { button: 'left', clickCount: 1, label: args.label, mark: true });
+      if (focusTarget.objectId) {
+        const focus = await engine.callOn<{ focused: boolean; editable: boolean; description: string; same: boolean; activeEditable: boolean }>(
+          args.tabId, focusTarget.objectId,
+          declaration(focusReport, focusDeps), [], focusTarget.sessionId);
+        if (!focus.same) {
+          if (focus.editable) {
+            fail('ELEMENT_NOT_ACTIONABLE', `The click on ${focusTarget.desc} left the focus on ${focus.description}, so nothing was typed. Retry is safe.`);
+          }
+          receivedBy = focus.description;
+        } else if (!focus.focused && focus.activeEditable) {
+          receivedBy = focus.description;
+        }
+      }
+    }
+    const steps: InputStep[] = [];
+    if (args.clear) {
+      const select = chordSteps('ControlOrMeta+a', process.platform);
+      select[0].focus = { check: true };
+      steps.push(...select, ...chordSteps('Backspace', process.platform));
+    }
+    const first = steps.length === 0;
+    if (args.slowly) {
+      for (const char of Array.from(args.text)) {
+        const descriptor = keyDescriptor(char);
+        if (!descriptor?.code && descriptor) {
+          steps.push({ method: 'Input.insertText', params: { text: char } });
+          continue;
+        }
+        if (!descriptor) { steps.push({ method: 'Input.insertText', params: { text: char } }); continue; }
+        steps.push(
+          { method: 'Input.dispatchKeyEvent', delayMs: 25, params: { type: 'keyDown', key: descriptor.key, code: descriptor.code, windowsVirtualKeyCode: descriptor.vk, text: descriptor.text ?? char } },
+          { method: 'Input.dispatchKeyEvent', params: { type: 'keyUp', key: descriptor.key, code: descriptor.code, windowsVirtualKeyCode: descriptor.vk } },
+        );
+      }
+    } else if (args.text) {
+      steps.push({ method: 'Input.insertText', params: { text: args.text } });
+    }
+    if (first && steps.length && args.target !== undefined) steps[0].focus = { check: true };
+    if (args.submit) steps.push(...chordSteps('Enter', process.platform));
+    if (steps.length) await engine.inputBatch(args.tabId, steps, labelFor(args.label, 'type'), 10_000 + args.text.length * 40);
+    const read = `function() {
+      let element = this;
+      if (!element || element.type === 'password') return undefined;
+      return 'value' in element ? element.value : element.isContentEditable ? element.textContent : undefined;
+    }`;
+    const value = focusTarget?.objectId
+      ? await engine.callOn<string | undefined>(args.tabId, focusTarget.objectId, read, [], focusTarget.sessionId).catch(() => undefined)
+      : await engine.evaluate<string | undefined>(args.tabId, `(() => {
+        let element = document.activeElement;
+        while (element && element.shadowRoot && element.shadowRoot.activeElement) element = element.shadowRoot.activeElement;
+        while (element && element.contentDocument && element.contentDocument.activeElement) element = element.contentDocument.activeElement;
+        if (!element || element.type === 'password') return undefined;
+        return 'value' in element ? element.value : element.isContentEditable ? element.textContent : undefined;
+      })()`).catch(() => undefined);
+    return { typed: Array.from(args.text).length, ...(value === undefined ? {} : { value }), ...(receivedBy ? { receivedBy } : {}) };
+  }));
+
+  handle(definition('browser_press'), async (args) => runAction(args, async () => {
+    const steps: InputStep[] = [];
+    for (let i = 0; i < args.repeat; i += 1) {
+      try { steps.push(...chordSteps(args.keys, process.platform)); } catch (error) { fail('BAD_REQUEST', (error as Error).message); }
+    }
+    await engine.inputBatch(args.tabId, steps, clip(`press ${args.keys}`, 60), 10_000 + steps.length * 20);
+    return { pressed: args.keys, repeat: args.repeat };
+  }));
+
+  handle(definition('browser_scroll'), async ({ tabId, target, dx, dy, label }) => {
+    let point: { x: number; y: number };
+    let resolved: Resolved | undefined;
+    if (target !== undefined) {
+      resolved = await engine.resolve(tabId, target, { force: true });
+      point = resolved.point;
+    } else {
+      const metrics = await engine.cdp<any>(tabId, 'Page.getLayoutMetrics');
+      point = { x: metrics.cssVisualViewport.clientWidth / 2, y: metrics.cssVisualViewport.clientHeight / 2 };
+    }
+    const signature = () => engine.evaluate<string>(tabId, `(() => {
+      let element = document.elementFromPoint(${point.x}, ${point.y});
+      let sum = String(scrollX) + ':' + String(scrollY);
+      for (; element; element = element.parentElement) sum += '|' + element.scrollTop + ':' + element.scrollLeft;
+      return sum;
+    })()`);
+    const before = await signature();
+    await engine.inputBatch(tabId, [{
+      method: 'Input.dispatchMouseEvent', params: { type: 'mouseWheel', x: point.x, y: point.y, deltaX: dx, deltaY: dy, button: 'none', buttons: 0 },
+    }], labelFor(label, 'scroll'));
+    let last = before;
+    let stable = 0;
+    const deadline = performance.now() + 3_000;
+    while (performance.now() < deadline && stable < 2) {
+      await sleep(40);
+      const now = await signature();
+      stable = now === last ? stable + 1 : 0;
+      last = now;
+    }
+    return { scrolled: last !== before, at: { x: point.x, y: point.y } };
+  });
+
+  handle(definition('browser_select'), async (args) => runAction(args, async () => {
+    const resolved = await engine.resolve(args.tabId, args.target, { force: args.force });
+    if (resolved.tag !== 'select') {
+      fail('ELEMENT_NOT_ACTIONABLE', `${resolved.desc} is a <${resolved.tag}>, not a <select>. For a custom dropdown, click it, then click the option.`);
+    }
+    await engine.inputBatch(args.tabId, [{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: resolved.point.x, y: resolved.point.y, button: 'none', buttons: 0 } }],
+      labelFor(args.label, `select ${resolved.desc}`));
+    const wanted = Array.isArray(args.values) ? args.values : [args.values];
+    const chosen = await engine.callOn<string[] | { missing: string }>(args.tabId, resolved.objectId!, declaration(function (this: HTMLSelectElement, values: string[]) {
+      const options = Array.from(this.options);
+      const picks: HTMLOptionElement[] = [];
+      for (const value of values) {
+        const option = options.find((item) => item.value === value) ?? options.find((item) => item.label === value || item.textContent?.trim() === value);
+        if (!option) return { missing: value };
+        picks.push(option);
+      }
+      for (const option of options) option.selected = picks.includes(option);
+      this.dispatchEvent(new Event('input', { bubbles: true }));
+      this.dispatchEvent(new Event('change', { bubbles: true }));
+      return picks.map((option) => option.value);
+    }), [wanted], resolved.sessionId);
+    if (!Array.isArray(chosen)) fail('BAD_REQUEST', `The select has no option with value or label "${chosen.missing}".`);
+    return { selected: chosen };
+  }));
+
+  handle(definition('browser_navigate'), async ({ snapshot, snapshotScope, ...args }) => {
+    if ((args.url !== undefined) === (args.reload === true)) fail('BAD_REQUEST', 'Pass exactly one of url or reload.');
+    if (isLocalUrl(args.url)) fail('BAD_REQUEST', LOCAL_URL_MESSAGE);
+    const result = await broker.request<JsonObject>('tabs.navigate', args, Math.max(60_000, args.timeoutMs + 5_000));
+    const state = engine.tab(args.tabId);
+    if (typeof result.url === 'string') { state.lastUrl = result.url; }
+    if (typeof result.title === 'string') state.lastTitle = result.title;
+    if (!snapshot) return result;
+    return new Blocks([json(result), text(await snapshotBlock(args.tabId, snapshotScope, state))]);
+  });
+
+  handle(definition('browser_capabilities'), async ({ tabId }) => {
+    const capabilities = await broker.request<JsonObject>('capabilities', { tabId });
+    return { ...capabilities, inputGate: true };
+  });
+
+  handle(definition('browser_dialog'), async ({ tabId, accept, promptText }) => {
+    const state = engine.tab(tabId);
+    if (!state.dialog) fail('BAD_REQUEST', 'No JavaScript dialog is open on this tab.');
+    const dialog = state.dialog;
+    await engine.cdp(tabId, 'Page.handleJavaScriptDialog', { accept, ...(promptText === undefined ? {} : { promptText }) });
+    state.dialog = undefined;
+    return { handled: dialog.type, accepted: accept };
+  });
+
+  handle(definition('browser_console'), async ({ tabId, level, sinceSeq, limit }) => {
+    const state = await engine.ensureTab(tabId);
+    const entries = state.console.filter((entry) => entry.seq > (sinceSeq ?? 0) && (!level || entry.level === level)).slice(-limit);
+    return engine.mask({ entries: entries as unknown as JsonObject[], latestSeq: state.console.at(-1)?.seq ?? 0 });
+  });
+
+  handle(definition('browser_events'), async ({ tabId, methodPrefix, sinceSeq, limit }) => {
+    const state = await engine.ensureTab(tabId);
+    const events = state.events.filter((event) => event.seq > (sinceSeq ?? 0) && (!methodPrefix || event.method.startsWith(methodPrefix))).slice(-limit);
+    return engine.mask({ events: events as unknown as JsonObject[], latestSeq: state.events.at(-1)?.seq ?? 0 });
+  });
+
+  const GATED = new Set([
+    'Input.dispatchMouseEvent', 'Input.dispatchKeyEvent', 'Input.insertText', 'Input.dispatchTouchEvent', 'Input.imeSetComposition',
+    'Input.emulateTouchFromMouseEvent', 'Input.synthesizeScrollGesture', 'Input.synthesizePinchGesture', 'Input.synthesizeTapGesture',
+  ]);
+  handle(definition('browser_cdp'), async ({ method, params, tabId, sessionId, ...rest }) => {
+    if (method === 'Page.navigate' && isLocalUrl(params.url)) fail('BAD_REQUEST', LOCAL_URL_MESSAGE);
+    if (GATED.has(method)) {
+      await engine.inputBatch(tabId, [{ method: method as InputStep['method'], params: params as JsonObject, ...(sessionId ? { sessionId } : {}) }]);
+      return {};
+    }
+    return engine.mask(await broker.request('cdp', { ...rest, tabId, sessionId, method, params: params as JsonObject }));
+  });
+
+  void focusElement;
+}

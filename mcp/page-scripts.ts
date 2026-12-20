@@ -1,0 +1,195 @@
+// Page-side functions. Each is stringified and run in a page, so it must be self-contained.
+import { checkTypingFocus, describeElement, findFocusedElement, isEditable } from '../shared/focus.ts';
+
+export type TargetSpec = { kind: 'text' | 'exact' | 'xpath' | 'css'; value: string };
+
+export interface MatchInfo {
+  role: string;
+  ariaLabel?: string;
+  text?: string;
+  field: boolean;
+  password: boolean;
+  containsField: boolean;
+  visible: boolean;
+}
+
+/** Finds elements for a target in one document. Returns an array with `info`, `total` and `visibleCount` expandos. */
+export function findElements(spec: TargetSpec) {
+  const collapse = (value: string) => value.replace(/\s+/g, ' ').trim();
+  const roots: (Document | ShadowRoot)[] = [document];
+  const all: Element[] = [];
+  for (let index = 0; index < roots.length && index < 50; index += 1) {
+    for (const element of roots[index].querySelectorAll('*')) {
+      all.push(element);
+      if (element.shadowRoot) roots.push(element.shadowRoot);
+    }
+  }
+  const isVisible = (element: Element) => {
+    const rect = element.getBoundingClientRect();
+    if (!rect.width || !rect.height) return false;
+    const style = getComputedStyle(element);
+    return style.visibility === 'visible' && style.display !== 'none' && Number(style.opacity) !== 0;
+  };
+  let found: Element[] = [];
+  if (spec.kind === 'css') {
+    for (const root of roots) found.push(...root.querySelectorAll(spec.value));
+  } else if (spec.kind === 'xpath') {
+    const result = document.evaluate(spec.value, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+    for (let i = 0; i < result.snapshotLength; i += 1) {
+      const node = result.snapshotItem(i);
+      if (node instanceof Element) found.push(node);
+    }
+  } else {
+    const exact = spec.kind === 'exact';
+    const wanted = exact ? spec.value : collapse(spec.value).toLowerCase();
+    const matchesText = (value: string | null | undefined) => {
+      if (!value) return false;
+      const text = collapse(value);
+      return exact ? text === wanted : text.toLowerCase().includes(wanted);
+    };
+    const own = (element: Element) => collapse(Array.from(element.childNodes)
+      .filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent ?? '').join(' '));
+    const texts = (element: Element) => {
+      const values = [own(element), element.getAttribute('aria-label')];
+      if (element instanceof HTMLInputElement && element.type !== 'password') values.push(element.value, element.placeholder);
+      else if (element instanceof HTMLTextAreaElement) values.push(element.value, element.placeholder);
+      return values;
+    };
+    const hits = all.filter((element) => !/^(script|style|noscript|template)$/i.test(element.localName)
+      && texts(element).some(matchesText));
+    const controlOf = (element: Element) =>
+      element.closest('button, a[href], [role="button"], [role="link"], [role="menuitem"], [role="tab"], label, summary') ?? element;
+    const seen = new Set<Element>();
+    for (const hit of hits) {
+      const control = controlOf(hit);
+      if (!seen.has(control)) { seen.add(control); found.push(control); }
+    }
+    if (!exact && found.length > 1) {
+      const strict = found.filter((element) => texts(element).some((value) => value && collapse(value).toLowerCase() === wanted)
+        || collapse(element.textContent ?? '').toLowerCase() === wanted);
+      if (strict.length === 1) found = strict;
+    }
+  }
+  const visibleFlags = found.map(isVisible);
+  const ordered = [...found.filter((_, i) => visibleFlags[i]), ...found.filter((_, i) => !visibleFlags[i])];
+  const limited = ordered.slice(0, 6);
+  const info = limited.map((element): MatchInfo => {
+    const field = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
+      || element instanceof HTMLSelectElement || (element as HTMLElement).isContentEditable === true;
+    const containsField = !!element.querySelector('input, textarea, select, [contenteditable=""], [contenteditable="true"]');
+    return {
+      role: element.getAttribute('role') ?? (element.localName === 'a' ? 'link' : /^h[1-6]$/.test(element.localName) ? 'heading'
+        : element instanceof HTMLInputElement ? 'textbox' : element.localName),
+      ariaLabel: element.getAttribute('aria-label') ?? undefined,
+      text: collapse(element.textContent ?? '').slice(0, 80),
+      field,
+      password: element instanceof HTMLInputElement && element.type === 'password',
+      containsField,
+      visible: isVisible(element),
+    };
+  });
+  return Object.assign(limited, { info, total: found.length, visibleCount: visibleFlags.filter(Boolean).length });
+}
+
+export interface Actionable {
+  x: number;
+  y: number;
+  desc: string;
+  coveredBy?: string;
+  disabled: boolean;
+  tag: string;
+  removed?: boolean;
+  inFrame: boolean;
+  box: { x: number; y: number; width: number; height: number };
+}
+
+/** Called with `this` set to the element. Scrolls it into view and reports the click point and what covers it. */
+export function actionability(this: Element, force: boolean): Actionable {
+  const element = this;
+  const describe = (node: Element) => {
+    const name = node.localName;
+    const id = node.id ? `#${node.id}` : '';
+    const cls = typeof node.className === 'string' && node.className.trim() ? `.${node.className.trim().split(/\s+/)[0]}` : '';
+    const label = (node.getAttribute('aria-label') || (node as HTMLElement).innerText || '').replace(/\s+/g, ' ').trim();
+    const named = label && !(node instanceof HTMLInputElement) && label.length <= 40 ? ` "${label}"` : '';
+    return `${name}${id}${cls}${named}`;
+  };
+  if (!element.isConnected) {
+    return { x: 0, y: 0, desc: describe(element), disabled: false, tag: element.localName, removed: true, inFrame: false, box: { x: 0, y: 0, width: 0, height: 0 } };
+  }
+  let rect = element.getBoundingClientRect();
+  const inView = rect.top >= 0 && rect.left >= 0 && rect.bottom <= window.innerHeight && rect.right <= window.innerWidth;
+  if (!inView) {
+    element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' as ScrollBehavior });
+    rect = element.getBoundingClientRect();
+  }
+  const x = rect.left + rect.width / 2;
+  const y = rect.top + rect.height / 2;
+  // The extension's own overlay is not part of the page.
+  let top: Element | null = document.elementsFromPoint(x, y).find((node) => node.localName !== 'browser-pact-overlay') ?? null;
+  for (let depth = 0; top?.shadowRoot && depth < 50; depth += 1) {
+    const inner = top.shadowRoot.elementsFromPoint(x, y)[0];
+    if (!inner || inner === top) break;
+    top = inner;
+  }
+  const inside = (node: Element | null) => {
+    for (let current: Node | null = node; current; current = current.parentNode ?? (current as ShadowRoot).host ?? null) {
+      if (current === element) return true;
+    }
+    return false;
+  };
+  const owner = (node: Element | null) => (node && element.contains(node)) || inside(node)
+    || (element instanceof HTMLLabelElement && node instanceof HTMLInputElement && Array.from(node.labels ?? []).includes(element))
+    || (node instanceof HTMLLabelElement && element instanceof HTMLInputElement && Array.from(element.labels ?? []).includes(node));
+  const disabled = (element as HTMLButtonElement).disabled === true || element.getAttribute('aria-disabled') === 'true' || !!element.closest('[inert]');
+  const covered = !force && top && !owner(top) ? describe(top) : undefined;
+  return {
+    x, y, desc: describe(element), coveredBy: covered, disabled, tag: element.localName,
+    inFrame: window !== window.top,
+    box: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+  };
+}
+
+/** Called with `this` set to the element; returns the toggle state and the accessible description. */
+export function elementState(this: Element) {
+  const element = this as HTMLInputElement;
+  return {
+    checked: typeof element.checked === 'boolean' && element.type !== 'text' ? element.checked
+      : element.getAttribute('aria-checked') === null ? undefined : element.getAttribute('aria-checked') === 'true',
+    pressed: element.getAttribute('aria-pressed') === null ? undefined : element.getAttribute('aria-pressed') === 'true',
+    expanded: element.getAttribute('aria-expanded') === null ? undefined : element.getAttribute('aria-expanded') === 'true',
+    selected: element.getAttribute('aria-selected') === null ? undefined : element.getAttribute('aria-selected') === 'true',
+  };
+}
+
+/** Focuses the element and reports whether it is a text field. */
+export function focusElement(this: HTMLElement) {
+  this.focus({ preventScroll: true });
+  const active = document.activeElement;
+  return { focused: active === this, editable: isEditable(this), description: describeElement(active) };
+}
+
+/** Called with `this` set to the clicked target: where did the focus go? */
+export function focusReport(this: HTMLElement) {
+  const active = findFocusedElement(document);
+  return {
+    focused: active === this, editable: isEditable(this), description: describeElement(active),
+    same: active === this || this.contains(active), activeEditable: isEditable(active),
+  };
+}
+
+type Fn = (...args: never[]) => unknown;
+
+/** A function declaration string for Runtime.callFunctionOn, with helper functions defined inside it. */
+export function declaration(fn: Fn, deps: Record<string, Fn> = {}) {
+  const helpers = Object.entries(deps).map(([name, dep]) => `const ${name} = ${dep.toString()};`).join('\n');
+  return `function(...args) { ${helpers}\n return (${fn.toString()}).apply(this, args); }`;
+}
+
+/** An expression string that calls `fn` with JSON arguments, for Runtime.evaluate. */
+export function expression(fn: Fn, args: unknown[] = [], deps: Record<string, Fn> = {}) {
+  const helpers = Object.entries(deps).map(([name, dep]) => `const ${name} = ${dep.toString()};`).join('\n');
+  return `(() => { ${helpers}\n return (${fn.toString()})(${args.map((arg) => JSON.stringify(arg)).join(',')}); })()`;
+}
+
+export const focusDeps = { describeElement, isEditable, findFocusedElement, checkTypingFocus };

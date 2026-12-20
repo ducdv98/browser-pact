@@ -8,7 +8,10 @@ import { MCP_SERVER_NAME } from '../shared/identity.ts';
 import { ProtocolFailure, protocolError } from '../shared/protocol-error.ts';
 import type { ProtocolError } from '../shared/protocol.ts';
 import { BrokerClient } from './broker-client.ts';
+import { Blocks } from './blocks.ts';
+import { Engine } from './engine.ts';
 import { registerPhaseOne } from './phase-one-tools.ts';
+import { registerPhaseTwo } from './phase-two-tools.ts';
 import { agentInstructions, tools } from './tool-schemas.ts';
 
 const broker = new BrokerClient();
@@ -37,6 +40,7 @@ function parseInput<Schema extends z.ZodType>(schema: Schema, input: unknown): z
 }
 
 registerPhaseOne(handle, broker);
+registerPhaseTwo(handle, broker, new Engine(broker));
 
 function toolError({ code, message }: ProtocolError): CallToolResult {
   return { isError: true, content: [{ type: 'text', text: `${code}: ${message}` }] };
@@ -60,8 +64,10 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }): Promise<Call
       return toolError({ code: 'INTERNAL', message: 'Not implemented in this build.' });
     }
     const result = await run(input);
+    if (result instanceof Blocks) return { content: result.blocks };
     return { content: [{ type: 'text', text: JSON.stringify(result, null, 1) }] };
   } catch (error) {
+    if (!(error instanceof ProtocolFailure)) console.error(error);
     return toolError(protocolError(error));
   }
 });

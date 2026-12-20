@@ -1,4 +1,5 @@
 import type { GateRequest, OverlayRequest } from '../overlay-messages.ts';
+import { failure } from './failure.ts';
 
 interface Pending { resolve: (value: unknown) => void; reject: (reason: unknown) => void; tabId: number; frameId: number }
 type Without<T, K extends string> = T extends unknown ? Omit<T, K> : never;
@@ -20,7 +21,7 @@ export class OverlayChannel {
       for (const [id, request] of this.pending) {
         if (request.tabId === tabId && request.frameId === frameId) {
           this.pending.delete(id);
-          request.reject(new Error('The overlay frame went away.'));
+          request.reject(failure('PAGE_NAVIGATED', 'The frame went away during the input.'));
         }
       }
     });
@@ -41,10 +42,10 @@ export class OverlayChannel {
 
   request<T = unknown>(tabId: number, frameId: number, message: Without<GateRequest, 'id'>, timeoutMs: number, signal?: AbortSignal): Promise<T> {
     const port = this.frames.get(tabId)?.get(frameId);
-    if (!port) return Promise.reject(new Error('The frame has no overlay.'));
+    if (!port) return Promise.reject(failure('PAGE_NAVIGATED', 'The frame has no overlay; it may have navigated.'));
     const id = ++this.nextId;
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('The overlay did not answer.')); }, timeoutMs);
+      const timer = setTimeout(() => { this.pending.delete(id); reject(failure('TIMEOUT', 'The page did not answer the input request.')); }, timeoutMs);
       const stop = () => { clearTimeout(timer); this.pending.delete(id); reject(signal?.reason); };
       signal?.addEventListener('abort', stop, { once: true });
       this.pending.set(id, {

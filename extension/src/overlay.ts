@@ -41,6 +41,22 @@ const inputEvents = [
   'dragstart', 'dragenter', 'dragover', 'dragleave', 'drop',
 ];
 
+function alive() {
+  return !!connection && !!chrome.runtime?.id;
+}
+
+function renewLease() {
+  leaseUntil = performance.now() + HEARTBEAT_MS;
+  send({ type: 'heartbeat' });
+  clearTimeout(expiry);
+  expiry = window.setTimeout(expire, HEARTBEAT_MS);
+}
+
+function expire() {
+  if (alive()) renewLease();
+  else setState(null);
+}
+
 function targetsDock(event: Event) {
   if (!dock || event.target !== host) return false;
   const point = event instanceof MouseEvent ? event
@@ -51,9 +67,13 @@ function targetsDock(event: Event) {
 function filterInput(event: Event) {
   if (!shield || !event.isTrusted) return;
   if (performance.now() >= leaseUntil) {
-    setState(null);
-    // An expired blocker can still be this event's already chosen target.
-    return;
+    // A busy page can starve the heartbeat; only a dead runtime or port means the worker is gone.
+    if (alive()) renewLease();
+    else {
+      setState(null);
+      // An expired blocker can still be this event's already chosen target.
+      return;
+    }
   }
   if (targetsDock(event)) return;
   if (gate.admits(event)) return;
@@ -141,6 +161,11 @@ function setState(next: DockState | null) {
 }
 
 function send(request: OverlayRequest) {
+  // The Person asked to take over: open the page now rather than when the worker's update arrives.
+  if (request.type === 'action' && request.action === 'Take over') {
+    shield = false;
+    blocker.hidden = true;
+  }
   try {
     connection?.postMessage(request);
   } catch {
@@ -179,7 +204,7 @@ function connect() {
     clearTimeout(expiry);
     if (message.state) {
       leaseUntil = performance.now() + HEARTBEAT_MS;
-      expiry = window.setTimeout(() => setState(null), HEARTBEAT_MS);
+      expiry = window.setTimeout(expire, HEARTBEAT_MS);
       heartbeat ??= window.setInterval(() => send({ type: 'heartbeat' }), HEARTBEAT_MS / 3);
     } else {
       clearInterval(heartbeat);

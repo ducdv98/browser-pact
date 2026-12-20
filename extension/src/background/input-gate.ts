@@ -12,7 +12,6 @@ import type { Agent, SpaceRegistry, SpaceTab } from './spaces.ts';
 interface Point { x: number; y: number }
 interface Destination { frameId: number; point: Point; chain: Box[]; interactive: boolean }
 
-const ASK_TIMEOUT_MS = 1_000;
 const MAX_FRAME_DEPTH = 10;
 
 function code(error: unknown): ErrorCode | undefined {
@@ -54,23 +53,40 @@ export class InputGate {
     let nativeOpen = false;
     let failureError: unknown;
     let gateClosed = false;
+    let navigated = false;
+    const onCommitted = (details: chrome.webNavigation.WebNavigationFramedCallbackDetails) => {
+      if (details.tabId === tabId && details.frameId === 0) navigated = true;
+    };
+    chrome.webNavigation.onCommitted.addListener(onCommitted);
 
     const command = (method: string, params: JsonObject, sessionId?: string, own = signal) =>
       this.sessions.gate(tab, method, params, own, sessionId);
-    const ask = <T>(frameId: number, message: Parameters<OverlayChannel['request']>[2], timeout = ASK_TIMEOUT_MS) =>
-      this.channel.request<T>(tabId, frameId, message, timeout, signal);
+    // An unanswered request is asked again every 400 ms, for about 3 s and never past the deadline.
+    const ask = async <T>(frameId: number, message: Parameters<OverlayChannel['request']>[2], timeout = PERMIT_REASK_MS): Promise<T> => {
+      const started = performance.now();
+      for (;;) {
+        try {
+          return await this.channel.request<T>(tabId, frameId, message, timeout, signal);
+        } catch (error) {
+          if (code(error) !== 'TIMEOUT') throw error;
+          signal.throwIfAborted();
+          if (performance.now() - started + timeout > PERMIT_ASK_TOTAL_MS || deadline.remainingMs() <= 0) throw error;
+        }
+      }
+    };
 
     const requireControl = () => {
       signal.throwIfAborted();
       const decision = this.registry.decision(space, agent);
       if (decision.kind === 'reject') throw failure(decision.code, decision.message);
       if (decision.kind === 'wait') throw failure('USER_IN_CONTROL', 'The Person paused the agent.');
+      if (navigated) throw failure('PAGE_NAVIGATED', 'The page navigated during the input.');
     };
 
     const arm = async (frameId: number) => {
       if (inert.has(frameId)) return;
       const paint = this.channel.frameIds(tabId).length > 1;
-      await ask(frameId, { type: 'gate-arm', inert: true, paint }, ASK_TIMEOUT_MS + (paint ? 500 : 0));
+      await ask(frameId, { type: 'gate-arm', inert: true, paint }, PERMIT_REASK_MS + (paint ? 500 : 0));
       inert.add(frameId);
       touched.add(frameId);
     };
@@ -157,6 +173,7 @@ export class InputGate {
       failureError = error;
     } finally {
       clearTimeout(timer);
+      chrome.webNavigation.onCommitted.removeListener(onCommitted);
       await closeNative();
       // Restore the shield in every document that was opened, then reopen native input.
       const restore = AbortSignal.timeout(3_000);
