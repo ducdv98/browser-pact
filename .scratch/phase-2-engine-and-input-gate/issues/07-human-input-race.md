@@ -4,7 +4,7 @@
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] `human-input-race` e2e passes
 - [ ] Keyboard clicks with detail 0 and label-forwarded clicks are left alone

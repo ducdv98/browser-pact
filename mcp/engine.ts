@@ -2,7 +2,7 @@ import { ProtocolFailure } from '../shared/protocol-error.ts';
 import type { AgentEvent, ErrorCode, InputStep, JsonObject, SpaceSummary } from '../shared/protocol.ts';
 import { maskCredentials } from '../shared/credential-mask.ts';
 import type { BrokerClient } from './broker-client.ts';
-import { actionability, declaration, elementState, expression, findElements, focusDeps, focusElement } from './page-scripts.ts';
+import { actionability, declaration, expression, findElements } from './page-scripts.ts';
 import type { Actionable, MatchInfo, TargetSpec } from './page-scripts.ts';
 import type { RequestRecord } from './receipt.ts';
 import { summarizeRequests } from './receipt.ts';
@@ -549,7 +549,6 @@ export class Engine {
       } catch { /* the frame is going away */ }
     }));
 
-    const inViewportByOwner = new Map<string, boolean>();
     for (const { frame, ax, snap, sessionId } of frameDocs) {
       const dom = new Map<number, DomInfo>();
       if (snap) {
@@ -600,7 +599,6 @@ export class Engine {
       const inside = parent?.dom?.get(doc.ownerBackendNodeId)?.inViewport ?? true;
       for (const info of doc.dom?.values() ?? []) info.inViewport = inside;
     }
-    void inViewportByOwner;
 
     if (rootHandle !== undefined && !/^@\d+$/.test(rootHandle)) {
       rootHandle = await this.rootRef(tabId, state, rootHandle);
@@ -654,8 +652,5 @@ export class Engine {
 
   state(tabId: number) { return this.tab(tabId); }
 
-  elementState = elementState;
-  focusElement = focusElement;
-  focusDeps = focusDeps;
   mask<T>(value: T): T { return maskCredentials(value as never) as T; }
 }

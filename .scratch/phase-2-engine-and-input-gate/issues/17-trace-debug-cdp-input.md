@@ -4,7 +4,7 @@
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] Trace and debug work on the test site
 - [ ] Raw `Input.*` obeys shield, permits and deadlines

@@ -4,7 +4,7 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] All target forms resolve on the test site
 - [ ] Search order and visible-first rules hold

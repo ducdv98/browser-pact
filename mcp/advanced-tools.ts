@@ -30,7 +30,7 @@ export function registerAdvanced(handle: Register, engine: Engine) {
   const tracing = new Set<number>();
 
   handle(definition('browser_trace'), async ({ tabId, action, categories, path, overwrite }) => {
-    const state = await engine.ensureTab(tabId);
+    await engine.ensureTab(tabId);
     if (action === 'start') {
       if (tracing.has(tabId)) fail('BAD_REQUEST', 'A trace is already running on this tab. Stop it first.');
       await engine.cdp(tabId, 'Performance.enable').catch(() => undefined);
@@ -86,7 +86,6 @@ export function registerAdvanced(handle: Register, engine: Engine) {
       await writePrivate(savedTo, json, true);
     }
     await chmod(savedTo, 0o600).catch(() => undefined);
-    void state;
     return { savedTo, bytes: Buffer.byteLength(json), summary: summary as unknown as JsonObject, ...(warning ? { warning } : {}) };
   });
 

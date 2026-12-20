@@ -4,7 +4,7 @@
 
 **Blocked by:** 03, 04
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] `iframes` e2e passes (search order, refs across snapshots, cross-site frames, shadow roots, `text=` rules)
 - [ ] Unit `frame-input-routing` passes

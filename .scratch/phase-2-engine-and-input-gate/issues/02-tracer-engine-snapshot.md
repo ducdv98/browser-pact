@@ -4,7 +4,7 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] `browser_snapshot` returns the specified format through an MCP client
 - [ ] Refs keep their numbers across snapshots and reset on navigation

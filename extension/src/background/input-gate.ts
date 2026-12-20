@@ -106,14 +106,13 @@ export class InputGate {
     const destinationFor = async (step: InputStep): Promise<Destination> => {
       const started = performance.now();
       const keyboard = !isPoint(step) || step.method === 'Input.dispatchKeyEvent' || step.method === 'Input.insertText';
-      for (let attempt = 0; ; attempt += 1) {
+      for (;;) {
         requireControl();
         try {
           return await this.route(tab, step, keyboard, state, ask, signal);
         } catch (error) {
           const elapsed = performance.now() - started;
           if (code(error) !== 'TIMEOUT' || elapsed > PERMIT_ASK_TOTAL_MS || deadline.remainingMs() < PERMIT_REASK_MS) throw error;
-          void attempt;
         }
       }
     };
@@ -133,7 +132,7 @@ export class InputGate {
       gateClosed = true;
       if (dragging) await command('Input.setInterceptDrags', { enabled: true });
       await arm(0);
-      for (const [index, original] of steps.entries()) {
+      for (const original of steps) {
         let step = original;
         requireControl();
         if (deadline.expired) break;
@@ -147,7 +146,6 @@ export class InputGate {
             }
           } else { progress.total -= 1; continue; }
         }
-        void index;
         if (step.delayMs) await new Promise((resolve) => setTimeout(resolve, Math.min(step.delayMs!, Math.max(0, deadline.remainingMs()))));
         if (deadline.expired) break;
         const destination = await destinationFor(step);

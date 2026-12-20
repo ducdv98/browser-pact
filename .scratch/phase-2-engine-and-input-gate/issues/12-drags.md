@@ -4,7 +4,7 @@
 
 **Blocked by:** 05
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] Both drag kinds work on the test site, also into same-origin frames
 - [ ] A cross-site iframe drag is refused before it starts or at the drop

@@ -1,12 +1,15 @@
 # Phase 2 — Engine and input gate
 
-Status: ready-for-agent
+Status: resolved
 
 Source: Roadmap, Phase 2 (exit gate G2). Builds on the PRD, the Architecture design and the Technical specification, which are frozen for 1.0, and on Phase 1 (G1), which left the Broker, the Broker client, the service worker authority, the CDP policy, the local-file guard, the Shield and a basic Dock in place.
 
 ## Phase dates
 
 - Phase 2 starts on the day its first ticket is claimed. Record start and end dates here, so the remaining phases can be estimated after G2.
+- Started 2026-12-20 (ticket 01 claimed). Ended 2026-12-20 (ticket 18).
+- Verification state: `npm run check:g2` passes locally (31 files: the G2 unit and e2e files and the G1 gate) and `npm test` passes, on Linux arm64 with Chromium 161, headless. The hosted CI matrix (Linux x64 Chrome, macOS, Brave) has not run these tests yet, so G2 is not yet confirmed on every platform.
+- Known limits, to settle before G6: iframes that are rotated or skewed are routed by their axis-aligned content box; a drag into a cross-site iframe is refused by the engine before it starts rather than by the extension at the drop; the MCP side does not yet turn "check before retrying" into "retry" for actions of several batches; scrollbars and borders are not excluded from the `INPUT_BLOCKED` judgement; `waitForText` counts text occurrences instead of installing a mutation watcher.
 
 ## Problem Statement
 

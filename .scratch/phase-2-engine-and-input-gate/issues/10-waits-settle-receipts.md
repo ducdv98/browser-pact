@@ -4,7 +4,7 @@
 
 **Blocked by:** 03, 04
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] `results` e2e passes
 - [ ] Unit `receipt` passes (URL redaction, request filtering, telemetry hosts)

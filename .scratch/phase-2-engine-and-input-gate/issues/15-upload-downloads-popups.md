@@ -4,7 +4,7 @@
 
 **Blocked by:** 03, 04
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] `files` e2e passes
 - [ ] Upload and save refuse paths the host file rules forbid

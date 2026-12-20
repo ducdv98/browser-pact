@@ -4,7 +4,7 @@
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] `acceptance` e2e passes including the burst test
 - [ ] Unit `focus` passes

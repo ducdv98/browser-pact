@@ -4,7 +4,7 @@
 
 **Blocked by:** 13, 14
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] `emulation` and `emulation-hidpi` e2e pass
 - [ ] Emulation and interception are off during take over and back after give back

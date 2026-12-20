@@ -6,7 +6,7 @@ import { Blocks, json, text } from './blocks.ts';
 import { Engine, fail } from './engine.ts';
 import type { Resolved, TabState } from './engine.ts';
 import { chordSteps, keyDescriptor } from './keys.ts';
-import { declaration, elementState, expression, focusDeps, focusElement, focusReport } from './page-scripts.ts';
+import { declaration, elementState, expression, focusDeps, focusReport } from './page-scripts.ts';
 import { tools } from './tool-schemas.ts';
 import { mergeEmulation } from './emulation.ts';
 import type { Emulation } from './emulation.ts';
@@ -111,18 +111,17 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     if (space && space.control !== 'AGENT_CONTROL') return 'snapshot skipped: control changed';
     try {
       await settle(tabId, state);
-      const snapshot = await engine.snapshotText(tabId, { scope });
-      return stripSeen(snapshot, state);
+      return await engine.snapshotText(tabId, { scope });
     } catch (error) {
       if (error instanceof ProtocolFailure) return `snapshot skipped: ${error.message}`;
       throw error;
     }
   }
 
-  /** After an action, the snapshot starts with url/title only when they changed. */
-  function stripSeen(snapshot: string, state: TabState) {
-    return snapshot.replace(/^url: .*\ntitle: .*\n?/, '').replace(/^/, '') && snapshot;
-    void state;
+  /** After an action, the snapshot starts with url and title only when they changed since the agent last saw them. */
+  function omitUnchanged(snapshot: string, changed: { url: boolean; title: boolean }) {
+    return snapshot.split('\n').filter((line, index) => !(index === 0 && !changed.url && line.startsWith('url: '))
+      && !(index <= 1 && !changed.title && line.startsWith('title: '))).join('\n');
   }
 
   async function runAction(options: ActionOptions, perform: (state: TabState) => Promise<JsonObject>) {
@@ -211,7 +210,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     }
     if (options.snapshot) {
       const snapshot = await snapshotBlock(tabId, options.snapshotScope ?? 'viewport', state);
-      return new Blocks([json(receipt), text(snapshot)]);
+      return new Blocks([json(receipt), text(omitUnchanged(snapshot, { url: 'url' in receipt, title: 'title' in receipt }))]);
     }
     return receipt;
   }
@@ -749,5 +748,4 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     return result;
   });
 
-  void focusElement;
 }

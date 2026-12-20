@@ -4,7 +4,7 @@
 
 **Blocked by:** 03, 04
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] Select, scroll and dialog work on the test site
 - [ ] A dialog never wedges a Space with queued commands

@@ -4,7 +4,7 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] Each tool returns the specified shape on the test site
 - [ ] Limits (400, 400, 1500) drop the oldest entries

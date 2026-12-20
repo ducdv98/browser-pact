@@ -4,7 +4,7 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] `screenshot-settle` and `preview-capture` e2e pass
 - [ ] Files are written owner-only

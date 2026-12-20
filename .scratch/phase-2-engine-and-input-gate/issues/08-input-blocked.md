@@ -4,7 +4,7 @@
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] `input-blocked` e2e passes, including in a frame
 - [ ] Not-judged cases never produce `INPUT_BLOCKED`

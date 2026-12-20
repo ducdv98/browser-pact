@@ -4,7 +4,7 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] An Agent click reaches the intended element on the test site
 - [ ] Person input is blocked during the burst and works again after it and after take over

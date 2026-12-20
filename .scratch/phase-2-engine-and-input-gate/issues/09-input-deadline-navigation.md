@@ -4,7 +4,7 @@
 
 **Blocked by:** 04
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] `input-deadline` and `navigate-input` e2e pass
 - [ ] Unit `input-deadline` passes
