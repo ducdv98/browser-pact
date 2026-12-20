@@ -17,6 +17,7 @@ export interface DomInfo {
 }
 export interface SnapshotDocument {
   sessionId?: string;
+  frameId?: string;
   /** Backend node id of the owning `<iframe>`; the document is stitched in at that node. */
   ownerBackendNodeId?: number;
   ownerSessionId?: string;
@@ -25,10 +26,10 @@ export interface SnapshotDocument {
 }
 export interface SnapshotTree { url: string; title: string; documents: SnapshotDocument[] }
 
-export interface RefEntry { ref: number; sessionId: string; backendNodeId: number; role: string; name: string }
+export interface RefEntry { ref: number; sessionId: string; backendNodeId: number; role: string; name: string; frameId?: string }
 
 export interface SnapshotRefs {
-  allocate(sessionId: string | undefined, backendNodeId: number, role: string, name: string): number;
+  allocate(sessionId: string | undefined, backendNodeId: number, role: string, name: string, frameId?: string): number;
   get(ref: number): RefEntry | undefined;
   find(sessionId: string | undefined, backendNodeId: number): RefEntry | undefined;
   clear(): void;
@@ -41,10 +42,10 @@ export function createSnapshotRefs(): SnapshotRefs {
   let next = 1;
   const key = (sessionId: string | undefined, backendNodeId: number) => `${sessionId ?? ''}:${backendNodeId}`;
   return {
-    allocate(sessionId, backendNodeId, role, name) {
+    allocate(sessionId, backendNodeId, role, name, frameId) {
       const existing = byKey.get(key(sessionId, backendNodeId));
-      if (existing) { existing.role = role; existing.name = name; return existing.ref; }
-      const entry = { ref: next, sessionId: sessionId ?? '', backendNodeId, role, name };
+      if (existing) { existing.role = role; existing.name = name; existing.frameId = frameId ?? existing.frameId; return existing.ref; }
+      const entry = { ref: next, sessionId: sessionId ?? '', backendNodeId, role, name, frameId };
       next += 1;
       byKey.set(key(sessionId, backendNodeId), entry);
       byRef.set(entry.ref, entry);
@@ -65,7 +66,8 @@ export interface SnapshotOptions {
   maxLines?: number;
 }
 
-const SKIP_ROLES = new Set(['InlineTextBox', 'LineBreak', 'none', 'presentation', 'ListMarker', 'RootWebArea', 'WebArea']);
+const SKIP_ROLES = new Set(['InlineTextBox', 'LineBreak', 'none', 'presentation', 'ListMarker', 'RootWebArea', 'WebArea', 'LabelText']);
+const FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton', 'textarea', 'slider']);
 const COLLAPSE_ROLES = new Set([
   'generic', 'div', 'group', 'paragraph', 'Section', 'LayoutTable', 'LayoutTableRow', 'LayoutTableCell',
 ]);
@@ -83,6 +85,7 @@ const MAX_TEXT = 200;
 const DEFAULT_MAX_LINES = 1500;
 
 interface Item {
+  frameId?: string;
   role: string;
   name: string;
   value?: string;
@@ -174,7 +177,7 @@ function buildItems(tree: SnapshotTree): Item[] {
     return doc.nodes.filter((node) => !children.has(node.nodeId)).slice(0, 1);
   }
 
-  function visit(doc: SnapshotDocument, byId: Map<string, AXNode>, node: AXNode, parentName: string, depth: number): Item[] {
+  function visit(doc: SnapshotDocument, byId: Map<string, AXNode>, node: AXNode, parentName: string, depth: number, fieldAncestor = false): Item[] {
     if (depth > 200) return [];
     const role = str(node.role);
     const dom = node.backendDOMNodeId === undefined ? undefined : doc.dom?.get(node.backendDOMNodeId);
@@ -182,26 +185,28 @@ function buildItems(tree: SnapshotTree): Item[] {
     const sessionId = doc.sessionId ?? '';
     const name = str(node.name);
 
+    const inField = fieldAncestor || FIELD_ROLES.has(role);
     const childrenOf = (childParentName: string): Item[] => {
       const children = (node.childIds ?? []).flatMap((id) => {
         const child = byId.get(id);
-        return child ? visit(doc, byId, child, childParentName, depth + 1) : [];
+        return child ? visit(doc, byId, child, childParentName, depth + 1, inField) : [];
       });
       const stitched = node.backendDOMNodeId === undefined
         ? [] : owners.get(`${sessionId}:${node.backendDOMNodeId}`) ?? [];
       for (const child of stitched) {
         const childById = new Map(child.nodes.map((n) => [n.nodeId, n]));
-        for (const root of rootsOf(child)) children.push(...visit(child, childById, root, '', depth + 1));
+        for (const root of rootsOf(child)) children.push(...visit(child, childById, root, '', depth + 1, false));
       }
       return children;
     };
 
     if (node.ignored || SKIP_ROLES.has(role) || role === '') return childrenOf(parentName);
     if (role === 'StaticText') {
+      if (fieldAncestor) return [];
       const text = name.replace(/\s+/g, ' ').trim();
       if (!text || (parentName && parentName.replace(/\s+/g, ' ').includes(text))) return [];
       return [{
-        role: 'text', name: cutExact(text, MAX_TEXT), sessionId, props: [], wantsRef: false,
+        role: 'text', name: cutExact(text, MAX_TEXT), sessionId, frameId: doc.frameId, props: [], wantsRef: false,
         inViewport: dom?.inViewport !== false, children: [], isText: true,
       }];
     }
@@ -215,7 +220,7 @@ function buildItems(tree: SnapshotTree): Item[] {
     const children = childrenOf(name || parentName);
     const wantsRef = REF_ROLES.has(printedRole) || (NAMED_REF_ROLES.has(printedRole) && !!name) || draggable;
     return [{
-      role: printedRole, name: cut(name, MAX_NAME), value, sessionId, backendNodeId: node.backendDOMNodeId,
+      role: printedRole, name: printedRole === 'iframe' ? '' : cut(name, MAX_NAME), value, sessionId, frameId: doc.frameId, backendNodeId: node.backendDOMNodeId,
       props, wantsRef, inViewport: dom?.inViewport !== false, children, isText: false,
     }];
   }
@@ -272,7 +277,7 @@ export function buildSnapshot(tree: SnapshotTree, options: SnapshotOptions): str
       else {
         if (item.name) line += ` ${JSON.stringify(item.name)}`;
         if (item.wantsRef && item.backendNodeId !== undefined) {
-          line += ` @${options.refs.allocate(item.sessionId, item.backendNodeId, item.role, item.name)}`;
+          line += ` @${options.refs.allocate(item.sessionId, item.backendNodeId, item.role, item.name, item.frameId)}`;
         }
         if (item.value !== undefined) line += ` value=${JSON.stringify(item.value)}`;
         for (const prop of item.props) line += ` [${prop}]`;

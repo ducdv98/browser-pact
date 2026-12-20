@@ -11,6 +11,7 @@ const MOUSE_TYPES = new Set([
 const KEY_TYPES = new Set(['keydown', 'keypress', 'keyup']);
 const DRAG_TYPES = new Set(['dragstart', 'dragenter', 'dragover', 'dragleave', 'drop']);
 const TOLERANCE = 1.5;
+const DRAG_MARK = 'application/x-browser-pact-drag';
 
 function describe(target: EventTarget | null) {
   return target instanceof Element ? describeElement(target) : '';
@@ -47,6 +48,7 @@ export function createGate(options: {
   let dragSecret: string | undefined;
   let marked: Element | null = null;
   let lastClickTarget: EventTarget | null = null;
+  let pressOrigin: { x: number; y: number } | undefined;
   const claims = new Map<string, Element>();
 
   function near(value: number, expected: number | undefined) {
@@ -77,10 +79,14 @@ export function createGate(options: {
   function admits(event: Event): boolean {
     seenSinceArm += 1;
     if (DRAG_TYPES.has(event.type) && event instanceof DragEvent) {
-      if (event.type !== 'drop') return false;
-      const carried = dragSecret !== undefined && event.dataTransfer?.getData('application/x-browser-pact-drag') === dragSecret;
-      if (carried) { dragSecret = undefined; return true; }
-      return false;
+      const marked = dragSecret !== undefined && Array.from(event.dataTransfer?.types ?? []).includes(DRAG_MARK);
+      if (event.type === 'drop') {
+        // Only the Agent's own drop, once, carrying this burst's secret.
+        if (marked && event.dataTransfer?.getData(DRAG_MARK) === dragSecret) { dragSecret = undefined; return true; }
+        return false;
+      }
+      if (event.type === 'dragstart') return agentButtonDown && pressOrigin !== undefined && near(event.clientX, pressOrigin.x) && near(event.clientY, pressOrigin.y);
+      return marked;
     }
     if (!permit || performance.now() > permit.until) {
       if (agentButtonDown && human(event)) humanButtons += 1;
@@ -98,7 +104,10 @@ export function createGate(options: {
       if (agentButtonDown && human(event)) humanButtons += 1;
       return false;
     }
-    if (event.type === 'mousedown') { agentButtonDown = true; pressTarget = describe(event.target); }
+    if (event.type === 'mousedown') {
+      agentButtonDown = true; pressTarget = describe(event.target);
+      pressOrigin = { x: (event as MouseEvent).clientX, y: (event as MouseEvent).clientY };
+    }
     if (event.type === 'mouseup') { agentButtonDown = false; releaseTarget = describe(event.target); }
     if (event.type === 'click' && (event as MouseEvent).detail > 0) { clicked = true; lastClickTarget = event.target; }
     return true;
@@ -148,7 +157,10 @@ export function createGate(options: {
       }
       return frameResult(element);
     }
-    return { kind: 'page', tag: element?.localName ?? 'body', interactive: true };
+    // Keys on a picker are taken by Chrome's own popup and cannot be judged.
+    const picker = element instanceof HTMLSelectElement || (element instanceof HTMLInputElement
+      && (['date', 'time', 'color', 'datetime-local', 'month', 'week'].includes(element.type) || element.hasAttribute('list')));
+    return { kind: 'page', tag: element?.localName ?? 'body', interactive: !picker };
   }
 
   function report(): PermitReport {
@@ -179,6 +191,7 @@ export function createGate(options: {
         saw = 0; clicked = false;
         if (message.permit.press === 'down') { humanButtons = 0; pressTarget = undefined; releaseTarget = undefined; }
         if (message.permit.secret) dragSecret = message.permit.secret;
+        else if (message.permit.kind !== 'drag' && !agentButtonDown) pressOrigin = undefined;
         options.reply(message.id);
         break;
       case 'gate-revoke': {

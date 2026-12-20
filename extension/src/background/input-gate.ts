@@ -10,9 +10,10 @@ import type { OverlayChannel } from './overlay-channel.ts';
 import type { Agent, SpaceRegistry, SpaceTab } from './spaces.ts';
 
 interface Point { x: number; y: number }
-interface Destination { frameId: number; point: Point; chain: Box[]; interactive: boolean }
+interface Destination { frameId: number; point: Point; chain: Box[]; interactive: boolean; path: number[] }
 
 const MAX_FRAME_DEPTH = 10;
+const DRAG_MARK = 'application/x-browser-pact-drag';
 
 function code(error: unknown): ErrorCode | undefined {
   return error && typeof error === 'object' && 'code' in error ? (error as { code: ErrorCode }).code : undefined;
@@ -48,7 +49,13 @@ export class InputGate {
     const progress: InputProgress = { dispatched: 0, confirmed: 0, total: steps.length };
     const touched = new Set<number>();
     const inert = new Set<number>();
-    const state: { pressed?: { frameId: number; chain: Box[] }; dragData?: JsonObject; intercepted?: boolean } = {};
+    const state: { pressed?: { frameId: number; chain: Box[]; path: number[] }; dragData?: JsonObject; kind: 'pointer' | 'html5'; dropped?: boolean; last?: Point } = { kind: 'pointer' };
+    const secret = crypto.randomUUID();
+    const dragging = steps.some((step) => step.drag);
+    const onDebugger = (source: chrome.debugger.Debuggee, method: string, params?: object) => {
+      if (source.tabId === tabId && method === 'Input.dragIntercepted') state.dragData = (params as { data: JsonObject }).data;
+    };
+    if (dragging) chrome.debugger.onEvent.addListener(onDebugger);
     const results: JsonObject[] = [];
     let nativeOpen = false;
     let failureError: unknown;
@@ -115,15 +122,28 @@ export class InputGate {
     try {
       await command('Input.setIgnoreInputEvents', { ignore: true });
       gateClosed = true;
+      if (dragging) await command('Input.setInterceptDrags', { enabled: true });
       await arm(0);
-      for (const step of steps) {
+      for (const [index, original] of steps.entries()) {
+        let step = original;
         requireControl();
         if (deadline.expired) break;
-        if (step.drag === 'native') { progress.confirmed += 1; progress.dispatched += 1; continue; }
+        if (step.drag === 'native' || (step.drag === 'pointer' && state.dragData)) {
+          // A native drag replaces the remaining pointer steps; native steps need an intercepted drag.
+          const wanted = step.drag === 'native';
+          if (wanted === !!state.dragData) {
+            if (wanted) {
+              state.kind = 'html5';
+              step = { ...step, params: { ...step.params, data: this.withMark(state.dragData!, secret) } };
+            }
+          } else { progress.total -= 1; continue; }
+        }
+        void index;
         if (step.delayMs) await new Promise((resolve) => setTimeout(resolve, Math.min(step.delayMs!, Math.max(0, deadline.remainingMs()))));
         if (deadline.expired) break;
         const destination = await destinationFor(step);
-        await arm(destination.frameId);
+        // Frames between the top document and the destination must not cover it; only the destination gets a permit.
+        for (const frameId of destination.path) await arm(frameId);
         if (step.focus?.check) {
           const check = await ask<{ ok: boolean; description: string }>(destination.frameId, { type: 'gate-check' });
           if (!check.ok) {
@@ -135,7 +155,7 @@ export class InputGate {
         if (judged && this.channel.frameIds(tabId).length > 1) {
           await Promise.all(this.channel.frameIds(tabId).map((id) => ask(id, { type: 'gate-reset' }).catch(() => undefined)));
         }
-        const permit = this.permitFor(step, destination.point);
+        const permit = step.drag === 'native' ? { ...this.permitFor(step, destination.point), kind: 'drag' as const, secret } : this.permitFor(step, destination.point);
         const installedAt = performance.now();
         await ask(destination.frameId, { type: 'gate-permit', permit });
         let report: PermitReport | undefined;
@@ -159,21 +179,45 @@ export class InputGate {
         } finally {
           report = await ask<PermitReport>(destination.frameId, { type: 'gate-revoke' }).catch(() => undefined);
         }
+        if (step.drag === 'native' && step.params.type === 'drop') {
+          state.dropped = true;
+          // The drag started with a held button; release it where the drop happened.
+          await command('Input.setIgnoreInputEvents', { ignore: false });
+          nativeOpen = true;
+          try {
+            await command('Input.dispatchMouseEvent', { type: 'mouseReleased', x: Number(step.params.x), y: Number(step.params.y), button: 'left', buttons: 0, clickCount: 1 });
+          } finally { await closeNative(); }
+        }
         if (step.method === 'Input.dispatchMouseEvent' && step.params.type === 'mousePressed') {
-          state.pressed = { frameId: destination.frameId, chain: destination.chain };
+          state.pressed = { frameId: destination.frameId, chain: destination.chain, path: destination.path };
         } else if (step.method === 'Input.dispatchMouseEvent' && step.params.type === 'mouseReleased') {
           state.pressed = undefined;
         }
-        if (report) await this.judge(tab, step, destination, report, progress, ask, command);
+        if (step.method === 'Input.dispatchMouseEvent') state.last = { x: Number(step.params.x), y: Number(step.params.y) };
+        if (report && !step.drag) await this.judge(tab, step, destination, report, progress, ask, command);
+        if (step.drag === 'pointer') await new Promise((resolve) => setTimeout(resolve, 15));
         if (step.focus?.mark) await ask(destination.frameId, { type: 'gate-mark' }).catch(() => undefined);
         progress.confirmed += 1;
         results.push({});
+      }
+      if (dragging && !state.dropped && state.dragData) {
+        // A drag the page started late, or one that never reached its drop, is cancelled.
+        throw failure('ELEMENT_NOT_ACTIONABLE', 'The page started a drag that could not be dropped there.');
       }
     } catch (error) {
       failureError = error;
     } finally {
       clearTimeout(timer);
       chrome.webNavigation.onCommitted.removeListener(onCommitted);
+      if (dragging) chrome.debugger.onEvent.removeListener(onDebugger);
+      if (dragging && state.dragData && !state.dropped && state.last) {
+        const cancel = AbortSignal.timeout(2_000);
+        await command('Input.setIgnoreInputEvents', { ignore: false }, undefined, cancel).catch(() => undefined);
+        await command('Input.dispatchDragEvent', { type: 'dragCancel', x: state.last.x, y: state.last.y, data: state.dragData }, undefined, cancel).catch(() => undefined);
+        await command('Input.dispatchMouseEvent', { type: 'mouseReleased', x: state.last.x, y: state.last.y, button: 'left', buttons: 0, clickCount: 1 }, undefined, cancel).catch(() => undefined);
+        await command('Input.setIgnoreInputEvents', { ignore: true }, undefined, cancel).catch(() => undefined);
+      }
+      if (dragging) await command('Input.setInterceptDrags', { enabled: false }, undefined, AbortSignal.timeout(2_000)).catch(() => undefined);
       await closeNative();
       // Restore the shield in every document that was opened, then reopen native input.
       const restore = AbortSignal.timeout(3_000);
@@ -194,7 +238,12 @@ export class InputGate {
     }
     const outcome = inputOutcome(progress);
     if (!outcome.ok) throw new ProtocolFailure(outcome.error);
-    return { dispatched: progress.dispatched };
+    return { dispatched: progress.dispatched, kind: state.kind };
+  }
+
+  private withMark(data: JsonObject, secret: string): JsonObject {
+    const items = Array.isArray(data.items) ? data.items : [];
+    return { ...data, items: [...items, { mimeType: DRAG_MARK, data: secret }] };
   }
 
   private permitFor(step: InputStep, point: Point): Permit {
@@ -218,22 +267,24 @@ export class InputGate {
 
   private async route(
     tab: SpaceTab, step: InputStep, keyboard: boolean,
-    state: { pressed?: { frameId: number; chain: Box[] } },
+    state: { pressed?: { frameId: number; chain: Box[]; path: number[] } },
     ask: <T>(frameId: number, message: Parameters<OverlayChannel['request']>[2], timeout?: number) => Promise<T>,
     signal: AbortSignal,
   ): Promise<Destination> {
     const { tabId } = tab;
     let frameId = 0;
     const chain: Box[] = [];
+    const path: number[] = [0];
     if (keyboard) {
       for (let depth = 0; depth < MAX_FRAME_DEPTH; depth += 1) {
         const result = await ask<HitResult>(frameId, { type: 'gate-focus' });
-        if (result.kind !== 'frame') return { frameId, point: { x: 0, y: 0 }, chain, interactive: true };
+        if (result.kind !== 'frame') return { frameId, point: { x: 0, y: 0 }, chain, interactive: true, path };
         const next = await this.channel.claim(tabId, result.nonce, 400, signal);
         if (next === undefined) throw failure('TIMEOUT', 'The focused frame did not answer.');
         frameId = next;
+        path.push(frameId);
       }
-      return { frameId, point: { x: 0, y: 0 }, chain, interactive: true };
+      return { frameId, point: { x: 0, y: 0 }, chain, interactive: true, path };
     }
     let point: Point = { x: Number(step.params.x), y: Number(step.params.y) };
     const held = step.method === 'Input.dispatchMouseEvent'
@@ -244,20 +295,21 @@ export class InputGate {
         if (!local) break;
         point = local;
       }
-      return { frameId: state.pressed.frameId, point, chain: state.pressed.chain, interactive: true };
+      return { frameId: state.pressed.frameId, point, chain: state.pressed.chain, interactive: true, path: state.pressed.path };
     }
     for (let depth = 0; depth < MAX_FRAME_DEPTH; depth += 1) {
       const result = await ask<HitResult>(frameId, { type: 'gate-hit', x: point.x, y: point.y });
-      if (result.kind !== 'frame') return { frameId, point, chain, interactive: result.kind === 'page' ? result.interactive : true };
+      if (result.kind !== 'frame') return { frameId, point, chain, interactive: result.kind === 'page' ? result.interactive : true, path };
       const next = await this.channel.claim(tab.tabId, result.nonce, 400, signal);
       if (next === undefined) throw failure('TIMEOUT', 'The frame under the pointer did not answer.');
       const local = toFramePoint(point, result.box);
-      if (!local) return { frameId, point, chain, interactive: false };
+      if (!local) return { frameId, point, chain, interactive: false, path };
       chain.push(result.box);
       point = local;
       frameId = next;
+      path.push(frameId);
     }
-    return { frameId, point, chain, interactive: true };
+    return { frameId, point, chain, interactive: true, path };
   }
 
   private async judge(

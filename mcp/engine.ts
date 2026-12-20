@@ -30,7 +30,11 @@ export interface NetRecord extends RequestRecord {
 
 export interface ConsoleEntry { seq: number; kind: 'console' | 'exception' | 'log'; level: string; text: string; stack?: unknown; url?: string }
 export interface RawEvent { seq: number; tabId: number; sessionId?: string; method: string; params: JsonObject }
-export interface FrameInfo { frameId: string; parentId?: string; url: string; name?: string; sessionId?: string; origin: string }
+export interface FrameInfo {
+  frameId: string; parentId?: string; url: string; name?: string; sessionId?: string; origin: string;
+  /** The frame is the root of its CDP session: the top document or a cross-site iframe. */
+  sessionRoot: boolean;
+}
 
 export interface TabState {
   tabId: number;
@@ -38,7 +42,7 @@ export interface TabState {
   net: Map<string, NetRecord>;
   console: ConsoleEntry[];
   events: RawEvent[];
-  frameSessions: Map<string, string>;
+  frameSessions: Map<string, { sessionId: string; parentId?: string }>;
   enabled?: Promise<void>;
   lastUrl?: string;
   lastTitle?: string;
@@ -98,7 +102,6 @@ export class Engine {
   readonly broker: BrokerClient;
   private readonly tabs = new Map<number, TabState>();
   private seq = 0;
-  private readonly waiters = new Set<() => void>();
 
   constructor(broker: BrokerClient) {
     this.broker = broker;
@@ -126,7 +129,6 @@ export class Engine {
         break;
       }
       case 'tab-closed': this.tabs.delete(event.tabId); break;
-      case 'control': for (const wake of this.waiters) wake(); break;
       default: break;
     }
   }
@@ -135,11 +137,24 @@ export class Engine {
     this.broker.on('event', (event) => { if (event.type === 'control') listener(event.space); });
   }
 
-  /** Resolves when the Space changes control state, for waits that stop on take over. */
-  controlSignal(): { promise: Promise<void>; dispose: () => void } {
-    let wake!: () => void;
-    const promise = new Promise<void>((resolve) => { wake = resolve; this.waiters.add(wake); });
-    return { promise, dispose: () => this.waiters.delete(wake) };
+  /** Rejects `failed` with USER_IN_CONTROL as soon as the Space holding the tab leaves agent control. */
+  watchControl(tabId: number): { failed: Promise<never>; dispose: () => void } {
+    let listener!: (event: AgentEvent) => void;
+    const failed = new Promise<never>((_, reject) => {
+      listener = (event) => {
+        if (event.type === 'control' && event.space.tabs.some((tab) => tab.tabId === tabId) && event.space.control !== 'AGENT_CONTROL') {
+          reject(new ProtocolFailure({
+            code: event.space.control === 'STOPPED' ? 'STOPPED' : 'USER_IN_CONTROL',
+            message: 'The Person took control of this Space. Stop and wait for control to return.',
+          }));
+        } else if (event.type === 'space-closed') {
+          reject(new ProtocolFailure({ code: 'SPACE_CLOSED', message: event.reason ?? 'The Space closed.' }));
+        }
+      };
+      this.broker.on('event', listener);
+    });
+    failed.catch(() => undefined);
+    return { failed, dispose: () => { this.broker.off('event', listener); } };
   }
 
   private onCdp(tabId: number, sessionId: string | undefined, method: string, params: JsonObject) {
@@ -219,11 +234,11 @@ export class Engine {
       case 'Page.javascriptDialogClosed': state.dialog = undefined; break;
       case 'Target.attachedToTarget':
         if (p.targetInfo?.type === 'iframe' && typeof p.sessionId === 'string') {
-          state.frameSessions.set(String(p.targetInfo.targetId), p.sessionId);
+          state.frameSessions.set(String(p.targetInfo.targetId), { sessionId: p.sessionId, parentId: p.targetInfo.parentFrameId });
         }
         break;
       case 'Target.detachedFromTarget':
-        for (const [frame, session] of state.frameSessions) if (session === p.sessionId) state.frameSessions.delete(frame);
+        for (const [frame, session] of state.frameSessions) if (session.sessionId === p.sessionId) state.frameSessions.delete(frame);
         break;
       default: break;
     }
@@ -275,18 +290,32 @@ export class Engine {
 
   async frames(tabId: number): Promise<FrameInfo[]> {
     const state = await this.ensureTab(tabId);
-    const { frameTree } = await this.cdp<any>(tabId, 'Page.getFrameTree');
     const out: FrameInfo[] = [];
-    const walk = (node: any, parentId?: string) => {
+    const walk = (node: any, sessionId: string | undefined, parentId: string | undefined, root: boolean) => {
       const frame = node.frame;
       out.push({
-        frameId: frame.id, parentId, url: frame.url, name: frame.name,
-        origin: frame.securityOrigin ?? new URL(frame.url, 'about:blank').origin,
-        sessionId: state.frameSessions.get(frame.id),
+        frameId: frame.id, parentId: parentId ?? frame.parentId, url: frame.url, name: frame.name,
+        origin: frame.securityOrigin ?? new URL(frame.url, 'about:blank').origin, sessionId, sessionRoot: root,
       });
-      for (const child of node.childFrames ?? []) walk(child, frame.id);
+      for (const child of node.childFrames ?? []) walk(child, sessionId, frame.id, false);
     };
-    walk(frameTree);
+    const { frameTree } = await this.cdp<any>(tabId, 'Page.getFrameTree');
+    walk(frameTree, undefined, undefined, true);
+    const done = new Set<string>();
+    // Cross-site frames are separate sessions and appear only in their own trees.
+    for (let round = 0; round < 10; round += 1) {
+      let added = false;
+      for (const [frameId, entry] of state.frameSessions) {
+        if (done.has(frameId)) continue;
+        done.add(frameId);
+        added = true;
+        try {
+          const child = await this.cdp<any>(tabId, 'Page.getFrameTree', {}, entry.sessionId);
+          walk(child.frameTree, entry.sessionId, entry.parentId, true);
+        } catch { /* the frame detached */ }
+      }
+      if (!added) break;
+    }
     return out;
   }
 
@@ -297,23 +326,24 @@ export class Engine {
     return [top, ...rest.filter((frame) => !frame.sessionId), ...rest.filter((frame) => frame.sessionId)];
   }
 
-  /** Offset of a frame's viewport inside the top viewport, through iframe content boxes. */
+  /**
+   * Offset of a frame's viewport inside the top viewport. Chrome reports an iframe's content quad in the
+   * coordinates of the process that renders it, so quads are added only across cross-site boundaries.
+   */
   async frameOffset(tabId: number, frame: FrameInfo, all: FrameInfo[]): Promise<{ x: number; y: number }> {
-    let x = 0;
-    let y = 0;
-    let current: FrameInfo | undefined = frame;
-    while (current?.parentId) {
-      const parent: FrameInfo | undefined = all.find((item) => item.frameId === current!.parentId);
-      if (!parent) break;
-      const owner = await this.cdp<{ backendNodeId: number }>(tabId, 'DOM.getFrameOwner', { frameId: current.frameId }, parent.sessionId);
-      const quads = await this.cdp<{ quads: number[][] }>(tabId, 'DOM.getContentQuads', { backendNodeId: owner.backendNodeId }, parent.sessionId);
-      const quad = quads.quads[0];
-      if (!quad) break;
-      x += quad[0];
-      y += quad[1];
-      current = parent;
+    if (!frame.parentId) return { x: 0, y: 0 };
+    const parent = all.find((item) => item.frameId === frame.parentId);
+    if (!parent) return { x: 0, y: 0 };
+    const owner = await this.cdp<{ backendNodeId: number }>(tabId, 'DOM.getFrameOwner', { frameId: frame.frameId }, parent.sessionId);
+    const quads = await this.cdp<{ quads: number[][] }>(tabId, 'DOM.getContentQuads', { backendNodeId: owner.backendNodeId }, parent.sessionId);
+    const quad = quads.quads[0];
+    if (!quad) return { x: 0, y: 0 };
+    let base = { x: 0, y: 0 };
+    if (parent.sessionId !== undefined) {
+      const root = all.find((item) => item.sessionRoot && item.sessionId === parent.sessionId);
+      if (root) base = await this.frameOffset(tabId, root, all);
     }
-    return { x, y };
+    return { x: quad[0] + base.x, y: quad[1] + base.y };
   }
 
   async resolve(tabId: number, targetText: string, options: { force?: boolean } = {}): Promise<Resolved> {
@@ -334,7 +364,8 @@ export class Engine {
         const node = await this.cdp<any>(tabId, 'DOM.resolveNode', { backendNodeId: entry.backendNodeId, objectGroup: 'bp' }, sessionId);
         objectId = node.object?.objectId;
         const described = await this.cdp<any>(tabId, 'DOM.describeNode', { backendNodeId: entry.backendNodeId }, sessionId);
-        frame = all.find((item) => item.frameId === described.node?.frameId) ?? (sessionId ? all.find((item) => item.sessionId === sessionId) : all[0]);
+        frame = all.find((item) => item.frameId === entry.frameId) ?? all.find((item) => item.frameId === described.node?.frameId)
+          ?? (sessionId ? all.find((item) => item.sessionId === sessionId && item.sessionRoot) : all[0]);
       } catch {
         fromTargetError(staleRef(parsed.text));
       }
@@ -394,13 +425,19 @@ export class Engine {
     const page = await this.pageState(tabId);
 
     let rootHandle: string | undefined = options.root;
-    const frameDocs = await Promise.all(all.map(async (frame, index) => {
+    const captures = new Map<string, Promise<any>>();
+    const capture = (sessionId: string | undefined) => {
+      const key = sessionId ?? '';
+      if (!captures.has(key)) {
+        captures.set(key, this.cdp<any>(tabId, 'DOMSnapshot.captureSnapshot', { computedStyles: [], includeDOMRects: true }, sessionId).catch(() => undefined));
+      }
+      return captures.get(key)!;
+    };
+    const frameDocs = await Promise.all(all.map(async (frame) => {
       const sessionId = frame.sessionId;
-      const topLevelOfSession = index === 0 || !!sessionId;
-      const ax = await this.cdp<any>(tabId, 'Accessibility.getFullAXTree', topLevelOfSession && !sessionId ? {} : { frameId: frame.frameId }, sessionId)
+      const ax = await this.cdp<any>(tabId, 'Accessibility.getFullAXTree', frame.sessionRoot ? {} : { frameId: frame.frameId }, sessionId)
         .catch(() => ({ nodes: [] }));
-      const snap = await this.cdp<any>(tabId, 'DOMSnapshot.captureSnapshot', { computedStyles: [], includeDOMRects: true }, sessionId)
-        .catch(() => undefined);
+      const snap = await capture(sessionId);
       return { frame, ax, snap, sessionId };
     }));
 
@@ -419,7 +456,7 @@ export class Engine {
       if (snap) {
         const strings: string[] = snap.strings;
         const docs: any[] = snap.documents;
-        const docIndex = Math.max(0, docs.findIndex((doc, i) => (i === 0 && !frame.parentId) || (frame.parentId && strings[doc.frameId] === frame.frameId)));
+        const docIndex = Math.max(0, docs.findIndex((doc, i) => (i === 0 && frame.sessionRoot) || strings[doc.frameId] === frame.frameId));
         const doc = docs[docIndex] ?? docs[0];
         if (doc) {
           const layout = new Map<number, number[]>();
@@ -450,7 +487,7 @@ export class Engine {
       const owner = ownerOf.get(frame.frameId);
       const parentDoc = owner ? { ...owner } : undefined;
       documents.push({
-        sessionId: sessionId ?? '',
+        sessionId: sessionId ?? '', frameId: frame.frameId,
         nodes: ax.nodes ?? [],
         dom,
         ...(parentDoc ? { ownerBackendNodeId: parentDoc.backendNodeId, ownerSessionId: parentDoc.sessionId } : {}),
@@ -491,7 +528,7 @@ export class Engine {
   }
 
   async inputBatch(tabId: number, steps: InputStep[], label?: string, deadlineMs?: number) {
-    return this.broker.request<{ dispatched: number }>('input.batch', { tabId, steps, label, deadlineMs }, (deadlineMs ?? 10_000) + 8_000);
+    return this.broker.request<{ dispatched: number; kind?: 'pointer' | 'html5' }>('input.batch', { tabId, steps, label, deadlineMs }, (deadlineMs ?? 10_000) + 8_000);
   }
 
   async sleep(ms: number, signal?: AbortSignal) {

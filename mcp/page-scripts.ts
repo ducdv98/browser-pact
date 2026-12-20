@@ -122,13 +122,17 @@ export function actionability(this: Element, force: boolean): Actionable {
   if (!inView) {
     element.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' as ScrollBehavior });
     rect = element.getBoundingClientRect();
+  } else if (window !== window.top) {
+    // The frame itself may be clipped by its parents; this reveals it without moving anything that is already visible.
+    element.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' as ScrollBehavior });
+    rect = element.getBoundingClientRect();
   }
   const x = rect.left + rect.width / 2;
   const y = rect.top + rect.height / 2;
   // The extension's own overlay is not part of the page.
   let top: Element | null = document.elementsFromPoint(x, y).find((node) => node.localName !== 'browser-pact-overlay') ?? null;
   for (let depth = 0; top?.shadowRoot && depth < 50; depth += 1) {
-    const inner = top.shadowRoot.elementsFromPoint(x, y)[0];
+    const inner = top.shadowRoot.elementsFromPoint(x, y).find((node) => node.localName !== 'browser-pact-overlay');
     if (!inner || inner === top) break;
     top = inner;
   }
@@ -175,6 +179,7 @@ export function focusReport(this: HTMLElement) {
   return {
     focused: active === this, editable: isEditable(this), description: describeElement(active),
     same: active === this || this.contains(active), activeEditable: isEditable(active),
+    focusable: this.matches('button, a[href], input, select, textarea, summary, [tabindex], [contenteditable]'),
   };
 }
 

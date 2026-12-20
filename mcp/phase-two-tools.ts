@@ -8,6 +8,7 @@ import type { Resolved, TabState } from './engine.ts';
 import { chordSteps, keyDescriptor } from './keys.ts';
 import { declaration, elementState, expression, focusDeps, focusElement, focusReport } from './page-scripts.ts';
 import { tools } from './tool-schemas.ts';
+import { buildDragPaths } from '../shared/drag-paths.ts';
 import { isLocalUrl, LOCAL_URL_MESSAGE } from '../shared/local-url.ts';
 
 type Register = <Schema extends z.ZodType>(
@@ -251,11 +252,11 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       focusTarget = await engine.resolve(args.tabId, args.target);
       await clickTarget(args.tabId, focusTarget, { button: 'left', clickCount: 1, label: args.label, mark: true });
       if (focusTarget.objectId) {
-        const focus = await engine.callOn<{ focused: boolean; editable: boolean; description: string; same: boolean; activeEditable: boolean }>(
+        const focus = await engine.callOn<{ focused: boolean; editable: boolean; description: string; same: boolean; activeEditable: boolean; focusable: boolean }>(
           args.tabId, focusTarget.objectId,
           declaration(focusReport, focusDeps), [], focusTarget.sessionId);
         if (!focus.same) {
-          if (focus.editable) {
+          if (focus.editable || focus.focusable) {
             fail('ELEMENT_NOT_ACTIONABLE', `The click on ${focusTarget.desc} left the focus on ${focus.description}, so nothing was typed. Retry is safe.`);
           }
           receivedBy = focus.description;
@@ -389,6 +390,20 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     return { ...capabilities, inputGate: true };
   });
 
+  handle(definition('browser_drag'), async (args) => runAction(args, async () => {
+    // Bringing the drop target into view can scroll the source, so the source is resolved again afterwards.
+    await engine.resolve(args.tabId, args.from);
+    const to = await engine.resolve(args.tabId, args.to, { force: true });
+    const from = await engine.resolve(args.tabId, args.from);
+    if (from.sessionId || to.sessionId) {
+      fail('ELEMENT_NOT_ACTIONABLE', 'Drag events cannot reach a cross-site iframe, so this drag was not started. Use browser_evaluate or click-based controls inside that frame.');
+    }
+    const { pointer, native } = buildDragPaths(from.point, to.point);
+    const result = await engine.inputBatch(args.tabId, [...pointer, ...native], labelFor(args.label, `drag ${from.desc} to ${to.desc}`), 15_000);
+    lastPoint.set(args.tabId, to.point);
+    return { dragged: from.desc, to: to.desc, kind: result.kind ?? 'pointer' };
+  }));
+
   handle(definition('browser_dialog'), async ({ tabId, accept, promptText }) => {
     const state = engine.tab(tabId);
     if (!state.dialog) fail('BAD_REQUEST', 'No JavaScript dialog is open on this tab.');
@@ -421,6 +436,128 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       return {};
     }
     return engine.mask(await broker.request('cdp', { ...rest, tabId, sessionId, method, params: params as JsonObject }));
+  });
+
+  handle(definition('browser_network'), async ({ tabId, action, requestId, urlIncludes, type, status, failedOnly, includeBody, limit }) => {
+    const state = await engine.ensureTab(tabId);
+    if (action === 'clear') { state.net.clear(); return { cleared: true }; }
+    const summarize = (record: (typeof state.net extends Map<string, infer R> ? R : never)) => ({
+      requestId: record.id, method: record.method, url: record.url, type: record.type, status: record.failure ? `failed: ${record.failure}` : record.status ?? 'pending',
+      ms: record.ms,
+    });
+    if (action === 'get') {
+      const record = requestId === undefined ? undefined : state.net.get(requestId);
+      if (!record) fail('BAD_REQUEST', 'No request with this requestId is in the log. Use action list first.');
+      let body: unknown;
+      if (includeBody && record.finishedAt !== undefined && !record.failure) {
+        body = await engine.cdp(tabId, 'Network.getResponseBody', { requestId: record.id }, record.sessionId).catch(() => undefined);
+      }
+      return engine.mask({
+        ...summarize(record), requestHeaders: record.headers ?? {}, postData: record.postData, responseHeaders: record.responseHeaders ?? {},
+        mimeType: record.mimeType, ...(body === undefined ? {} : { body }),
+      } as unknown as JsonObject);
+    }
+    const records = [...state.net.values()].filter((record) => (!urlIncludes || record.url.includes(urlIncludes))
+      && (!type || record.type?.toLowerCase() === type.toLowerCase()) && (status === undefined || record.status === status)
+      && (!failedOnly || record.failure !== undefined || (record.status ?? 0) >= 400)).slice(-limit);
+    return engine.mask({ requests: records.map(summarize) as unknown as JsonObject[], total: state.net.size });
+  });
+
+  handle(definition('browser_frames'), async ({ tabId }) => {
+    const state = await engine.ensureTab(tabId);
+    const all = await engine.frames(tabId);
+    const frames = await Promise.all(all.map(async (frame) => {
+      let owner: string | undefined;
+      let ownerElement: string | undefined;
+      let name = frame.name ?? '';
+      if (frame.parentId) {
+        const parent = all.find((item) => item.frameId === frame.parentId);
+        try {
+          const found = await engine.cdp<{ backendNodeId: number }>(tabId, 'DOM.getFrameOwner', { frameId: frame.frameId }, parent?.sessionId);
+          const described = await engine.cdp<any>(tabId, 'DOM.describeNode', { backendNodeId: found.backendNodeId }, parent?.sessionId);
+          const attrs: string[] = described.node.attributes ?? [];
+          const attr = (key: string) => { const at = attrs.indexOf(key); return at >= 0 ? attrs[at + 1] : undefined; };
+          owner = `@${state.refs.allocate(parent?.sessionId ?? '', found.backendNodeId, 'iframe', '')}`;
+          name = name || attr('name') || attr('id') || '';
+          ownerElement = `iframe${attr('id') ? `#${attr('id')}` : ''}${attr('name') ? `[name="${attr('name')}"]` : ''}`;
+        } catch { /* the frame is going away */ }
+      }
+      return {
+        frameId: frame.frameId, ...(frame.parentId ? { parentFrameId: frame.parentId } : {}), ...(frame.sessionId ? { sessionId: frame.sessionId } : {}),
+        name, url: frame.url, ...(owner ? { owner, ownerElement } : {}),
+      };
+    }));
+    return engine.mask({ frames } as unknown as JsonObject);
+  });
+
+  handle(definition('browser_wait'), async (args) => {
+    const { tabId } = args;
+    const state = await engine.ensureTab(tabId);
+    const started = performance.now();
+    const deadline = started + args.timeoutMs;
+    const control = engine.watchControl(tabId);
+    const frames = () => engine.frames(tabId);
+    const inFrames = async (code: string, combine: 'some' | 'every' = 'some') => {
+      const results: boolean[] = [];
+      for (const frame of await frames()) {
+        results.push(await engine.evaluate<boolean>(tabId, code, { frameId: frame.frameId }).catch(() => false));
+      }
+      return combine === 'some' ? results.some(Boolean) : results.every(Boolean);
+    };
+    let lastQuiet = performance.now();
+    const checks: [string, () => Promise<boolean>][] = [];
+    if (args.selector !== undefined) {
+      const selector = JSON.stringify(args.selector);
+      const stateName = args.state ?? 'visible';
+      checks.push([`selector ${args.selector} ${stateName}`, async () => {
+        const visible = `(() => { const e = document.querySelector(${selector}); if (!e) return null; const r = e.getBoundingClientRect(); const s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility === 'visible' && s.display !== 'none'; })()`;
+        const all = await Promise.all((await frames()).map((frame) => engine.evaluate<boolean | null>(tabId, visible, { frameId: frame.frameId }).catch(() => null)));
+        if (stateName === 'attached') return all.some((value) => value !== null);
+        if (stateName === 'visible') return all.some((value) => value === true);
+        return all.every((value) => value !== true);
+      }]);
+    }
+    if (args.text !== undefined) {
+      checks.push([`text "${args.text}" visible`, () => inFrames(`(document.body?.innerText ?? '').replace(/\\s+/g, ' ').includes(${JSON.stringify(args.text!.replace(/\s+/g, ' '))})`)]);
+    }
+    if (args.textGone !== undefined) {
+      checks.push([`text "${args.textGone}" gone`, async () => !(await inFrames(`(document.body?.innerText ?? '').replace(/\\s+/g, ' ').includes(${JSON.stringify(args.textGone!.replace(/\s+/g, ' '))})`))]);
+    }
+    if (args.urlIncludes !== undefined) {
+      checks.push([`URL includes "${args.urlIncludes}"`, async () => (await engine.pageState(tabId)).url.includes(args.urlIncludes!)]);
+    }
+    if (args.function !== undefined) {
+      checks.push([`function ${clip(args.function, 60)}`, async () => Boolean(await engine.evaluate(tabId, `(async () => (${args.function}))()`, { awaitPromise: true }))]);
+    }
+    if (args.load) checks.push(['load complete', async () => (await engine.evaluate<string>(tabId, 'document.readyState')) === 'complete']);
+    if (args.networkIdleMs !== undefined) {
+      checks.push([`network idle ${args.networkIdleMs} ms`, async () => {
+        if (engine.inFlight(state) > 0) { lastQuiet = performance.now(); return false; }
+        return performance.now() - lastQuiet >= args.networkIdleMs!;
+      }]);
+    }
+    if (args.delayMs !== undefined) checks.push([`delay ${args.delayMs} ms`, async () => performance.now() - started >= args.delayMs!]);
+    if (!checks.length) fail('BAD_REQUEST', 'Pass at least one wait condition.');
+    try {
+      let pending: string[] = [];
+      for (;;) {
+        pending = [];
+        const poll = (async () => {
+          for (const [name, check] of checks) if (!(await check().catch(() => false))) pending.push(name);
+        })();
+        await Promise.race([poll, control.failed]);
+        if (!pending.length) break;
+        if (performance.now() > deadline) fail('TIMEOUT', `Timed out after ${args.timeoutMs} ms; still false: ${pending.join('; ')}.`);
+        await Promise.race([sleep(50), control.failed]);
+      }
+    } finally {
+      control.dispose();
+    }
+    const page = await engine.pageState(tabId).catch(() => undefined);
+    const result: JsonObject = { waited: Math.round(performance.now() - started), ...(page ? { url: page.url, title: page.title } : {}) };
+    if (page) { state.lastUrl = page.url; state.lastTitle = page.title; }
+    if (args.snapshot) return new Blocks([json(result), text(await snapshotBlock(tabId, args.snapshotScope, state))]);
+    return result;
   });
 
   void focusElement;
