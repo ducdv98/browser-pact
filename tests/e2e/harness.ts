@@ -146,6 +146,7 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
   let site: Awaited<ReturnType<typeof startTestSite>> | undefined;
   const clients: Client[] = [];
   let setup = true;
+  let placeholderReply = false;
   let failed = false;
   let failure: unknown;
 
@@ -247,12 +248,14 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
         if (!Array.isArray(reply.content)) throw new Error(`${name} returned no tool content`);
         const text = reply.content.find((part) => part.type === 'text')?.text;
         if (typeof text !== 'string') throw new Error(`${name} returned no text result`);
+        if (reply.isError && text === 'INTERNAL: Not implemented in this build.') placeholderReply = true;
         return reply.isError ? text : JSON.parse(text);
       },
     });
   } catch (error) {
     failed = true;
     failure = setup ? new HarnessError(`E2E setup failed: ${String(error)}`, { cause: error }) : error;
+    if (placeholderReply && failure instanceof Error) Object.assign(failure, { placeholderReply: true });
     throw failure;
   } finally {
     const cleanup = await Promise.allSettled([
@@ -280,9 +283,6 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
       }
     }
     if (errors.length > 0) {
-      if (failed && !setup) {
-        throw new AggregateError([failure, ...errors], `E2E test and teardown failed: ${String(failure)}`);
-      }
       const cause = new AggregateError(failed ? [failure, ...errors] : errors);
       throw new HarnessError(failed ? `${String(failure)}; teardown also failed` : 'E2E teardown failed', { cause });
     }

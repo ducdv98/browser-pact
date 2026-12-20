@@ -105,3 +105,26 @@ test('an empty shard succeeds without running another shard’s files', (t) => {
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.throws(() => readFileSync(visits), { code: 'ENOENT' });
 });
+
+test('G0 mode checks required files even when they are absent and retries ordinary e2e files', (t) => {
+  const { addFile, run, visits, logs } = fixture(t);
+  addFile('isolation', `test('placeholder', () => {
+    throw Object.assign(new Error('INTERNAL: Not implemented in this build.'), { placeholderReply: true });
+  });`);
+  addFile('smoke', `test('passes on retry', () => {
+    if (!existsSync('retried')) {
+      writeFileSync('retried', '');
+      throw new Error('failed on first attempt');
+    }
+  });`);
+
+  const result = run(['--g0', '--retry']);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /isolation\.test\.ts.+feature missing/);
+  assert.equal(result.stdout.match(/close-space\.test\.ts.+harness error.+missing/g)?.length, 1);
+  assert.match(result.stdout, /Flaky e2e file tests\/e2e\/smoke\.test\.ts/);
+  assert.equal(readFileSync(visits, 'utf8'), 'isolation\nsmoke\nsmoke\n');
+  const report = globSync('isolation.test.ts/**/test.log', { cwd: logs });
+  assert.equal(report.length, 1);
+  assert.match(readFileSync(join(logs, report[0]), 'utf8'), /feature missing/);
+});

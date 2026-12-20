@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const gate = fileURLToPath(new URL('../../scripts/check-g0.ts', import.meta.url));
+
+function fixture(t: TestContext) {
+  const cwd = mkdtempSync(join(tmpdir(), 'check-g0-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+
+  function write(file: string, body: string) {
+    const path = join(cwd, file);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, body);
+  }
+
+  function cases(file: string, body: string) {
+    write(file, `
+      import assert from 'node:assert/strict';
+      import { test } from 'node:test';
+      ${body}
+    `);
+  }
+
+  function run(...args: string[]) {
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const result = spawnSync(process.execPath, [gate, ...args], {
+      cwd, env, encoding: 'utf8', timeout: 10_000,
+    });
+    assert.ifError(result.error);
+    return { status: result.status, output: result.stdout + result.stderr };
+  }
+
+  return { write, cases, run };
+}
+
+test('the gate reports planned module failures and failures against the placeholders', (t) => {
+  const { write, cases, run } = fixture(t);
+  const control = 'tests/unit/control.test.ts';
+  const brokerClient = 'tests/unit/broker-client.test.ts';
+  const broker = 'tests/unit/broker.test.ts';
+  const isolation = 'tests/e2e/isolation.test.ts';
+
+  write(control, "import '../../shared/control.ts';");
+  cases(brokerClient, `
+    test('dynamic import', () => import('../../mcp/broker-client.ts?lazy'));
+    test('require resolution', async () => {
+      const { createRequire } = await import('node:module');
+      const { fileURLToPath } = await import('node:url');
+      createRequire(import.meta.url).resolve(fileURLToPath(new URL('../../mcp/broker-client.ts', import.meta.url)));
+    });
+  `);
+  cases(broker, `
+    test('broker socket', () => {
+      assert.fail('Not implemented in this build. The broker did not serve its socket.');
+    });
+  `);
+  cases(isolation, `
+    test('space creation report', () => {
+      throw Object.assign(new Error('INTERNAL: Not implemented in this build.'), { placeholderReply: true });
+    });
+    test('space creation assertion', () => {
+      try { assert.equal('string', 'object'); }
+      catch (error) { throw Object.assign(error, { placeholderReply: true }); }
+    });
+  `);
+
+  const { status, output } = run(control, brokerClient, broker, isolation);
+  assert.equal(status, 0, output);
+  assert.match(output, /G1 file.+Failure.+Classification/);
+  assert.match(output, /control\.test\.ts.+feature missing.+shared\/control\.ts/);
+  assert.match(output, /dynamic import.+feature missing.+mcp\/broker-client\.ts/);
+  assert.match(output, /require resolution.+feature missing.+broker-client\.ts/);
+  assert.match(output, /broker socket.+feature missing/);
+  assert.match(output, /space creation report.+feature missing/);
+  assert.match(output, /space creation assertion.+feature missing/);
+});
+
+test('the gate rejects harness errors, missing or skipped files, and unexpected passes', (t) => {
+  const { write, cases, run } = fixture(t);
+  const control = 'tests/unit/control.test.ts';
+  const broker = 'tests/unit/broker.test.ts';
+  const isolation = 'tests/e2e/isolation.test.ts';
+  const cdpScope = 'tests/e2e/cdp-scope.test.ts';
+  const close = 'tests/e2e/close-space.test.ts';
+  const local = 'tests/e2e/local-files.test.ts';
+
+  write(control, "import './missing-test-helper.ts';");
+  cases(broker, `test('broker timeout', () => { throw new Error('The broker did not accept connections. Broker ready'); });`);
+  cases(isolation, `
+    test('feature missing', () => {
+      throw Object.assign(new Error('INTERNAL: Not implemented in this build.'), { placeholderReply: true });
+    });
+    test('assertion before the first tool call', () => { assert.equal(0, 1); });
+    test('teardown failed', () => {
+      throw Object.assign(new Error('INTERNAL: Not implemented in this build. Teardown also failed.'), {
+        name: 'HarnessError', placeholderReply: true,
+      });
+    });
+    test('failure before a tool replied', () => { throw new Error('INTERNAL: Not implemented in this build.'); });
+  `);
+  cases(cdpScope, `test('skipped scope case', { skip: 'display unavailable' }, () => {});`);
+  cases(close, `test('passing close case', () => {});`);
+
+  const { status, output } = run(control, broker, isolation, cdpScope, close, local);
+  assert.equal(status, 1, output);
+  assert.match(output, /control\.test\.ts.+harness error.+missing-test-helper\.ts/);
+  assert.match(output, /broker timeout.+harness error/);
+  assert.match(output, /assertion before the first tool call.+harness error/);
+  assert.match(output, /teardown failed.+harness error/);
+  assert.match(output, /failure before a tool replied.+harness error/);
+  assert.match(output, /skipped scope case.+harness error.+display unavailable/);
+  assert.match(output, /close-space\.test\.ts.+harness error.+passed unexpectedly/);
+  assert.match(output, /local-files\.test\.ts.+harness error.+file is missing/);
+});

@@ -74,18 +74,16 @@ async function startBroker(
         if (!['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '')) {
           throw error;
         }
+        if (broker.stderr().split('\n').includes('Not implemented in this build.')) {
+          assert.fail('Not implemented in this build. The broker did not serve its socket.');
+        }
         await delay(20, undefined, { signal: t.signal });
       }
     }
     const code = await broker.exited;
     assert.equal(code, 0, broker.stderr());
-    assert.fail('Not implemented in this build. The broker exited before serving its socket.');
-  })(), 'broker listening', 2500, () => {
-    if (!broker.stderr()) {
-      return 'Not implemented in this build. The broker did not serve its socket.';
-    }
-    return `The broker did not accept connections. ${broker.stderr()}`;
-  });
+    assert.fail('The broker exited before serving its socket.');
+  })(), 'broker listening', 2500, () => `The broker did not accept connections. ${broker.stderr()}`);
 
   await broker.extension.receive('features');
   const token = (await readFile(join(home, 'token'), 'utf8')).trim();

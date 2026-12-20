@@ -16,14 +16,14 @@ env:
 jobs:
   check:
     if: github.event.action != 'labeled' || github.event.label.name == 'full-ci'
-    name: ${{ matrix.script }} (${{ matrix.os }})
+    name: ${{ matrix.name }} (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, script: test }
-          - { os: macos-15, script: typecheck }
-          - { os: macos-15, script: test }
+          - { os: ubuntu-24.04, name: test, script: 'test:ci' }
+          - { os: macos-15, name: typecheck, script: typecheck }
+          - { os: macos-15, name: test, script: 'test:ci' }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
@@ -175,14 +175,14 @@ jobs:
           fi
           "$binary" --version
           echo "E2E_CHROME_BIN=$binary" >> "$GITHUB_ENV"
-      - name: Run e2e files
+      - name: Run e2e files and check G0
         id: run
         shell: bash
         env:
           E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
           E2E_CHROME_NO_SANDBOX: ${{ runner.os == 'Linux' && '1' || '0' }}
         run: |
-          args=(--retry --shard "$E2E_SHARD")
+          args=(--g0 --retry --shard "$E2E_SHARD")
           if [[ "$E2E_BROWSER" == stable ]]; then
             args+=(--write-timings "$RUNNER_TEMP/e2e-timings.json")
           fi

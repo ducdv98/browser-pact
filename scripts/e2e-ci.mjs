@@ -4,11 +4,15 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { shardFiles } from './e2e-shard.mjs';
+import { g1E2eFiles } from './g1-files.ts';
 
-/** @param {string} file */
-function runFile(file) {
+const gate = fileURLToPath(new URL('./check-g0.ts', import.meta.url));
+
+/** @param {string} file @param {boolean} checkG0 */
+function runFile(file, checkG0) {
   console.log(`Running ${file}`);
   const env = { ...process.env };
   let log;
@@ -23,7 +27,7 @@ function runFile(file) {
     fd = openSync(log, 'w');
   }
 
-  const result = spawnSync(process.execPath, ['--test', file], {
+  const result = spawnSync(process.execPath, [checkG0 ? gate : '--test', file], {
     env,
     stdio: fd === undefined ? 'inherit' : ['inherit', fd, fd],
   });
@@ -31,13 +35,14 @@ function runFile(file) {
   if (log) process.stdout.write(readFileSync(log));
   if (result.error) console.error(result.error);
   if (result.signal) console.error(`${file} was killed by ${result.signal}`);
-  if (result.status === 0 && logDir) rmSync(logDir, { recursive: true });
+  if (result.status === 0 && logDir && !checkG0) rmSync(logDir, { recursive: true });
   return result.status === 0;
 }
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
+    g0: { type: 'boolean', default: false },
     retry: { type: 'boolean' },
     shard: { type: 'string', default: '1/1' },
     'write-timings': { type: 'string' },
@@ -50,6 +55,11 @@ if (!Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index < 1 ||
   throw new Error('--shard must specify a 1-based index and count, such as 1/3');
 }
 const available = globSync('tests/e2e/*.test.ts');
+if (values.g0) {
+  for (const file of g1E2eFiles) {
+    if (!available.includes(file)) available.push(file);
+  }
+}
 const files = positionals.length ? [...new Set(positionals.map((name) => {
   const file = available.find((path) => basename(path) === name || resolve(path) === resolve(name));
   if (!file) throw new Error(`Unknown e2e file: ${name}`);
@@ -66,13 +76,14 @@ console.log(`E2E shard ${index}/${count} has ${chosen.length} file(s)`);
 /** @type {Record<string, number>} */
 const measured = {};
 for (const file of chosen) {
+  const checkG0 = values.g0 && g1E2eFiles.has(file);
   let start = performance.now();
-  if (runFile(file)) {
+  if (runFile(file, checkG0)) {
     measured[file] = Math.ceil(performance.now() - start);
     continue;
   }
   start = performance.now();
-  if (values.retry && runFile(file)) {
+  if (!checkG0 && values.retry && runFile(file, false)) {
     measured[file] = Math.ceil(performance.now() - start);
     const escaped = file.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
     console.log(`::warning::Flaky e2e file ${escaped} passed on retry`);
