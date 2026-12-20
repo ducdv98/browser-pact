@@ -122,7 +122,7 @@ interface TabIdArgs { tabId: number }
 export interface OperationArgs {
   hello: Record<never, never>;
   capabilities: TabIdArgs;
-  'spaces.list': Record<never, never>;
+  'spaces.list': { spaceId?: number };
   'spaces.create': { name: string; url?: string };
   'spaces.close': SpaceIdArgs;
   'spaces.switch': SpaceIdArgs;
@@ -134,13 +134,20 @@ export interface OperationArgs {
   'space.setStatus': SpaceIdArgs & { text: string };
   'space.markError': SpaceIdArgs & { message: string };
   'tabs.list': SpaceIdArgs;
-  'tabs.create': SpaceIdArgs & { url?: string };
+  'tabs.create': SpaceIdArgs & { url?: string; active?: boolean };
   'tabs.close': TabIdArgs;
   'tabs.activate': TabIdArgs;
   'tabs.adopt': TabIdArgs;
-  'tabs.navigate': TabIdArgs & { url: string };
+  'tabs.navigate': TabIdArgs & {
+    url?: string;
+    reload?: boolean;
+    ignoreCache?: boolean;
+    waitUntil?: 'load' | 'commit' | 'none';
+    timeoutMs?: number;
+    waitFor?: string;
+  };
   'downloads.list': SpaceIdArgs;
-  cdp: TabIdArgs & { method: string; params: JsonObject; sessionId?: string; deadlineMs?: number };
+  cdp: TabIdArgs & { method: string; params: JsonObject; sessionId?: string; deadlineMs?: number; frameId?: string; evaluate?: boolean };
   'input.batch': TabIdArgs & { steps: InputStep[]; label?: string; deadlineMs?: number };
   screenshot: TabIdArgs & JsonObject;
   'record.state': TabIdArgs & { mode: 'live' | 'clean' | null; startedAt?: number };

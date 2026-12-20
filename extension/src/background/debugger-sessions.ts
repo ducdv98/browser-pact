@@ -1,0 +1,416 @@
+import { isLocalUrl } from '../../../shared/local-url.ts';
+import type { JsonObject } from '../../../shared/protocol.ts';
+import type { ProtocolFailure } from '../../../shared/protocol-error.ts';
+import { checkCdpPolicy } from './cdp-policy.ts';
+import { failure } from './failure.ts';
+import { guardOnly, guardedFetch, LocalFileGuard } from './local-file-guard.ts';
+import type { Agent, SpaceRegistry, SpaceTab } from './spaces.ts';
+
+interface Context {
+  id: number;
+  sessionId?: string;
+}
+
+interface Session {
+  tab: SpaceTab;
+  owner: Agent;
+  controller: AbortController;
+  attached: boolean;
+  ready: Promise<void>;
+  children: Map<string, { ready: Promise<void>; targetId?: string }>;
+  contexts: Map<string, Context>;
+  paused: Map<string | undefined, Map<string, 'request' | 'response' | 'auth'>>;
+  restoringFetch: Set<string | undefined>;
+}
+
+const autoAttach = {
+  autoAttach: true, waitForDebuggerOnStart: true, flatten: true,
+  filter: [{ type: 'iframe', exclude: false }, { exclude: true }],
+};
+
+const domainProbes = {
+  Accessibility: ['Accessibility.getFullAXTree', { depth: 0 }],
+  Audits: ['Audits.enable', {}],
+  CacheStorage: ['CacheStorage.requestCacheNames', {}],
+  DOM: ['DOM.getDocument', { depth: 0 }],
+  DOMSnapshot: ['DOMSnapshot.captureSnapshot', { computedStyles: [] }],
+  DOMStorage: ['DOMStorage.enable', {}],
+  Debugger: ['Debugger.enable', {}],
+  Emulation: ['Emulation.canEmulate', {}],
+  Fetch: ['Fetch.enable', guardOnly],
+  HeapProfiler: ['HeapProfiler.enable', {}],
+  IndexedDB: ['IndexedDB.enable', {}],
+  Log: ['Log.enable', {}],
+  Network: ['Network.canClearBrowserCookies', {}],
+  Page: ['Page.getFrameTree', {}],
+  Performance: ['Performance.getMetrics', {}],
+  Profiler: ['Profiler.enable', {}],
+  Runtime: ['Runtime.evaluate', { expression: 'true', returnByValue: true }],
+  ServiceWorker: ['ServiceWorker.enable', {}],
+  Storage: ['Storage.getUsageAndQuota', {}],
+  Target: ['Target.getTargetInfo', {}],
+  Tracing: ['Tracing.getCategories', {}],
+} as const;
+
+function target(tabId: number, sessionId?: string): chrome.debugger.DebuggerSession {
+  return sessionId === undefined ? { tabId } : { tabId, sessionId };
+}
+
+export function protectedPage(url = '') {
+  return /^(?:chrome|chrome-untrusted|chrome-search|chrome-extension|devtools|edge|brave|view-source):/i.test(url)
+    || /^https:\/\/(?:chromewebstore\.google\.com|chrome\.google\.com\/webstore(?:\/|$))/i.test(url);
+}
+
+function chromeMessage(error: unknown) {
+  if (!(error instanceof Error)) return 'Chrome rejected the command.';
+  try {
+    return (JSON.parse(error.message) as { message?: string }).message ?? error.message;
+  } catch {
+    return error.message;
+  }
+}
+
+export function interruptible<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    return Promise.reject(signal.reason);
+  }
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    void promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
+export class DebuggerSessions {
+  readonly guard: LocalFileGuard;
+  private readonly sessions = new Map<number, Session>();
+  private readonly detaching = new Map<number, Promise<void>>();
+
+  private readonly registry: SpaceRegistry;
+
+  constructor(registry: SpaceRegistry) {
+    this.registry = registry;
+    this.guard = new LocalFileGuard(registry, (tabId, reason) => this.detach(tabId, reason));
+    chrome.debugger.onDetach.addListener(({ tabId }, reason) => {
+      if (tabId === undefined) return;
+      const session = this.sessions.get(tabId);
+      if (!session) return;
+      session.attached = false;
+      session.controller.abort(failure('DEBUGGER_DETACHED', 'Chrome detached the debugger. Check the tab, then retry once.'));
+      this.sessions.delete(tabId);
+      if (!session.tab.local) registry.emit(session.tab.space, { type: 'debugger-detached', tabId, reason }, session.owner);
+    });
+    chrome.debugger.onEvent.addListener((source, method, params) => {
+      if (source.tabId === undefined) return;
+      const session = this.sessions.get(source.tabId);
+      if (!session) return;
+      this.onEvent(session, source, method, (params ?? {}) as JsonObject);
+    });
+  }
+
+  async inspect(tab: SpaceTab, recover = false) {
+    tab.lifetime.signal.throwIfAborted();
+    const info = await chrome.tabs.get(tab.tabId).catch(() => {
+      throw failure('TAB_CLOSED', `Tab ${tab.tabId} closed. Use browser_tabs to list the remaining tabs.`);
+    });
+    tab.lifetime.signal.throwIfAborted();
+    if (info.windowId !== tab.space.windowId) throw failure('TAB_NOT_IN_SPACE', `Tab ${tab.tabId} moved out of its Space.`);
+    this.guard.inspect(tab, info, recover);
+    return info;
+  }
+
+  private async attach(tab: SpaceTab, signal: AbortSignal) {
+    const { tabId } = tab;
+    const cleanup = this.detaching.get(tabId);
+    if (cleanup) await cleanup;
+    const current = await this.inspect(tab);
+    signal.throwIfAborted();
+    if (protectedPage(current.url) || protectedPage(current.pendingUrl)) {
+      throw failure('PROTECTED_PAGE', 'Chrome protects this page from the debugger. Navigate to a web page.');
+    }
+    let session = this.sessions.get(tabId);
+    if (!session) {
+      const owner = this.registry.owner(tab.space);
+      if (!owner) throw failure('NOT_OWNER', 'This agent does not own the space. Use space_claim first.');
+      const pending: Session = {
+        tab, owner, controller: new AbortController(), attached: false, ready: Promise.resolve(),
+        children: new Map(), contexts: new Map(), paused: new Map(), restoringFetch: new Set(),
+      };
+      this.sessions.set(tabId, pending);
+      pending.ready = this.initialize(pending);
+      session = pending;
+    }
+    await interruptible(session.ready, session.controller.signal);
+    return session;
+  }
+
+  private async initialize(session: Session) {
+    const { tabId } = session.tab;
+    try {
+      await chrome.debugger.attach(target(tabId), '1.3');
+      session.attached = true;
+      session.controller.signal.throwIfAborted();
+      await this.send(session, 'Fetch.enable', guardOnly);
+      await this.send(session, 'Page.enable');
+      await this.send(session, 'Target.setAutoAttach', autoAttach);
+      await this.inspect(session.tab);
+      this.registry.emit(session.tab.space, { type: 'debugger-attached', tabId }, session.owner);
+    } catch (error) {
+      if (session.controller.signal.aborted) throw session.controller.signal.reason;
+      const reason = failure('DEBUGGER_ATTACH_FAILED', `Could not attach the debugger. ${chromeMessage(error)}`);
+      // Cleanup must run after this initialization promise settles.
+      void this.detach(tabId, reason);
+      throw reason;
+    }
+  }
+
+  detach(tabId: number, reason: ProtocolFailure) {
+    const existing = this.detaching.get(tabId);
+    if (existing) return existing;
+    const session = this.sessions.get(tabId);
+    if (!session) return Promise.resolve();
+    this.sessions.delete(tabId);
+    session.controller.abort(reason);
+    const cleanup = session.ready.catch(() => undefined).then(async () => {
+      if (session.attached) await chrome.debugger.detach(target(tabId)).catch(() => undefined);
+    }).finally(() => {
+      this.detaching.delete(tabId);
+      if (!session.tab.local && !session.tab.lifetime.signal.aborted) {
+        this.registry.emit(session.tab.space, { type: 'debugger-detached', tabId, reason: reason.message }, session.owner);
+      }
+    });
+    this.detaching.set(tabId, cleanup);
+    return cleanup;
+  }
+
+  private send<T = unknown>(session: Session, method: string, params?: object, sessionId?: string): Promise<T> {
+    session.controller.signal.throwIfAborted();
+    const destination = target(session.tab.tabId, sessionId);
+    return interruptible(chrome.debugger.sendCommand(destination, method, params) as Promise<T>, session.controller.signal);
+  }
+
+  private onEvent(session: Session, source: chrome.debugger.DebuggerSession, method: string, params: JsonObject) {
+    const { tabId, space } = session.tab;
+    const sessionId = source.sessionId;
+    if (method === 'Fetch.requestPaused' && isLocalUrl((params.request as JsonObject | undefined)?.url)) {
+      if (params.resourceType === 'Document' && !sessionId) this.guard.mark(tabId);
+      if (!session.controller.signal.aborted) {
+        void this.send(session, 'Fetch.failRequest', { requestId: params.requestId, errorReason: 'BlockedByClient' }, sessionId)
+          .catch(() => undefined);
+      }
+      return;
+    }
+    if (!this.guard.inspectEvent(tabId, method, params, sessionId !== undefined)) return;
+    if ((method === 'Fetch.requestPaused' || method === 'Fetch.authRequired') && typeof params.requestId === 'string') {
+      const stage = method === 'Fetch.authRequired' ? 'auth'
+        : params.responseStatusCode !== undefined || params.responseErrorReason !== undefined ? 'response' : 'request';
+      if (session.restoringFetch.has(sessionId)) {
+        void this.continuePaused(session, sessionId, params.requestId, stage);
+        return;
+      }
+      let paused = session.paused.get(sessionId);
+      if (!paused) {
+        paused = new Map();
+        session.paused.set(sessionId, paused);
+      }
+      paused.set(params.requestId, stage);
+    }
+    if (method === 'Page.downloadWillBegin') session.tab.downloadStartedAt = performance.now();
+    if (method === 'Runtime.executionContextCreated') {
+      const context = params.context as { id?: number; auxData?: { frameId?: string; isDefault?: boolean } } | undefined;
+      if (context?.id !== undefined && context.auxData?.isDefault && context.auxData.frameId) {
+        session.contexts.set(context.auxData.frameId, { id: context.id, sessionId });
+      }
+    } else if (method === 'Runtime.executionContextsCleared' || method === 'Runtime.executionContextDestroyed') {
+      for (const [frame, context] of session.contexts) {
+        if (context.sessionId === sessionId && (method === 'Runtime.executionContextsCleared'
+            || context.id === params.executionContextId)) session.contexts.delete(frame);
+      }
+    }
+    if (method === 'Target.attachedToTarget') {
+      const child = params.sessionId;
+      const info = params.targetInfo as JsonObject | undefined;
+      if (typeof child !== 'string' || info?.type !== 'iframe') return;
+      const ready = this.initializeChild(session, child);
+      session.children.set(child, { ready, targetId: typeof info.targetId === 'string' ? info.targetId : undefined });
+      void ready.then(() => {
+        if (!session.controller.signal.aborted && !session.tab.local && session.children.has(child)) {
+          this.registry.emit(space, { type: 'cdp', tabId, sessionId, method, params }, session.owner);
+        }
+      }, () => {
+        session.children.delete(child);
+        if (!session.controller.signal.aborted) {
+          void this.send(session, 'Target.detachFromTarget', { sessionId: child }, sessionId).catch(() => undefined);
+        }
+      });
+      return;
+    }
+    if (method === 'Target.detachedFromTarget' && typeof params.sessionId === 'string') {
+      session.children.delete(params.sessionId);
+      session.paused.delete(params.sessionId);
+    }
+    if (method === 'Target.targetInfoChanged') {
+      const id = (params.targetInfo as JsonObject | undefined)?.targetId;
+      if (![...session.children.values()].some(({ targetId }) => targetId !== undefined && targetId === id)) return;
+    } else if (method.startsWith('Target.') && method !== 'Target.detachedFromTarget') return;
+    this.registry.emit(space, { type: 'cdp', tabId, sessionId, method, params }, session.owner);
+  }
+
+  private async initializeChild(session: Session, child: string) {
+    await this.send(session, 'Fetch.enable', guardOnly, child);
+    await this.send(session, 'Page.enable', {}, child);
+    await this.send(session, 'Target.setAutoAttach', autoAttach, child);
+    await this.send(session, 'Runtime.runIfWaitingForDebugger', {}, child);
+  }
+
+  async command(tab: SpaceTab, method: string, params: JsonObject, options: {
+    sessionId?: string; frameId?: string; evaluate?: boolean; signal: AbortSignal;
+  }) {
+    const { frameId, signal } = options;
+    let { sessionId } = options;
+    const first = await this.inspect(tab);
+    checkCdpPolicy(method, params, first.url ?? '');
+    if (method === 'DOM.setFileInputFiles') {
+      throw failure('UNSUPPORTED', 'Attaching host files requires the guarded upload tool.');
+    }
+    if (method.startsWith('Target.') && (params.targetId !== undefined || method === 'Target.setDiscoverTargets'
+      || method === 'Target.autoAttachRelated' || method === 'Target.detachFromTarget')) {
+      throw failure('CDP_METHOD_DENIED', `${method} is not allowed: target access is limited to this tab’s guarded sessions.`);
+    }
+    if (isLocalUrl(params.url) && method === 'Fetch.continueRequest') {
+      throw failure('BAD_REQUEST', 'Use an HTTP URL when continuing a request.');
+    }
+    const session = await this.attach(tab, signal);
+    try {
+      if (frameId !== undefined) {
+        await this.enableContexts(session);
+        const context = session.contexts.get(frameId);
+        if (!context) throw failure('BAD_REQUEST', 'Frame not found. Use Page.getFrameTree to check frame ids.');
+        sessionId = context.sessionId;
+        params = { ...params, contextId: context.id };
+      }
+      if (sessionId !== undefined) {
+        const child = session.children.get(sessionId);
+        if (!child) throw failure('BAD_REQUEST', 'The CDP session is not attached to this tab.');
+        await child.ready;
+      }
+      const current = await this.inspect(tab);
+      signal.throwIfAborted();
+      const checked = checkCdpPolicy(method, params, current.url ?? '');
+      let result: unknown;
+      if (options.evaluate) result = await this.evaluate(session, checked, signal, sessionId);
+      else if (method === 'Fetch.disable') result = await this.restoreFetch(session, sessionId);
+      else {
+        const sent = method === 'Fetch.enable' ? guardedFetch(checked)
+          : method === 'Target.setAutoAttach' ? autoAttach : checked;
+        result = await this.send(session, method, sent, sessionId);
+        if (/^Fetch\.(continueRequest|continueWithAuth|continueResponse|fulfillRequest|failRequest)$/.test(method)
+            && typeof checked.requestId === 'string') {
+          session.paused.get(sessionId)?.delete(checked.requestId);
+        }
+      }
+      await this.inspect(tab);
+      session.controller.signal.throwIfAborted();
+      if (method === 'Page.getNavigationHistory' && result && typeof result === 'object' && 'entries' in result
+          && Array.isArray(result.entries)) {
+        return { ...result, entries: result.entries.map((entry: JsonObject) => {
+          if (!isLocalUrl(entry.url) && !isLocalUrl(entry.userTypedURL)) return entry;
+          const { title: _title, url: _url, userTypedURL: _typedUrl, ...safe } = entry;
+          return safe;
+        }) };
+      }
+      return result ?? {};
+    } catch (error) {
+      signal.throwIfAborted();
+      this.rethrow(session, error);
+    }
+  }
+
+  private async continuePaused(session: Session, sessionId: string | undefined, requestId: string, stage: 'request' | 'response' | 'auth') {
+    if (session.controller.signal.aborted) return;
+    const method = stage === 'auth' ? 'Fetch.continueWithAuth'
+      : stage === 'response' ? 'Fetch.continueResponse' : 'Fetch.continueRequest';
+    const params = stage === 'auth' ? { requestId, authChallengeResponse: { response: 'Default' } } : { requestId };
+    await this.send(session, method, params, sessionId).catch(() => undefined);
+  }
+
+  private async restoreFetch(session: Session, sessionId?: string) {
+    session.restoringFetch.add(sessionId);
+    const paused = session.paused.get(sessionId);
+    session.paused.delete(sessionId);
+    try {
+      await Promise.all(Array.from(paused ?? [], ([id, stage]) => this.continuePaused(session, sessionId, id, stage)));
+      return await this.send(session, 'Fetch.enable', guardOnly, sessionId);
+    } finally {
+      session.restoringFetch.delete(sessionId);
+    }
+  }
+
+  private async evaluate(session: Session, params: Record<string, unknown>, signal: AbortSignal, sessionId?: string) {
+    const objectGroup = crypto.randomUUID();
+    try {
+      const response = await this.send<{
+        result?: { objectId?: string; subtype?: string }; exceptionDetails?: unknown;
+      }>(session, 'Runtime.evaluate', {
+        ...params, objectGroup, returnByValue: false, replMode: true, awaitPromise: false,
+      }, sessionId);
+      signal.throwIfAborted();
+      if (response.exceptionDetails || !response.result?.objectId) return response;
+      const { objectId, subtype } = response.result;
+      if (subtype === 'promise' && params.awaitPromise !== false) {
+        return await interruptible(this.send(session, 'Runtime.awaitPromise', {
+          promiseObjectId: objectId, returnByValue: true,
+        }, sessionId), signal);
+      }
+      return await this.send(session, 'Runtime.callFunctionOn', {
+        objectId, functionDeclaration: 'function () { return this; }', returnByValue: true,
+      }, sessionId);
+    } finally {
+      if (!session.controller.signal.aborted) {
+        void this.send(session, 'Runtime.releaseObjectGroup', { objectGroup }, sessionId).catch(() => undefined);
+      }
+    }
+  }
+
+  private async enableContexts(session: Session) {
+    await this.send(session, 'Runtime.enable');
+    await Promise.all([...session.children].map(async ([child, { ready }]) => {
+      await ready;
+      await this.send(session, 'Runtime.enable', {}, child);
+    }));
+  }
+
+  private rethrow(session: Session, error: unknown): never {
+    session.controller.signal.throwIfAborted();
+    session.tab.lifetime.signal.throwIfAborted();
+    if (error && typeof error === 'object' && 'code' in error) throw error;
+    const message = chromeMessage(error);
+    if (/debugger is not attached|target closed|session (?:with given id )?(?:not found|closed)/i.test(message)) {
+      throw failure('DEBUGGER_DETACHED', 'Chrome detached the debugger. Check the tab, then retry once.');
+    }
+    throw failure('CDP_ERROR', message);
+  }
+
+  async capabilities(tab: SpaceTab, signal: AbortSignal) {
+    const session = await this.attach(tab, signal);
+    signal.throwIfAborted();
+    const domains = Object.fromEntries(await Promise.all(Object.entries(domainProbes).map(async ([domain, [method, params]]) => {
+      try {
+        const url = tab.info.url;
+        const args = domain === 'Storage' && url ? { origin: new URL(url).origin }
+          : domain === 'CacheStorage' && url ? { securityOrigin: new URL(url).origin } : params;
+        if (domain === 'Fetch') return [domain, true]; // Initialization already enabled the guard.
+        await this.send(session, method, args);
+        if (method.endsWith('.enable')) await this.send(session, `${domain}.disable`).catch(() => undefined);
+        return [domain, true];
+      } catch {
+        session.controller.signal.throwIfAborted();
+        return [domain, false];
+      }
+    })));
+    await this.inspect(tab);
+    session.controller.signal.throwIfAborted();
+    return { domains: { ...domains, Input: false }, inputGate: false };
+  }
+}

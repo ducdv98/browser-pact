@@ -1,0 +1,248 @@
+import { isLocalUrl, LOCAL_URL_MESSAGE } from '../../../shared/local-url.ts';
+import type { OperationArgs } from '../../../shared/protocol.ts';
+import { DebuggerSessions, interruptible, protectedPage } from './debugger-sessions.ts';
+import { failure, integer, string } from './failure.ts';
+import { localFailure } from './local-file-guard.ts';
+import type { Agent, Space, SpaceRegistry, SpaceTab } from './spaces.ts';
+
+function assertNavigationUrl(url: unknown) {
+  string(url, 'URL');
+  if (isLocalUrl(url)) throw failure('BAD_REQUEST', LOCAL_URL_MESSAGE);
+}
+
+function topNavigation(tab: SpaceTab, signal: AbortSignal, waitUntil: 'commit' | 'load') {
+  const settled = Promise.withResolvers<void>();
+  const { tabId } = tab;
+  let committed = false;
+
+  const commit = (details: chrome.webNavigation.WebNavigationFramedCallbackDetails) => {
+    if (details.tabId !== tabId || details.frameId !== 0) return;
+    committed = true;
+    if (waitUntil === 'commit') settled.resolve();
+  };
+  const complete = (details: chrome.webNavigation.WebNavigationFramedCallbackDetails) => {
+    if (details.tabId === tabId && details.frameId === 0 && committed) settled.resolve();
+  };
+  const sameDocument = (details: chrome.webNavigation.WebNavigationFramedCallbackDetails) => {
+    if (details.tabId === tabId && details.frameId === 0) settled.resolve();
+  };
+  const error = (details: chrome.webNavigation.WebNavigationFramedErrorCallbackDetails) => {
+    if (details.tabId !== tabId || details.frameId !== 0 || details.error === 'net::ERR_ABORTED') return;
+    settled.reject(navigationError(details.error));
+  };
+  chrome.webNavigation.onCommitted.addListener(commit);
+  chrome.webNavigation.onCompleted.addListener(complete);
+  chrome.webNavigation.onHistoryStateUpdated.addListener(sameDocument);
+  chrome.webNavigation.onReferenceFragmentUpdated.addListener(sameDocument);
+  chrome.webNavigation.onErrorOccurred.addListener(error);
+  const ready = interruptible(settled.promise, signal);
+  void ready.catch(() => undefined);
+  return {
+    ready,
+    dispose() {
+      chrome.webNavigation.onCommitted.removeListener(commit);
+      chrome.webNavigation.onCompleted.removeListener(complete);
+      chrome.webNavigation.onHistoryStateUpdated.removeListener(sameDocument);
+      chrome.webNavigation.onReferenceFragmentUpdated.removeListener(sameDocument);
+      chrome.webNavigation.onErrorOccurred.removeListener(error);
+    },
+  };
+}
+
+function navigationError(error: string) {
+  return /ERR_CERT_|ERR_SSL_PINNED_KEY/.test(error)
+    ? failure('CERT_ERROR', 'Chrome refused the certificate. Hand off so the Person can decide whether to proceed.')
+    : failure('CDP_ERROR', `Chrome could not navigate the tab: ${error}.`);
+}
+
+export class TabOperations {
+  private readonly registry: SpaceRegistry;
+  private readonly debuggerSessions: DebuggerSessions;
+
+  constructor(registry: SpaceRegistry, debuggerSessions: DebuggerSessions) {
+    this.registry = registry;
+    this.debuggerSessions = debuggerSessions;
+  }
+
+  private async onTab<T>(agent: Agent, tabId: number, run: (tab: SpaceTab, signal: AbortSignal) => Promise<T>, options: {
+    method?: string; deadlineMs?: number; allowUnmanaged?: boolean; recoverLocal?: boolean;
+  } = {}) {
+    const tab = await this.registry.getTab(tabId, agent);
+    const { space } = tab;
+    return space.queue.run(() => {
+      const decision = this.registry.decision(space, agent);
+      if (space.summary.owner === agent.agentKey && space.ownerProof === agent.reconnectProof) {
+        tab.lifetime.signal.throwIfAborted();
+        if (!options.recoverLocal && (tab.local || tab.blockedLocal)) {
+          tab.blockedLocal = false;
+          throw localFailure();
+        }
+      }
+      return decision;
+    }, async (deadline) => {
+      const signals = [deadline, space.commands.signal, tab.lifetime.signal];
+      if (!options.recoverLocal || !tab.local) signals.push(tab.localDocument.signal);
+      const signal = AbortSignal.any(signals);
+      await this.debuggerSessions.inspect(tab, options.recoverLocal);
+      signal.throwIfAborted();
+      this.registry.requireOwner(space, agent);
+      if (!options.allowUnmanaged && !tab.managed) {
+        throw failure('TAB_NOT_MANAGED', `Tab ${tabId} was opened by the user. Use browser_tabs adopt to manage it.`);
+      }
+      return interruptible(run(tab, signal), signal);
+    }, options);
+  }
+
+  list(space: Space) {
+    return { tabs: this.registry.snapshot(space).tabs };
+  }
+
+  async create(space: Space, url?: string, active = true) {
+    if (typeof active !== 'boolean') throw failure('BAD_REQUEST', 'active must be a boolean.');
+    if (url !== undefined) assertNavigationUrl(url);
+    const tab = await chrome.tabs.create({ windowId: space.windowId, url: url ?? 'about:blank', active }).catch(() => {
+      throw failure('BAD_REQUEST', 'Chrome did not open the tab. Check the URL and retry.');
+    });
+    const entry = this.registry.byTab(tab.id!) ?? this.registry.registerTab(space, tab, 'agent', true);
+    entry.openedBy = 'agent';
+    entry.managed = true;
+    entry.info = tab;
+    this.registry.changed(space);
+    return { ...this.registry.snapshot(space).tabs.find(({ tabId }) => tabId === entry.tabId), tabId: entry.tabId };
+  }
+
+  close(agent: Agent, tabId: number) {
+    return this.onTab(agent, tabId, async (tab) => {
+      if (tab.openedBy === 'user') throw failure('TAB_PROTECTED', `Tab ${tabId} was opened by the user and is protected.`);
+      await this.debuggerSessions.inspect(tab);
+      await this.registry.closeTab(tab);
+      return { closed: true };
+    }, { allowUnmanaged: true, recoverLocal: true });
+  }
+
+  activate(agent: Agent, tabId: number) {
+    return this.onTab(agent, tabId, async () => {
+      await chrome.tabs.update(tabId, { active: true });
+      return { tabId, active: true };
+    });
+  }
+
+  adopt(agent: Agent, tabId: number) {
+    return this.onTab(agent, tabId, async (tab) => {
+      tab.managed = true;
+      this.registry.changed(tab.space);
+      return this.registry.snapshot(tab.space).tabs.find((entry) => entry.tabId === tabId)!;
+    }, { allowUnmanaged: true });
+  }
+
+  cdp(agent: Agent, args: OperationArgs['cdp']) {
+    if (args.sessionId !== undefined) string(args.sessionId, 'sessionId');
+    if (args.deadlineMs !== undefined) integer(args.deadlineMs, 'deadlineMs');
+    if (args.evaluate !== undefined && (args.evaluate !== true || args.method !== 'Runtime.evaluate')) {
+      throw failure('BAD_REQUEST', 'The evaluation option requires Runtime.evaluate.');
+    }
+    if (args.frameId !== undefined) {
+      string(args.frameId, 'frameId');
+      if (args.method !== 'Runtime.evaluate' || args.sessionId !== undefined) {
+        throw failure('BAD_REQUEST', 'frameId is only supported for Runtime.evaluate without sessionId.');
+      }
+    }
+    return this.onTab(agent, args.tabId,
+      (tab, signal) => this.debuggerSessions.command(tab, args.method, args.params, {
+        sessionId: args.sessionId, frameId: args.frameId, evaluate: args.evaluate, signal,
+      }),
+      { method: args.method, deadlineMs: args.deadlineMs });
+  }
+
+  capabilities(agent: Agent, tabId: number) {
+    return this.onTab(agent, tabId, (tab, signal) => this.debuggerSessions.capabilities(tab, signal), { deadlineMs: 60_000 });
+  }
+
+  navigate(agent: Agent, args: OperationArgs['tabs.navigate']) {
+    const { url, reload, ignoreCache, tabId, waitUntil = 'load', timeoutMs = 30_000, waitFor } = args;
+    if (url !== undefined) {
+      assertNavigationUrl(url);
+      if (args.waitUntil === undefined && !/^https?:\/\//i.test(url)) {
+        throw failure('BAD_REQUEST', 'The tab navigation fallback accepts only HTTP or HTTPS URLs.');
+      }
+    }
+    if (reload !== undefined && typeof reload !== 'boolean' || (url !== undefined) === (reload === true)) {
+      throw failure('BAD_REQUEST', 'Pass exactly one of url or reload.');
+    }
+    if (ignoreCache !== undefined && typeof ignoreCache !== 'boolean') throw failure('BAD_REQUEST', 'ignoreCache must be a boolean.');
+    if (!['load', 'commit', 'none'].includes(waitUntil)) throw failure('BAD_REQUEST', 'Invalid waitUntil option.');
+    integer(timeoutMs, 'timeoutMs');
+    if (timeoutMs < 0 || timeoutMs > 120_000) throw failure('BAD_REQUEST', 'timeoutMs must be between 0 and 120000.');
+    if (waitFor !== undefined) string(waitFor, 'waitFor');
+    if (url !== undefined && protectedPage(url)) throw failure('PROTECTED_PAGE', 'Chrome protects this page. Navigate to a web page.');
+
+    return this.onTab(agent, tabId, async (tab, commandSignal) => {
+      const deadline = new AbortController();
+      const timeout = setTimeout(() => deadline.abort(failure('TIMEOUT', 'Navigation did not finish before the deadline. Check the tab before retrying.')), timeoutMs);
+      const signal = AbortSignal.any([deadline.signal, commandSignal]);
+      const events = waitUntil === 'none' && waitFor === undefined ? undefined
+        : topNavigation(tab, signal, waitUntil === 'none' ? 'commit' : waitUntil);
+      try {
+        const info = await this.debuggerSessions.inspect(tab, true);
+        const current = info.pendingUrl ?? info.url ?? '';
+        const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => undefined);
+        signal.throwIfAborted();
+        if ((url !== undefined && args.waitUntil === undefined) || protectedPage(current) || isLocalUrl(current)
+            || tab.local || tab.blockedLocal || frame?.errorOccurred || current.startsWith('chrome-error:')) {
+          if (url === undefined || !/^https?:\/\//i.test(url)) {
+            if (isLocalUrl(current) || tab.local || tab.blockedLocal) throw localFailure();
+            throw failure('PROTECTED_PAGE', 'Chrome protects this page. Navigate to an HTTP or HTTPS URL.');
+          }
+          await interruptible(chrome.tabs.update(tabId, { url }), signal);
+          if (waitUntil === 'none' && waitFor === undefined) return { url, loaded: false };
+        } else if (waitUntil === 'none') {
+          const started: Promise<unknown> = url === undefined
+            ? chrome.tabs.reload(tabId, { bypassCache: ignoreCache ?? false })
+            : chrome.tabs.update(tabId, { url });
+          await interruptible(started.catch(() => { throw failure('CDP_ERROR', 'Chrome did not start navigation. Check the tab and URL.'); }), signal);
+          if (waitFor === undefined) return { url: url ?? info.url, loaded: false };
+        } else {
+          const operation = url !== undefined
+            ? this.debuggerSessions.command(tab, 'Page.navigate', { url }, { signal })
+            : this.debuggerSessions.command(tab, 'Page.reload', { ignoreCache: ignoreCache ?? false }, { signal });
+          const result = await interruptible(operation, signal) as { errorText?: string; isDownload?: boolean };
+          if (result.errorText && !(result.isDownload && result.errorText === 'net::ERR_ABORTED')) {
+            throw navigationError(result.errorText);
+          }
+          if (result.isDownload) return { url, loaded: false };
+        }
+        await events?.ready;
+        if (waitFor !== undefined) await this.waitForSelector(tab, agent, waitFor, signal);
+        this.registry.requireOwner(tab.space, agent);
+        const decision = this.registry.decision(tab.space, agent);
+        if (decision.kind === 'reject') throw failure(decision.code, decision.message);
+        const page = await this.debuggerSessions.inspect(tab);
+        return { url: page.url, title: page.title, loaded: page.status === 'complete',
+          ...(waitFor === undefined ? {} : { waitFor: { selector: waitFor, matched: true } }) };
+      } finally {
+        events?.dispose();
+        clearTimeout(timeout);
+      }
+    }, { deadlineMs: timeoutMs + 1_000, recoverLocal: true });
+  }
+
+  private async waitForSelector(tab: SpaceTab, agent: Agent, selector: string, signal: AbortSignal) {
+    const expression = `(() => {
+      try {
+        const node = document.querySelector(${JSON.stringify(selector)});
+        return Boolean(node && node.getClientRects().length && getComputedStyle(node).visibility === 'visible');
+      } catch { return 'invalid'; }
+    })()`;
+    for (;;) {
+      signal.throwIfAborted();
+      const decision = this.registry.decision(tab.space, agent);
+      if (decision.kind === 'reject') throw failure(decision.code, decision.message);
+      const result = await interruptible(this.debuggerSessions.command(tab, 'Runtime.evaluate', {
+        expression, returnByValue: true,
+      }, { signal }), signal) as { result?: { value?: unknown } };
+      if (result.result?.value === 'invalid') throw failure('BAD_REQUEST', 'waitFor must be a valid CSS selector.');
+      if (result.result?.value === true) return;
+      await interruptible(new Promise((resolve) => setTimeout(resolve, 50)), signal);
+    }
+  }
+}

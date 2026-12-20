@@ -1,10 +1,22 @@
 import { NATIVE_HOST_NAME } from '../../../shared/identity.ts';
-import { ProtocolFailure, protocolError } from '../../../shared/protocol-error.ts';
+import { protocolError } from '../../../shared/protocol-error.ts';
 import { PROTOCOL_VERSION } from '../../../shared/protocol.ts';
 import type { BrokerToExtension, ExtensionToBroker } from '../../../shared/protocol.ts';
 import { SpaceRegistry } from './spaces.ts';
+import type { Agent } from './spaces.ts';
+import { Checkpoint } from './checkpoint.ts';
+import { DebuggerSessions } from './debugger-sessions.ts';
+import { checkedFailure, failure, string } from './failure.ts';
+import { TabOperations } from './tab-ops.ts';
 
-const registry = new SpaceRegistry();
+const registry = new SpaceRegistry({
+  send: (agentKey, event) => { if (port) send(port, { t: 'evt', agentKey, event }); },
+  detach: (tabId, reason) => debuggerSessions.detach(tabId, reason),
+  changed: () => checkpoint.changed(),
+});
+const debuggerSessions = new DebuggerSessions(registry);
+const checkpoint = new Checkpoint(registry);
+const tabs = new TabOperations(registry, debuggerSessions);
 let port: chrome.runtime.Port | undefined;
 let retry: ReturnType<typeof setTimeout> | undefined;
 let retryDelay = 1_000;
@@ -43,28 +55,96 @@ function disconnected(connection: chrome.runtime.Port) {
   scheduleReconnect();
 }
 
-async function handleRequest(
-  connection: chrome.runtime.Port, request: Extract<BrokerToExtension, { t: 'req' }>,
-) {
-  try {
-    const agent = registry.requireAgent(request.agentKey);
-    switch (request.op) {
-      case 'hello':
-        return send(connection, { t: 'res', id: request.id, ok: true, result: { ok: true } });
-      case 'spaces.list':
-        return send(connection, { t: 'res', id: request.id, ok: true, result: registry.list(agent) });
-      case 'spaces.create': {
-        const space = await registry.create(agent, request.args);
-        if (space.ownerConnected && registry.requireAgent(request.agentKey) === agent) {
-          send(connection, { t: 'evt', agentKey: agent.agentKey, event: { type: 'control', space } });
-        }
-        return send(connection, { t: 'res', id: request.id, ok: true, result: space });
-      }
-      default:
-        throw new ProtocolFailure({ code: 'INTERNAL', message: 'Not implemented in this build.' });
+type BrokerRequest = Extract<BrokerToExtension, { t: 'req' }>;
+
+async function operate(agent: Agent, request: BrokerRequest) {
+  const { op, args } = request;
+  switch (op) {
+    case 'hello': return { ok: true };
+    case 'spaces.list': {
+      if (args.spaceId === undefined) return registry.list(agent);
+      const space = registry.getSpace(args.spaceId, agent);
+      registry.requireOwner(space, agent);
+      return registry.snapshot(space);
     }
+    case 'spaces.create': return registry.create(agent, args);
+    case 'tabs.close': return tabs.close(agent, args.tabId);
+    case 'tabs.adopt': return tabs.adopt(agent, args.tabId);
+    case 'tabs.activate': return tabs.activate(agent, args.tabId);
+    case 'tabs.navigate': return tabs.navigate(agent, args);
+    case 'cdp': return tabs.cdp(agent, args);
+    case 'capabilities': return tabs.capabilities(agent, args.tabId);
+    case 'tabs.list':
+    case 'tabs.create':
+    case 'spaces.switch':
+    case 'spaces.close':
+    case 'spaces.rename': {
+      const space = registry.getSpace(args.spaceId, agent);
+      return space.queue.run(() => registry.decision(space, agent), async () => {
+        switch (op) {
+          case 'tabs.list':
+            await registry.reconcile(space);
+            registry.requireOwner(space, agent);
+            return tabs.list(space);
+          case 'tabs.create': return tabs.create(space, args.url, args.active);
+          case 'spaces.close': return registry.close(space, agent);
+          case 'spaces.rename': return registry.rename(space, args.name);
+          case 'spaces.switch': {
+            await chrome.windows.update(space.windowId, { focused: true }).catch(() => undefined);
+            const deadline = performance.now() + 500;
+            do {
+              if ((await chrome.windows.get(space.windowId).catch(() => undefined))?.focused) return { switched: true };
+              await new Promise((resolve) => setTimeout(resolve, 25));
+            } while (performance.now() < deadline);
+            return { switched: false, note: 'Chrome did not focus the Space window.' };
+          }
+        }
+      });
+    }
+    case 'space.release':
+    case 'space.handoff': {
+      const space = registry.getSpace(args.spaceId, agent);
+      if (op === 'space.release') return registry.apply(space, { type: 'AGENT_RELEASE', agent: agent.agentKey }, agent);
+      string(args.reason, 'hand-off reason', 200);
+      return registry.apply(space, { type: 'AGENT_HANDOFF', agent: agent.agentKey, reason: args.reason }, agent);
+    }
+    case 'space.claim':
+    case 'space.resume':
+    case 'space.setStatus':
+    case 'space.markError': {
+      const space = registry.getSpace(args.spaceId, agent);
+      return space.queue.executor.exclusive(() => {
+        const agentKey = agent.agentKey;
+        switch (op) {
+          case 'space.claim': return registry.apply(space, { type: 'AGENT_CLAIM', agent: agentKey }, agent);
+          case 'space.resume': return registry.apply(space, { type: 'AGENT_RESUME', agent: agentKey }, agent);
+          case 'space.setStatus': {
+            const decision = registry.decision(space, agent);
+            if (decision.kind === 'reject') throw failure(decision.code, decision.message);
+            string(args.text, 'status text', 120);
+            space.summary.statusText = args.text;
+            registry.changed(space);
+            return { ok: true };
+          }
+          case 'space.markError':
+            registry.requireOwner(space, agent);
+            string(args.message, 'error message', 300);
+            space.summary.error = args.message;
+            registry.changed(space);
+            return registry.snapshot(space);
+        }
+      });
+    }
+    default: throw failure('INTERNAL', 'Not implemented in this build.');
+  }
+}
+
+async function handleRequest(connection: chrome.runtime.Port, request: BrokerRequest) {
+  try {
+    const result = await operate(registry.requireAgent(request.agentKey), request);
+    send(connection, { t: 'res', id: request.id, ok: true, result });
   } catch (error) {
-    send(connection, { t: 'res', id: request.id, ok: false, error: protocolError(error) });
+    send(connection, { t: 'res', id: request.id, ok: false, error: protocolError(checkedFailure(error)) });
   }
 }
 
@@ -103,6 +183,8 @@ function connect() {
   void sendReady(connection);
 }
 
-chrome.runtime.onStartup.addListener(connect);
-chrome.runtime.onInstalled.addListener(connect);
-connect();
+const recovered = checkpoint.recover().catch(() => undefined);
+const connectAfterRecovery = () => { void recovered.then(connect); };
+chrome.runtime.onStartup.addListener(connectAfterRecovery);
+chrome.runtime.onInstalled.addListener(connectAfterRecovery);
+connectAfterRecovery();

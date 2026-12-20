@@ -5,10 +5,10 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import pkg from '../package.json' with { type: 'json' };
 import { MCP_SERVER_NAME } from '../shared/identity.ts';
-import { isLocalUrl, LOCAL_URL_MESSAGE } from '../shared/local-url.ts';
 import { ProtocolFailure, protocolError } from '../shared/protocol-error.ts';
-import type { ProtocolError, SpaceSummary } from '../shared/protocol.ts';
+import type { ProtocolError } from '../shared/protocol.ts';
 import { BrokerClient } from './broker-client.ts';
+import { registerPhaseOne } from './phase-one-tools.ts';
 import { agentInstructions, tools } from './tool-schemas.ts';
 
 const broker = new BrokerClient();
@@ -36,16 +36,7 @@ function parseInput<Schema extends z.ZodType>(schema: Schema, input: unknown): z
   return parsed.data;
 }
 
-handle(tools.find((tool) => tool.name === 'spaces_create')!, async (args) => {
-  if (isLocalUrl(args.url)) throw new ProtocolFailure({ code: 'BAD_REQUEST', message: LOCAL_URL_MESSAGE });
-  const space = await broker.request<SpaceSummary>('spaces.create', args);
-  return { ...space, tabId: space.tabs[0].tabId };
-});
-
-handle(tools.find((tool) => tool.name === 'spaces_list')!, async (args) => {
-  const list = await broker.request<{ you: string; name: string; spaces: SpaceSummary[] }>('spaces.list', args);
-  return { ...list, browser: broker.browser };
-});
+registerPhaseOne(handle, broker);
 
 function toolError({ code, message }: ProtocolError): CallToolResult {
   return { isError: true, content: [{ type: 'text', text: `${code}: ${message}` }] };
