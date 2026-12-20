@@ -6,8 +6,11 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { g1E2eFiles, g1UnitFiles } from '../../scripts/g1-files.ts';
 
 const gate = fileURLToPath(new URL('../../scripts/check-g0.ts', import.meta.url));
+const smoke = 'tests/e2e/harness-smoke.test.ts';
+const g1Files = [...g1UnitFiles.keys(), ...g1E2eFiles, smoke];
 
 function fixture(t: TestContext) {
   const cwd = mkdtempSync(join(tmpdir(), 'check-g0-'));
@@ -133,4 +136,70 @@ test('the gate fails on an unrelated assertion after a placeholder reply', (t) =
   const { status, output } = run(isolation);
   assert.equal(status, 1, output);
   assert.match(output, /unrelated assertion.+harness error.+expected the tab to be open/);
+});
+
+test('G1 passes when all required files and the harness smoke test pass', (t) => {
+  const { cases, run } = fixture(t);
+  assert.equal(g1UnitFiles.size, 6);
+  assert.equal(g1E2eFiles.size, 5);
+  for (const file of g1Files) cases(file, `test('passes', () => {});`);
+
+  const { status, output } = run('--g1');
+  assert.equal(status, 0, output);
+  for (const file of g1Files) assert.ok(output.includes(`| ${file} | (file) | pass |`), output);
+});
+
+test('G0 with passes allowed accepts a feature failure that G1 rejects', (t) => {
+  const { cases, run } = fixture(t);
+  for (const file of g1Files) cases(file, `test('passes', () => {});`);
+  cases('tests/e2e/isolation.test.ts', `
+    test('space creation report', () => {
+      throw Object.assign(new Error('INTERNAL: Not implemented in this build.'), { placeholderReply: true });
+    });
+  `);
+
+  const { status, output } = run('--allow-passes');
+  assert.equal(status, 0, output);
+  assert.match(output, /space creation report.+feature missing/);
+  assert.ok(output.includes(`| ${smoke} | (file) | pass |`), output);
+
+  const strict = run('--g1');
+  assert.equal(strict.status, 1, strict.output);
+  assert.match(strict.output, /space creation report.+feature missing/);
+});
+
+test('G1 rejects feature failures, harness errors, and incomplete runs', (t) => {
+  const { cases, run } = fixture(t);
+  const localFiles = 'tests/e2e/local-files.test.ts';
+  for (const file of g1Files) {
+    if (file !== localFiles) cases(file, `test('passes', () => {});`);
+  }
+  cases('tests/unit/broker.test.ts', `
+    test('broker socket', () => {
+      assert.fail('Not implemented in this build. The broker did not serve its socket.');
+    });
+  `);
+  cases('tests/e2e/isolation.test.ts', `
+    test('Chrome setup', () => {
+      throw Object.assign(new Error('Could not start Chrome'), { name: 'HarnessError' });
+    });
+  `);
+  cases('tests/e2e/cdp-scope.test.ts', `
+    test('scope case', { skip: 'display unavailable' }, () => {});
+  `);
+  cases('tests/e2e/close-space.test.ts', '');
+  cases(smoke, `
+    test('out-of-phase tool', () => {
+      assert.equal('success', 'INTERNAL: Not implemented in this build.');
+    });
+  `);
+
+  const { status, output } = run('--g1');
+  assert.equal(status, 1, output);
+  assert.match(output, /broker socket.+feature missing/);
+  assert.match(output, /Chrome setup.+harness error.+Could not start Chrome/);
+  assert.match(output, /scope case.+harness error.+display unavailable/);
+  assert.match(output, /close-space\.test\.ts.+harness error.+No tests ran/);
+  assert.match(output, /local-files\.test\.ts.+harness error.+file is missing/);
+  assert.match(output, /harness-smoke\.test\.ts.+out-of-phase tool.+harness error/);
 });

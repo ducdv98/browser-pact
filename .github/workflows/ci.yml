@@ -175,18 +175,25 @@ jobs:
           fi
           "$binary" --version
           echo "E2E_CHROME_BIN=$binary" >> "$GITHUB_ENV"
-      - name: Run e2e files and check G0
+      - name: Run e2e files
         id: run
         shell: bash
         env:
           E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
           E2E_CHROME_NO_SANDBOX: ${{ runner.os == 'Linux' && '1' || '0' }}
         run: |
-          args=(--g0 --retry --shard "$E2E_SHARD")
+          args=(--retry --shard "$E2E_SHARD")
           if [[ "$E2E_BROWSER" == stable ]]; then
             args+=(--write-timings "$RUNNER_TEMP/e2e-timings.json")
           fi
           bash scripts/e2e-display.sh "$E2E_DISPLAY_MODE" npm run test:e2e -- "${args[@]}"
+      - name: Check G1
+        if: ${{ !cancelled() && steps.run.outcome != 'skipped' && matrix.index == 1 }}
+        shell: bash
+        env:
+          E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs/g1
+          E2E_CHROME_NO_SANDBOX: ${{ runner.os == 'Linux' && '1' || '0' }}
+        run: bash scripts/e2e-display.sh "$E2E_DISPLAY_MODE" npm run check:g1
       - name: Save nightly timings
         if: matrix.browser == 'stable'
         uses: actions/cache/save@v5

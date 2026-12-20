@@ -8,6 +8,7 @@ import { isPlaceholderFailure } from '../tests/e2e/placeholder.ts';
 import { g1E2eFiles, g1UnitFiles } from './g1-files.ts';
 
 const placeholderBrokerAssertion = 'Not implemented in this build. The broker did not serve its socket.';
+const harnessSmokeFile = 'tests/e2e/harness-smoke.test.ts';
 
 type TestError = Error & {
   code?: string;
@@ -59,17 +60,20 @@ function classify(file: string, name: string, runnerError: TestError, stderr: st
 
 async function checkFile(file: string): Promise<Failure[]> {
   if (!statSync(file, { throwIfNoEntry: false })?.isFile()) {
-    return [{ name: '(file)', label: 'harness error', detail: 'G1 file is missing' }];
+    return [{ name: '(file)', label: 'harness error', detail: 'Required test file is missing' }];
   }
 
   const results: TestResult[] = [];
   let stderr = '';
+  let testCount = 0;
   const events: AsyncIterable<TestEvent> = run({ files: [file] });
   for await (const event of events) {
     if (event.type === 'test:stderr') {
       stderr += event.data.message;
     } else if (event.type === 'test:pass' || event.type === 'test:fail') {
       results.push(event);
+    } else if (event.type === 'test:summary' && event.data.file) {
+      testCount = event.data.counts.tests;
     }
   }
   const failures: Failure[] = [];
@@ -77,7 +81,7 @@ async function checkFile(file: string): Promise<Failure[]> {
     const { name, skip, todo } = event.data;
     if (skip || todo) {
       const reason = skip || todo;
-      const detail = `G1 test was skipped${typeof reason === 'string' ? `: ${reason}` : ''}`;
+      const detail = `Required test was skipped${typeof reason === 'string' ? `: ${reason}` : ''}`;
       failures.push({ name, label: 'harness error', detail });
     } else if (event.type === 'test:fail') {
       const error: TestError = event.data.details.error;
@@ -87,8 +91,8 @@ async function checkFile(file: string): Promise<Failure[]> {
       failures.push(classify(file, name, error, stderr));
     }
   }
-  if (failures.length === 0) {
-    failures.push({ name: '(file)', label: 'harness error', detail: 'G1 file passed unexpectedly' });
+  if (failures.length === 0 && testCount === 0) {
+    failures.push({ name: '(file)', label: 'harness error', detail: 'No tests ran' });
   }
   if (stderr && (g1E2eFiles.has(file) || failures.some(({ label }) => label === 'harness error'))) {
     process.stderr.write(stderr);
@@ -102,8 +106,17 @@ function row(...cells: string[]) {
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { 'ci-unit': { type: 'boolean' } },
+  options: {
+    'allow-passes': { type: 'boolean' },
+    'ci-unit': { type: 'boolean' },
+    g1: { type: 'boolean' },
+  },
 });
+const g1 = values.g1;
+const allowPasses = g1 || values['allow-passes'];
+if (g1 && (values['ci-unit'] || positionals.length)) {
+  throw new Error('--g1 always runs the full gate');
+}
 const allFiles = [...g1UnitFiles.keys(), ...g1E2eFiles];
 const files = positionals.length ? [...new Set(positionals)] : values['ci-unit'] ? [...g1UnitFiles.keys()] : allFiles;
 for (const file of files) {
@@ -118,11 +131,21 @@ if (values['ci-unit']) {
   if (baseline.status !== 0) process.exitCode = 1;
 }
 
-row('G1 file', 'Failure', 'Classification', 'Details');
+const checkHarness = allowPasses && !values['ci-unit'] && !positionals.length;
+row(allowPasses ? 'Test file' : 'G1 file', allowPasses ? 'Test' : 'Failure', 'Classification', 'Details');
 row('---', '---', '---', '---');
-for (const file of files) {
-  for (const { name, label, detail } of await checkFile(file)) {
+for (const file of checkHarness ? [...files, harnessSmokeFile] : files) {
+  const failures = await checkFile(file);
+  if (failures.length === 0) {
+    if (allowPasses) {
+      row(file, '(file)', 'pass', '');
+    } else {
+      row(file, '(file)', 'harness error', 'G1 file passed unexpectedly');
+      process.exitCode = 1;
+    }
+  }
+  for (const { name, label, detail } of failures) {
     row(file, name, label, detail);
-    if (label === 'harness error') process.exitCode = 1;
+    if (g1 || label === 'harness error') process.exitCode = 1;
   }
 }
