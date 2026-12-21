@@ -5,6 +5,18 @@ import { createSpace, expectToolError, toolResult, waitFor } from './g1-tools.ts
 import { withHarness } from './harness.ts';
 import { dockOn } from './person.ts';
 
+async function waitForScriptExit(pid: number) {
+  await waitFor(async () => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+      return false;
+    }
+  }, (alive) => !alive, 'The watchdog should kill and reap the script');
+}
+
 test('browser_run uses real input, stops on takeover and drops commands queued while paused', { timeout: 60_000 }, async () => {
   await withHarness({}, async (harness) => {
     const { callTool, callToolReply, person, urls } = harness;
@@ -68,12 +80,15 @@ test('losing the broker stops a script that is waiting locally', { timeout: 30_0
     const { tabId } = await createSpace(harness, 0, 'Browser disconnect', harness.urls.main);
     const page = await harness.person.connectTab(tabId);
     const running = harness.callTool(0, 'browser_run', { tabId, script: `
-      await evaluate('window.readyToDisconnect = true');
+      await evaluate(pid => { window.scriptPid = pid; }, process.pid);
       await sleep(10000);
     ` });
-    await waitFor(() => page.evaluate('window.readyToDisconnect'), Boolean, 'The script should have reached the page');
+    void running.catch(() => undefined);
+    const pid = await waitFor(() => page.evaluate<number>('window.scriptPid'), (pid) => Number.isSafeInteger(pid) && pid > 0,
+      'The script should publish its PID');
     process.kill(harness.pids.broker, 'SIGKILL');
     expectToolError(await running, 'EXTENSION_NOT_CONNECTED');
+    await waitForScriptExit(pid);
   });
 });
 
@@ -90,14 +105,6 @@ test('a server killed with SIGKILL leaves no script child', { timeout: 30_000 },
     assert.ok(pid > 0);
     process.kill(harness.pids.agents[0], 'SIGKILL');
     await assert.rejects(running);
-    await waitFor(async () => {
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
-        return false;
-      }
-    }, (alive) => !alive, 'The watchdog should kill and reap the script');
+    await waitForScriptExit(pid);
   });
 });

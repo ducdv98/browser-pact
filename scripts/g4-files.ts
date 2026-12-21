@@ -6,10 +6,12 @@ export const g4UnitFiles = new Map([
 ]);
 
 export const g4E2eFiles = new Set([
+  'tests/e2e/run-stop.test.ts',
   'tests/e2e/report.test.ts',
   'tests/e2e/record.test.ts',
   'tests/e2e/record-start-restart.test.ts',
   'tests/e2e/panel.test.ts',
+  'tests/e2e/phase-four-connection-loss.test.ts',
 ]);
 
 export const ffmpegExportTest = 'exports a playable MP4 and GIF with ffmpeg';

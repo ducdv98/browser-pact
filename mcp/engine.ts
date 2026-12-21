@@ -153,7 +153,7 @@ export class Engine {
     switch (event.type) {
       case 'extension':
         if (!event.connected) this.connectionLost();
-        this.browserConnected = event.connected;
+        else this.browserConnected = true;
         break;
       case 'cdp': this.onCdp(event.tabId, event.sessionId, event.method, event.params); break;
       case 'debugger-attached': {
@@ -188,9 +188,11 @@ export class Engine {
   private connectionLost() {
     this.tabs.clear();
     if (!this.browserConnected) return;
+    this.browserConnected = false;
     const { cancelPendingRecordingStart, finalizeRecording, freezeReport } = this.connectionLossHooks;
-    for (const hook of [cancelPendingRecordingStart, finalizeRecording, freezeReport]) {
-      if (hook) void Promise.resolve().then(() => hook()).catch((error) => console.warn('Browser disconnect cleanup failed', error));
+    // Freeze the evidence before draining recordings, whose captions can read the report.
+    for (const hook of [cancelPendingRecordingStart, freezeReport, finalizeRecording]) {
+      if (hook) void (async () => hook())().catch((error) => console.warn('Browser disconnect cleanup failed', error));
     }
   }
 

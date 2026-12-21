@@ -68,18 +68,19 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
   }
 
   request<Result = unknown, Op extends Operation = Operation>(
-    op: Op, args: OperationArgs[Op] & { runId?: string }, timeoutMs = 60_000,
+    op: Op, args: OperationArgs[Op] & { runId?: string }, timeoutMs = 60_000, signal?: AbortSignal,
   ): Promise<Result> {
     const run = this.run.getStore();
-    if (run?.signal.aborted) return Promise.reject(run.signal.reason);
+    const cancellation = run && signal ? AbortSignal.any([run.signal, signal]) : signal ?? run?.signal;
     if (this.connection?.socket.destroyed) this.connectionLost(this.connection);
+    if (cancellation?.aborted) return Promise.reject(cancellation.reason);
     const connection = this.connection ?? this.run.exit(() => this.connect());
     const id = ++this.nextId;
     const replyBudget = timeoutMs + (pausable.has(op) ? PAUSE_TIMEOUT_MS : 0);
     return new Promise((resolve, reject) => {
       const finish = (result: unknown, error?: Error) => {
         clearTimeout(timer);
-        run?.signal.removeEventListener('abort', abort);
+        cancellation?.removeEventListener('abort', abort);
         connection.pending.delete(id);
         if (error) reject(error);
         else resolve(result as Result);
@@ -89,9 +90,9 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
         message: 'The Broker did not reply before the deadline.',
         data: { noReply: true },
       })), replyBudget);
-      const abort = () => finish(undefined, run?.signal.reason);
+      const abort = () => finish(undefined, cancellation?.reason);
       connection.pending.set(id, { finish });
-      run?.signal.addEventListener('abort', abort, { once: true });
+      cancellation?.addEventListener('abort', abort, { once: true });
       void connection.ready.then(() => {
         if (!connection.pending.has(id)) return;
         try {

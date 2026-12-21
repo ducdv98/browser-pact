@@ -21,7 +21,6 @@ type Entry = {
   owner: string;
   recorder: Recorder;
   start?: AbortController;
-  disconnected: boolean;
   detached: boolean;
   awaitingReturn: boolean;
   resume?: () => Promise<void>;
@@ -82,7 +81,7 @@ export function createRecordingTools(broker: BrokerClient, reportTimeline?: Repo
   const storage = new Recorder({ directory });
   const retention = storage.cleanup().catch(reportError);
   const entries = new Map<number, Entry>();
-  let generation = 0;
+  let connection = new AbortController();
 
   function syncReport(tabId: number, entry: Entry) {
     if (!reportTimeline) return;
@@ -93,8 +92,8 @@ export function createRecordingTools(broker: BrokerClient, reportTimeline?: Repo
     }
   }
 
-  async function target(tabId?: number) {
-    const { you, spaces } = await broker.request<{ you: string; spaces: SpaceSummary[] }>('spaces.list', {});
+  async function target(tabId?: number, signal?: AbortSignal) {
+    const { you, spaces } = await broker.request<{ you: string; spaces: SpaceSummary[] }>('spaces.list', {}, undefined, signal);
     const owned = spaces.filter((space) => space.owner === you && space.ownerConnected);
     if (tabId !== undefined) {
       const space = spaces.find(({ tabs }) => tabs.some((tab) => tab.tabId === tabId));
@@ -107,18 +106,19 @@ export function createRecordingTools(broker: BrokerClient, reportTimeline?: Repo
     return { ...available[0], owner: you };
   }
 
-  async function start(args: RecordArgs, epoch = generation, retries = 1): Promise<ReturnType<Recorder['status']>> {
+  async function start(args: RecordArgs, browser = connection.signal, retries = 1): Promise<ReturnType<Recorder['status']>> {
     await retention;
-    const { tabId, spaceId, owner } = await target(args.tabId);
-    if (epoch !== generation) throw lost();
+    browser.throwIfAborted();
+    const { tabId, spaceId, owner } = await target(args.tabId, browser);
+    browser.throwIfAborted();
     const previous = entries.get(tabId);
     if (previous?.start || previous?.recorder.status().active) throw badRequest('This tab is already recording.');
     if (previous?.recorder.status().recording) await previous.recorder.finalise();
-    if (epoch !== generation) throw lost();
+    browser.throwIfAborted();
     if (entries.get(tabId) !== previous) throw badRequest('This tab is already starting a recording.');
 
     const controller = new AbortController();
-    const { signal } = controller;
+    const signal = AbortSignal.any([browser, controller.signal]);
     const startedAt = recordingTime();
     const recorder = new Recorder({
       directory,
@@ -130,28 +130,27 @@ export function createRecordingTools(broker: BrokerClient, reportTimeline?: Repo
           const sample = sampleFrames(receive);
           const attach = async () => {
             streamRequested = true;
-            await broker.request('cdp', { tabId, method: 'Page.startScreencast', params: { format: 'jpeg', ...settings } });
+            await broker.request('cdp', { tabId, method: 'Page.startScreencast', params: { format: 'jpeg', ...settings } }, undefined, signal);
             entry.detached = false;
           };
           const stop = async () => {
             entry.receive = undefined;
             entry.resume = undefined;
             sample.stop();
-            if (entry.disconnected) return;
+            if (browser.aborted) return;
             await resuming?.catch(() => undefined);
-            if (streamRequested && !entry.detached && !entry.disconnected) {
-              await broker.request('cdp', { tabId, method: 'Page.stopScreencast', params: {}, deadlineMs: 1000 }, 2000)
+            if (streamRequested && !entry.detached && !browser.aborted) {
+              await broker.request('cdp', { tabId, method: 'Page.stopScreencast', params: {}, deadlineMs: 1000 }, 2000, browser)
                 .catch(() => undefined);
             }
-            if (modeRequested && !entry.disconnected) {
-              await broker.request('record.state', { tabId, mode: null }, 2000).catch(() => undefined);
-              await broker.request('panel.report', { tabId, recording: null }, 2000).catch(() => undefined);
-            }
+            if (!modeRequested || browser.aborted) return;
+            await broker.request('record.state', { tabId, mode: null }, 2000, browser).catch(() => undefined);
+            await broker.request('panel.report', { tabId, recording: null }, 2000, browser).catch(() => undefined);
           };
           try {
             signal.throwIfAborted();
             modeRequested = true;
-            await broker.request('record.state', { tabId, mode: args.live === false ? 'clean' : 'live', startedAt });
+            await broker.request('record.state', { tabId, mode: args.live === false ? 'clean' : 'live', startedAt }, undefined, signal);
             signal.throwIfAborted();
             entry.receive = sample.receive;
             await attach();
@@ -166,22 +165,24 @@ export function createRecordingTools(broker: BrokerClient, reportTimeline?: Repo
       },
       beforeFinalise: () => syncReport(tabId, entry),
     });
-    const entry: Entry = { spaceId, owner, recorder, start: controller, disconnected: false, detached: false, awaitingReturn: false };
+    const entry: Entry = { spaceId, owner, recorder, start: controller, detached: false, awaitingReturn: false };
     entries.set(tabId, entry);
     try {
       const status = await recorder.start({ live: args.live, maxMinutes: args.maxMinutes, signal });
+      signal.throwIfAborted();
       syncReport(tabId, entry);
       if (status.active) {
-        await broker.request('panel.report', { tabId, recording: { startedAt } }, 2000).catch(() => undefined);
+        await broker.request('panel.report', { tabId, recording: { startedAt } }, 2000, signal).catch(() => undefined);
       }
-      return status;
+      signal.throwIfAborted();
+      return recorder.status();
     } catch (error) {
       if (entries.get(tabId) === entry) {
         if (previous) entries.set(tabId, previous);
         else entries.delete(tabId);
       }
-      if (retries > 0 && epoch === generation && error instanceof ProtocolFailure && error.code === 'DEBUGGER_DETACHED') {
-        return start(args, epoch, retries - 1);
+      if (retries > 0 && !browser.aborted && error instanceof ProtocolFailure && error.code === 'DEBUGGER_DETACHED') {
+        return start(args, browser, retries - 1);
       }
       throw error;
     } finally {
@@ -257,11 +258,8 @@ export function createRecordingTools(broker: BrokerClient, reportTimeline?: Repo
 
   return {
     cancelPendingRecordingStart() {
-      generation++;
-      for (const entry of entries.values()) {
-        entry.disconnected = true;
-        entry.start?.abort(lost());
-      }
+      connection.abort(lost());
+      connection = new AbortController();
     },
     async finalizeRecording() {
       const current = [...entries.values()];

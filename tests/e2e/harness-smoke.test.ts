@@ -33,7 +33,7 @@ test('a Person and two Agents use the isolated stack and it shuts down cleanly',
     }
     const run = await harness.agents[0].callTool({ name: 'browser_run', arguments: { tabId: 1, script: 'return 1;' } });
     assert.equal(run.isError, true);
-    assert.deepEqual(run.content, [{ type: 'text', text: 'INTERNAL: Not implemented in this build.' }]);
+    assert.deepEqual(run.content, [{ type: 'text', text: 'TAB_NOT_IN_SPACE: Tab 1 is not in a Space.' }]);
 
     const page = await harness.person.open(harness.urls.main);
     const button = 'document.querySelector("button")';
