@@ -14,7 +14,7 @@ const manifest = {
   key: EXTENSION_PUBLIC_KEY,
   permissions: [
     'debugger', 'tabs', 'tabGroups', 'storage', 'nativeMessaging', 'scripting',
-    'webNavigation', 'alarms', 'downloads', 'sidePanel',
+    'webNavigation', 'alarms', 'downloads', 'sidePanel', 'clipboardWrite',
   ],
   optional_permissions: ['notifications'],
   host_permissions: ['<all_urls>'],

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -21,6 +22,7 @@ type Entry = {
   owner: string;
   recorder: Recorder;
   start?: AbortController;
+  startFinished?: Promise<void>;
   detached: boolean;
   awaitingReturn: boolean;
   resume?: () => Promise<void>;
@@ -119,7 +121,11 @@ export function createRecordingTools(broker: BrokerClient, reportTimeline?: Repo
 
     const controller = new AbortController();
     const signal = AbortSignal.any([browser, controller.signal]);
-    const startedAt = recordingTime();
+    const startFinished = Promise.withResolvers<void>();
+    const startingRun = randomUUID();
+    const mode = args.live === false ? 'clean' : 'live';
+    const inStart = <T>(call: () => T) => broker.inRun({ id: startingRun, spaceId, signal }, call);
+    let panelPublished = false;
     const recorder = new Recorder({
       directory,
       frameSource: {
@@ -128,9 +134,13 @@ export function createRecordingTools(broker: BrokerClient, reportTimeline?: Repo
           let streamRequested = false;
           let resuming: Promise<void> | undefined;
           const sample = sampleFrames(receive);
-          const attach = async () => {
+          const attach = async (initial = false) => {
             streamRequested = true;
-            await broker.request('cdp', { tabId, method: 'Page.startScreencast', params: { format: 'jpeg', ...settings } }, undefined, signal);
+            const request = () => broker.request('cdp', {
+              tabId, method: 'Page.startScreencast', params: { format: 'jpeg', ...settings },
+            }, undefined, signal);
+            if (initial) await inStart(request);
+            else await request();
             entry.detached = false;
           };
           const stop = async () => {
@@ -138,6 +148,7 @@ export function createRecordingTools(broker: BrokerClient, reportTimeline?: Repo
             entry.resume = undefined;
             sample.stop();
             if (browser.aborted) return;
+            if (signal.aborted && entry.start) await broker.cancelRun(startingRun);
             await resuming?.catch(() => undefined);
             if (streamRequested && !entry.detached && !browser.aborted) {
               await broker.request('cdp', { tabId, method: 'Page.stopScreencast', params: {}, deadlineMs: 1000 }, 2000, browser)
@@ -145,15 +156,19 @@ export function createRecordingTools(broker: BrokerClient, reportTimeline?: Repo
             }
             if (!modeRequested || browser.aborted) return;
             await broker.request('record.state', { tabId, mode: null }, 2000, browser).catch(() => undefined);
-            await broker.request('panel.report', { tabId, recording: null }, 2000, browser).catch(() => undefined);
+            if (panelPublished && !browser.aborted) {
+              await broker.request('panel.report', { tabId, recording: null }, 2000, browser)
+                .catch((error) => console.warn('Could not clear the panel recording', error));
+            }
           };
           try {
             signal.throwIfAborted();
             modeRequested = true;
-            await broker.request('record.state', { tabId, mode: args.live === false ? 'clean' : 'live', startedAt }, undefined, signal);
+            await inStart(() => broker.request('record.state', { tabId, mode, ready: false }, undefined, signal));
             signal.throwIfAborted();
             entry.receive = sample.receive;
-            await attach();
+            await attach(true);
+            await inStart(() => broker.request('record.state', { tabId, mode }, undefined, signal));
             entry.resume = () => resuming ??= attach().then(() => { entry.awaitingReturn = false; })
               .finally(() => { resuming = undefined; });
             return stop;
@@ -165,14 +180,18 @@ export function createRecordingTools(broker: BrokerClient, reportTimeline?: Repo
       },
       beforeFinalise: () => syncReport(tabId, entry),
     });
-    const entry: Entry = { spaceId, owner, recorder, start: controller, detached: false, awaitingReturn: false };
+    const entry: Entry = {
+      spaceId, owner, recorder, start: controller, startFinished: startFinished.promise, detached: false, awaitingReturn: false,
+    };
     entries.set(tabId, entry);
     try {
       const status = await recorder.start({ live: args.live, maxMinutes: args.maxMinutes, signal });
       signal.throwIfAborted();
       syncReport(tabId, entry);
       if (status.active) {
-        await broker.request('panel.report', { tabId, recording: { startedAt } }, 2000, signal).catch(() => undefined);
+        panelPublished = true;
+        await broker.request('panel.report', { tabId, recording: { startedAt: recordingTime() } }, 2000, signal)
+          .catch((error) => console.warn('Could not update the panel recording', error));
       }
       signal.throwIfAborted();
       return recorder.status();
@@ -181,12 +200,13 @@ export function createRecordingTools(broker: BrokerClient, reportTimeline?: Repo
         if (previous) entries.set(tabId, previous);
         else entries.delete(tabId);
       }
-      if (retries > 0 && !browser.aborted && error instanceof ProtocolFailure && error.code === 'DEBUGGER_DETACHED') {
-        return start(args, browser, retries - 1);
+      if (retries > 0 && !signal.aborted && error instanceof ProtocolFailure && error.code === 'DEBUGGER_DETACHED') {
+        return start(args, signal, retries - 1);
       }
       throw error;
     } finally {
       entry.start = undefined;
+      startFinished.resolve();
     }
   }
 
@@ -220,15 +240,16 @@ export function createRecordingTools(broker: BrokerClient, reportTimeline?: Repo
       const deviceWidth = meta?.deviceWidth;
       const scale = deviceWidth && deviceWidth > 0 ? size.width / deviceWidth * (meta.pageScaleFactor ?? 1) : 1;
       entry.receive({ jpeg, ...size, at: recordingTime(), scale });
-    } else if (event.type === 'debugger-detached' || event.type === 'tab-closed') {
+    } else if (event.type === 'debugger-detached' || event.type === 'tab-closed' || event.type === 'tab-removed') {
       const entry = entries.get(event.tabId);
       if (!entry) return;
       entry.detached = true;
       if (event.type === 'debugger-detached' && (entry.awaitingReturn || entry.start)) return;
-      if (event.type === 'tab-closed') entries.delete(event.tabId);
+      if (event.type !== 'debugger-detached') entries.delete(event.tabId);
       finalizeTab(entry, new ProtocolFailure({
-        code: event.type === 'tab-closed' ? 'TAB_CLOSED' : 'DEBUGGER_DETACHED',
-        message: event.type === 'tab-closed' ? 'The recording tab closed.' : 'Chrome detached the recording debugger.',
+        code: event.type === 'tab-removed' ? 'TAB_NOT_IN_SPACE' : event.type === 'tab-closed' ? 'TAB_CLOSED' : 'DEBUGGER_DETACHED',
+        message: event.type === 'tab-removed' ? event.reason
+          : event.type === 'tab-closed' ? 'The recording tab closed.' : 'Chrome detached the recording debugger.',
       }));
     } else if (event.type === 'control') {
       const { spaceId, owner, ownerConnected, control } = event.space;
@@ -309,6 +330,11 @@ export function createRecordingTools(broker: BrokerClient, reportTimeline?: Repo
       }
       const entry = entries.get(tabId);
       if (args.action === 'status') return entry?.recorder.status() ?? { active: false, frames: 0, bytes: 0 };
+      if (entry?.start && !entry.recorder.status().active) {
+        entry.start.abort(new ProtocolFailure({ code: 'STOPPED', message: 'The pending recording was stopped.' }));
+        await entry.startFinished;
+        return { stopped: true };
+      }
       if (!entry || !entry.recorder.status().recording) throw badRequest('There is no recording for this tab.');
       const { recording } = await entry.recorder.finalise();
       return { recording };

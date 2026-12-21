@@ -1,4 +1,4 @@
-import { maskCredentials, maskUrl } from '../../../shared/credential-mask.ts';
+import { contentType, maskBody, maskCredentials, maskUrl } from '../../../shared/credential-mask.ts';
 import { isLocalUrl } from '../../../shared/local-url.ts';
 import type { JsonObject } from '../../../shared/protocol.ts';
 import { ProtocolFailure } from '../../../shared/protocol-error.ts';
@@ -10,11 +10,15 @@ const networkLimit = 150;
 const consoleLimit = 200;
 const bodyLimit = 64 * 1024;
 const previewLimit = 8 * 1024;
-const textMime = /^(?:text\/|application\/(?:[\w.-]+\+)?(?:json|xml|javascript|x-www-form-urlencoded)(?:;|$))/i;
+export function isTextMime(value: string) {
+  const mime = value.split(';', 1)[0].trim().toLowerCase();
+  return mime.startsWith('text/') || /\+(?:json|xml)$/.test(mime) ||
+    /^application\/(?:json|(?:x-)?ndjson|jsonl|xml|javascript|x-www-form-urlencoded)$/.test(mime);
+}
 
 type Request = { url: string; method: string; headers: Record<string, string>; postData?: string };
 type Response = { status: number; headers: Record<string, string>; mimeType: string };
-type Entry = { row: NetworkRow; detail: NetworkDetail; textResponse?: boolean; started: number };
+type Entry = { row: NetworkRow; detail: NetworkDetail; responseType?: string; started: number };
 type ConsoleArgument = {
   value?: unknown;
   description?: string;
@@ -30,6 +34,12 @@ function maskedText(value: string, limit: number) {
   // Mask complete structured values before shortening their display.
   if (value.length > bodyLimit) return '[Too large to display]';
   return excerpt(String(maskCredentials(value)), limit);
+}
+
+function bodyPreview(value: string | undefined, type?: string) {
+  if (value === undefined || value.length > bodyLimit) return;
+  const masked = maskBody(value, type);
+  if (masked !== undefined) return excerpt(masked, previewLimit);
 }
 
 function maskedHeaders(headers: Record<string, string>) {
@@ -201,7 +211,7 @@ class TabCapture {
       };
       const detail: NetworkDetail = {
         id, requestHeaders: maskedHeaders(request.headers),
-        payload: request.postData === undefined ? undefined : maskedText(request.postData, previewLimit),
+        payload: bodyPreview(request.postData, contentType(request.headers)),
       };
       this.network.set(id, { row, detail, started: performance.now() });
       this.requests.set(key, id);
@@ -219,8 +229,8 @@ class TabCapture {
         previous.row.ms = Math.round(performance.now() - previous.started);
         if (method === 'Network.loadingFailed') {
           previous.row.failure = maskedText(String(params.errorText ?? 'Failed'), 256);
-        } else if (previous.textResponse && Number(params.encodedDataLength) <= bodyLimit) {
-          this.readBody(source, requestId, previous.detail);
+        } else if (previous.responseType && isTextMime(previous.responseType) && Number(params.encodedDataLength) <= bodyLimit) {
+          this.readBody(source, requestId, previous.detail, previous.responseType);
         }
       }
     } else return;
@@ -230,11 +240,11 @@ class TabCapture {
   private response(entry: Entry, response: Response) {
     entry.row.status = response.status;
     entry.row.ms = Math.round(performance.now() - entry.started);
-    entry.textResponse = textMime.test(response.mimeType);
+    entry.responseType = contentType(response.headers) ?? response.mimeType;
     entry.detail.responseHeaders = maskedHeaders(response.headers);
   }
 
-  private readBody(source: chrome.debugger.DebuggerSession, requestId: string, detail: NetworkDetail) {
+  private readBody(source: chrome.debugger.DebuggerSession, requestId: string, detail: NetworkDetail, type: string) {
     if (this.pendingBodies >= 16) return;
     const generation = this.generation;
     this.pendingBodies++;
@@ -244,7 +254,7 @@ class TabCapture {
       const { body, base64Encoded } = value as { body: string; base64Encoded: boolean };
       if (body.length > bodyLimit) return;
       const text = base64Encoded ? new TextDecoder().decode(Uint8Array.from(atob(body), (char) => char.charCodeAt(0))) : body;
-      detail.body = maskedText(text, previewLimit);
+      detail.body = bodyPreview(text, type);
       this.changed();
     }).catch(() => undefined).finally(() => { this.pendingBodies--; });
   }

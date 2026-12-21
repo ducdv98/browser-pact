@@ -99,3 +99,71 @@ export function maskCredentials(value: unknown): unknown {
     return [name, secret(name) ? maskHeader(name, content) : maskCredentials(content)];
   }));
 }
+
+export function contentType(headers?: Record<string, unknown>) {
+  const value = Object.entries(headers ?? {}).find(([name]) => name.toLowerCase() === 'content-type')?.[1];
+  return typeof value === 'string' ? value : undefined;
+}
+
+function multipartBody(body: string, type: string): string | undefined {
+  const boundary = /(?:^|;)\s*boundary\s*=\s*(?:"([0-9A-Za-z'()+_,.\/:=? -]{1,70})"|([0-9A-Za-z'()+_,.\/:-]{1,70}))\s*(?=;|$)/i.exec(type);
+  const delimiter = '--' + (boundary?.[1] ?? boundary?.[2] ?? '');
+  if (!boundary || !body.startsWith(delimiter)) return;
+  const parts = body.slice(delimiter.length).split('\r\n' + delimiter);
+  const ending = parts.pop();
+  if (ending === undefined || !/^--(?:\r\n)?$/.test(ending)) return;
+  const masked: string[] = [];
+  for (const part of parts) {
+    const split = part.indexOf('\r\n\r\n');
+    if (!part.startsWith('\r\n') || split < 0) return;
+    const headers = new Map<string, string>();
+    for (const line of part.slice(2, split).split('\r\n')) {
+      const header = /^(content-disposition|content-type):[ \t]*([^\r\n]+)$/i.exec(line);
+      if (!header || headers.has(header[1].toLowerCase())) return;
+      headers.set(header[1].toLowerCase(), header[2]);
+    }
+    const disposition = /^form-data;\s*name=(?:"([^"\\\r\n]+)"|([\w.-]+))(?:;\s*filename="([^"\\\r\n]*)")?\s*$/i.exec(headers.get('content-disposition') ?? '');
+    if (!disposition) return;
+    const name = disposition[1] ?? disposition[2];
+    const file = disposition[3];
+    const value = part.slice(split + 4);
+    const safe = secret(name) || file !== undefined ? redacted(value) : maskBody(value, headers.get('content-type'));
+    if (safe === undefined) return;
+    const fields = part.slice(0, split + 4);
+    const safeFields = file === undefined ? fields
+      : fields.replace(/^(content-disposition:[^\r\n]*;\s*filename=")[^"\r\n]*"/im, `$1${redacted(file)}"`);
+    masked.push(safeFields + safe);
+  }
+  return delimiter + [...masked, ending].join('\r\n' + delimiter);
+}
+
+/** Masks complete bodies before callers shorten previews. Undefined suppresses ambiguous structured data. */
+export function maskBody(body: string | undefined, type = ''): string | undefined {
+  if (body === undefined) return;
+  const mime = type.split(';', 1)[0].trim().toLowerCase();
+  if (mime.startsWith('multipart/')) return mime === 'multipart/form-data' ? multipartBody(body, type) : undefined;
+  if (/^--[^\r\n]+\r?\n/.test(body) && /^content-disposition:/im.test(body)) return;
+  try {
+    if (/\/(?:x-)?ndjson$/.test(mime) || mime === 'application/jsonl') {
+      const lines = body.split('\n').map((line) => line.trim() ? maskBody(line, 'application/json') : line);
+      return lines.includes(undefined) ? undefined : lines.join('\n');
+    }
+    if (mime === 'application/json' || mime.endsWith('+json') || /^\s*[\[{]/.test(body)) {
+      const json: unknown = JSON.parse(body);
+      const masked = JSON.stringify(maskCredentials(json));
+      return masked === JSON.stringify(json) ? body : masked;
+    }
+    if (mime === 'application/x-www-form-urlencoded') {
+      if (!body.split('&').every((field) => field === '' || field.includes('='))) return;
+      // URLSearchParams accepts broken escapes and invalid UTF-8, which can obscure field names.
+      decodeURIComponent(body);
+      const fields = new URLSearchParams(body);
+      if (![...fields.keys()].some(secret)) return body;
+      maskParameters(fields);
+      return fields.toString();
+    }
+    return maskString(body);
+  } catch {
+    return undefined;
+  }
+}

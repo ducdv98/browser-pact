@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createSpace, expectToolError, toolResult, waitFor } from './g1-tools.ts';
+import { extensionWorker } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 import { dockOn } from './person.ts';
 
@@ -89,6 +92,54 @@ test('losing the broker stops a script that is waiting locally', { timeout: 30_0
     process.kill(harness.pids.broker, 'SIGKILL');
     expectToolError(await running, 'EXTENSION_NOT_CONNECTED');
     await waitForScriptExit(pid);
+  });
+});
+
+test('moving a tab out of its Space stops a sleeping script even if the Space stays open', { timeout: 30_000 }, async () => {
+  await withHarness({}, async (harness) => {
+    const { tabId, windowId } = await createSpace(harness, 0, 'Tab moves', `${harness.urls.main}/input.html`);
+    await harness.person.openTab(windowId, `${harness.urls.main}/input-next.html`);
+    const page = await harness.person.connectTab(tabId);
+    const running = harness.callTool(0, 'browser_run', { tabId, script: `
+      await evaluate('window.readyToMove = true');
+      await sleep(10000);
+      await evaluate('window.afterMove = true');
+    ` });
+    void running.catch(() => undefined);
+    await waitFor(() => page.evaluate('window.readyToMove'), Boolean, 'The run should be ready to sleep');
+    await harness.person.extension.evaluate(`chrome.windows.create({ tabId: ${tabId} })`);
+    expectToolError(await running, 'TAB_NOT_IN_SPACE');
+    assert.ok((await harness.person.tabsInWindow(windowId)).length > 0);
+    assert.equal(await page.evaluate('window.afterMove'), undefined);
+  });
+});
+
+test('an empty scripted wait fails validation and a timed-out upload releases chooser interception', { timeout: 30_000 }, async () => {
+  await withHarness({}, async (harness) => {
+    const { tabId } = await createSpace(harness, 0, 'Upload times out', `${harness.urls.main}/files.html`);
+    const page = await harness.person.connectTab(tabId);
+    const run = (script: string, timeoutMs: number) => harness.callToolReply(0, 'browser_run', { tabId, script, timeoutMs });
+    const empty = await run("await wait('');", 1000);
+    assert.match(JSON.stringify(empty.content), /BAD_REQUEST/);
+
+    const worker = await extensionWorker(harness);
+    await worker.evaluate(`globalThis.interceptionChanges = [];
+      const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+      chrome.debugger.sendCommand = async (target, method, params) => {
+        const reply = await send(target, method, params);
+        if (target.tabId === ${tabId} && method === 'Page.setInterceptFileChooserDialog') {
+          interceptionChanges.push(params.enabled);
+        }
+        return reply;
+      };`);
+    // Leave the button clickable while preventing it from opening the chooser.
+    await page.evaluate("document.querySelector('#chooser').onclick = null");
+    const upload = join(harness.directory, 'receipt.txt');
+    await writeFile(upload, 'receipt');
+    const timedOut = await run(`await upload('#chooser', [${JSON.stringify(upload)}]);`, 2500);
+    assert.match(JSON.stringify(timedOut.content), /TIMEOUT/);
+    await waitFor(() => worker.evaluate<boolean[]>('interceptionChanges'),
+      (changes) => changes.join(',') === 'true,false', 'Clear the chooser interception after the run aborts');
   });
 });
 

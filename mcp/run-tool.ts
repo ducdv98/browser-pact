@@ -43,7 +43,10 @@ function scriptCall(engine: Engine, invoke: Invoke, { onStep }: RunToolOptions, 
     case 'navigate': return tool(op, { ...options(second), url: first, reload: false });
     case 'reload': return tool('navigate', { ...options(first), url: undefined, reload: true });
     case 'wait':
-      if (typeof first === 'string') return tool(op, { selector: first });
+      if (typeof first === 'string') {
+        if (!first.trim()) fail('BAD_REQUEST', 'Pass a non-empty wait selector.');
+        return tool(op, { selector: first });
+      }
       if (typeof first === 'number') return tool(op, { delayMs: first, timeoutMs: Math.min(120_000, first + 1000) });
       return tool(op, options(first));
     case 'snapshot': return tool(op, options(first));
@@ -77,6 +80,7 @@ export function createRunHandler(engine: Engine, invoke: Invoke, hooks: RunToolO
   async function pageSnapshot(tabId: number, spaceId: number, scope: RunInput['snapshotScope']) {
     const { spaces } = await listSpaces(2_000).catch(() => ({ spaces: [] as SpaceSummary[] }));
     const current = spaces.find((space) => space.spaceId === spaceId);
+    if (!current?.tabs.some((tab) => tab.tabId === tabId)) return 'Snapshot unavailable. The tab left its Space.';
     if (current?.control === 'AGENT_PAUSED') return 'Snapshot skipped. The next command waits for Resume.';
     if (current?.control !== 'AGENT_CONTROL') return 'Snapshot unavailable. The Agent no longer controls this page.';
     const watch = engine.watchControl(tabId, { spaceId, allowPause: false });

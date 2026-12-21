@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile, readdir } from 'node:fs/promises';
+import { mkdir, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { PANEL_PORT } from '../../extension/src/panel/messages.ts';
@@ -38,10 +38,14 @@ test('a recording start queued while paused is cancelled before reconnect', { ti
       };`);
     await dockOn(tab.page).click('Pause');
     await waitFor(tab.readSpace, (space) => space?.control === 'AGENT_PAUSED', 'Pause before starting a recording');
+    const recordings = join(stateFolder(harness), 'recordings');
+    await mkdir(recordings, { recursive: true, mode: 0o700 });
     const pending = tab.call('record', { action: 'start' });
     void pending.catch(() => undefined);
     const badge = () => worker.evaluate<string>('chrome.action.getBadgeText({})');
-    await waitFor(badge, (text) => text === 'REC', 'The start should set recording mode while paused');
+    await waitFor(() => readdir(recordings), (entries) => entries.length > 0, 'The recording start should be pending');
+    assert.notEqual(await badge(), 'REC');
+    assert.equal(await overlayVisible(tab.page, 'recording-mark'), false);
     assert.equal((await tab.record.status()).active, false);
     assert.equal(await worker.evaluate('globalThis.screencastStarts'), 0);
 
@@ -88,7 +92,7 @@ test('a disconnect freezes the report and clears the open panel even while recor
       port.postMessage({ type: 'watch', windowId: ${tab.windowId} });
       return chrome.tabs.update(${tab.tabId}, { active: true });
     })()`);
-    const panelUpdate = () => panel.evaluate<PanelUpdate | null>('globalThis.panelUpdate ?? null');
+    const panelUpdate = () => panel.evaluate<Extract<PanelUpdate, { type: 'state' }> | null>('globalThis.panelUpdate ?? null');
     await waitFor(panelUpdate, (value) => value?.state?.tabId === tab.tabId, 'The panel should watch the Space tab');
 
     await tab.report.start('Connection loss report');
@@ -105,7 +109,7 @@ test('a disconnect freezes the report and clears the open panel even while recor
     const live = await waitFor(panelUpdate, (value) => !!value?.state?.recording && !!value.state.report &&
       !!value.traffic?.network.some(({ url }) => url.endsWith('?before-disconnect')) &&
       value.traffic.console.some(({ text }) => text === 'Console before disconnect'), 'The worker should deliver report, recording and traffic data');
-    assert.ok(live?.state?.report?.markdown.includes('Submit the order'));
+    assert.ok(live?.state?.report?.report.steps.some(({ title }) => title === 'Submit the order'));
     const { recording } = await changeFrame(tab);
     assert.ok(recording);
 

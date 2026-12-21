@@ -5,15 +5,16 @@ import type { Agent, SpaceRegistry } from './spaces.ts';
 
 export function recordMode(registry: SpaceRegistry, updateOverlay: (tabId: number, mode: RecordingMode) => Promise<void>,
     updateBadge: (active: boolean) => void) {
-  const active = new Map<number, { mode: NonNullable<RecordingMode>; listeners: AbortController }>();
+  const active = new Map<number, { mode: RecordingMode; listeners: AbortController }>();
+  const refreshBadge = () => updateBadge([...active.values()].some(({ mode }) => mode !== null));
 
   function clear(tabId: number) {
     const recording = active.get(tabId);
     if (!recording) return;
     active.delete(tabId);
     recording.listeners.abort();
-    updateBadge(active.size > 0);
-    return updateOverlay(tabId, null);
+    refreshBadge();
+    if (recording.mode !== null) return updateOverlay(tabId, null);
   }
 
   return {
@@ -31,11 +32,12 @@ export function recordMode(registry: SpaceRegistry, updateOverlay: (tabId: numbe
       if (!Number.isSafeInteger(params.sessionId)) throw failure('BAD_REQUEST', 'Pass a screencast frame session id.');
       return chrome.debugger.sendCommand({ tabId }, method, { sessionId: params.sessionId });
     },
-    async set(agent: Agent, { tabId, mode }: OperationArgs['record.state']) {
+    async set(agent: Agent, { tabId, mode, ready = true }: OperationArgs['record.state'], signal?: AbortSignal) {
       if (mode !== 'live' && mode !== 'clean' && mode !== null) {
         throw failure('BAD_REQUEST', 'Pass live, clean or null as the recording mode.');
       }
       const tab = await registry.getTab(tabId, agent);
+      signal?.throwIfAborted();
       tab.lifetime.signal.throwIfAborted();
       const { space } = tab;
       registry.requireOwner(space, agent);
@@ -48,10 +50,10 @@ export function recordMode(registry: SpaceRegistry, updateOverlay: (tabId: numbe
       }
       const recording = active.get(tabId);
       if (recording) {
-        recording.mode = mode;
+        recording.mode = ready ? mode : null;
       } else {
         const listeners = new AbortController();
-        active.set(tabId, { mode, listeners });
+        active.set(tabId, { mode: ready ? mode : null, listeners });
         const { signal } = listeners;
         tab.lifetime.signal.addEventListener('abort', () => { void clear(tabId); }, { once: true, signal });
         space.controlChanges.addEventListener('change', () => {
@@ -59,8 +61,8 @@ export function recordMode(registry: SpaceRegistry, updateOverlay: (tabId: numbe
           if (owner?.agentKey !== agent.agentKey || owner.reconnectProof !== agent.reconnectProof) void clear(tabId);
         }, { signal });
       }
-      updateBadge(true);
-      await updateOverlay(tabId, mode);
+      refreshBadge();
+      if (ready) await updateOverlay(tabId, mode);
       return { ok: true };
     },
   };

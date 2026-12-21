@@ -40,7 +40,8 @@ export type JsonValue = null | boolean | number | string | JsonObject | JsonValu
 export type JsonObject = { [key: string]: JsonValue };
 
 export type PanelReport = {
-  markdown: string;
+  revision: number;
+  shortened?: boolean;
   report: {
     title: string;
     hypothesis: string;
@@ -175,8 +176,9 @@ export interface OperationArgs {
   cdp: TabIdArgs & { method: string; params: JsonObject; sessionId?: string; deadlineMs?: number; frameId?: string; evaluate?: boolean };
   'input.batch': TabIdArgs & { steps: InputStep[]; label?: string; deadlineMs?: number };
   screenshot: TabIdArgs & JsonObject;
-  'record.state': TabIdArgs & { mode: 'live' | 'clean' | null; startedAt?: number };
+  'record.state': TabIdArgs & { mode: 'live' | 'clean' | null; ready?: boolean };
   'panel.report': TabIdArgs & { report?: PanelReport; recording?: PanelRecording | null };
+  'panel.report-copy': TabIdArgs & { requestId: string; chunk: string; done: boolean };
   'run.cancel': { runId: string };
 }
 
@@ -201,10 +203,12 @@ export type AgentEvent =
   | { type: 'control'; space: SpaceSummary }
   | { type: 'space-closed'; spaceId: number; reason?: string }
   | { type: 'tab-closed'; tabId: number; spaceId: number; code?: ErrorCode; reason?: string }
+  | { type: 'tab-removed'; tabId: number; spaceId: number; reason: string }
   | { type: 'debugger-detached'; tabId: number; reason: string }
   | { type: 'debugger-attached'; tabId: number }
   | { type: 'extension'; connected: boolean }
-  | { type: 'panel'; tabId: number; action: PanelAction };
+  | { type: 'panel'; tabId: number; action: PanelAction }
+  | { type: 'panel-report-copy'; tabId: number; requestId: string };
 
 export type ClientToBroker = Hello | Request;
 export type BrokerToClient = Welcome | Response

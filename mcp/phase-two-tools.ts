@@ -545,9 +545,12 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       await engine.cdp(tabId, 'DOM.setFileInputFiles', { files: paths, objectId: resolved.objectId! }, resolved.sessionId);
       return { uploaded: paths.length, via: 'input' };
     }
-    await engine.cdp(tabId, 'Page.setInterceptFileChooserDialog', { enabled: true });
+    const chooserWait = new AbortController();
+    const runSignal = engine.broker.runContext?.signal;
+    const signal = runSignal ? AbortSignal.any([runSignal, chooserWait.signal]) : chooserWait.signal;
     try {
-      const opened = engine.waitForEvent(tabId, 'Page.fileChooserOpened', 8_000);
+      await engine.cdp(tabId, 'Page.setInterceptFileChooserDialog', { enabled: true });
+      const opened = engine.waitForEvent(tabId, 'Page.fileChooserOpened', 8_000, signal);
       void opened.catch(() => undefined);
       await clickTarget(tabId, resolved, { button: 'left', clickCount: 1, label: labelFor(label, 'Uploading') });
       const chooser = await opened as { backendNodeId?: number; frameId?: string };
@@ -555,7 +558,9 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       const frame = (await engine.frames(tabId)).find((item) => item.frameId === chooser.frameId);
       await engine.cdp(tabId, 'DOM.setFileInputFiles', { files: paths, backendNodeId: chooser.backendNodeId }, frame?.sessionId);
     } finally {
-      await engine.cdp(tabId, 'Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => undefined);
+      chooserWait.abort();
+      await engine.broker.outsideRun(() =>
+        engine.cdp(tabId, 'Page.setInterceptFileChooserDialog', { enabled: false }, undefined, 2_000)).catch(() => undefined);
     }
     return { uploaded: paths.length, via: 'chooser' };
   });

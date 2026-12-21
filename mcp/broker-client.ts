@@ -62,9 +62,13 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
     return this.run.getStore();
   }
 
+  outsideRun<T>(call: () => T): T {
+    return this.run.exit(call);
+  }
+
   async cancelRun(runId: string) {
     if (!this.connection || this.connection.socket.destroyed) return;
-    await this.run.exit(() => this.request('run.cancel', { runId }, 1_000)).catch(() => undefined);
+    await this.outsideRun(() => this.request('run.cancel', { runId }, 1_000)).catch(() => undefined);
   }
 
   request<Result = unknown, Op extends Operation = Operation>(

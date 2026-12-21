@@ -109,6 +109,19 @@ test('shows the live Repro, Network and Console, copies Markdown and saves evide
     assert.match(details ?? '', /redacted/i);
     assert.match(details ?? '', /kettle/);
     assert.doesNotMatch(details ?? '', /panel-(?:header|body)-fixture/);
+    await tab.page.evaluate(`(async () => {
+      const form = new FormData();
+      form.set('product', 'multipart-kettle');
+      form.set('apiToken', 'multipart-panel-secret');
+      await fetch('/order-api?multipart', { method: 'POST', body: form });
+    })()`);
+    await setFilter('network-url-filter', '?multipart');
+    await waitFor(rows, (items) => items.length === 1 && /200/.test(items[0]), 'Show the multipart request');
+    await click('network-row');
+    const multipart = await waitFor(() => textAt(panel, hook('network-detail')), (text) => /multipart-kettle/.test(text ?? ''),
+      'Show the masked multipart payload');
+    assert.match(multipart ?? '', /redacted/);
+    assert.doesNotMatch(multipart ?? '', /multipart-panel-secret/);
     await setFilter('network-url-filter', '');
     await click('network-errors-only');
     await waitFor(rows, (items) => items.length > 0 && items.every((item) => /404/.test(item)) &&
@@ -120,6 +133,15 @@ test('shows the live Repro, Network and Console, copies Markdown and saves evide
     await click('panel-console');
     await waitFor(contents, (text) => /Panel cart warning/.test(text ?? '') && /Panel cart exception/.test(text ?? ''),
       'Show both console messages and exceptions');
+    await click('panel-controls');
+    await click('panel-take-over');
+    await waitFor(tab.readSpace, (space) => space?.control === 'USER_CONTROL', 'Take control before saving');
+    await click('panel-repro');
+    await click('save-as-evidence');
+    const afterTakeOver = await waitFor(bundles, (files) => files.length === 2, 'Save evidence after Take over');
+    const saved = await readFile(join(reports, afterTakeOver.find((file) => file !== bundle)!), 'utf8');
+    assert.match(saved, /Closing screenshot unavailable/);
+    assert.doesNotMatch(saved, /step-2\.png/);
   });
 });
 

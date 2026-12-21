@@ -341,7 +341,7 @@ test('the unit suite accepts planned G3 and G4 failures and rejects unrelated un
 test('G4 classifies all four planned modules and explicit e2e placeholders in G0', (t) => {
   const { cases, run } = fixture(t);
   assert.equal(g4UnitFiles.size, 4);
-  assert.equal(g4E2eFiles.size, 4);
+  assert.equal(g4E2eFiles.size, 6);
   for (const [file, planned] of g4UnitFiles) {
     const path = relative(dirname(file), planned);
     cases(file, `test('planned module', () => import(${JSON.stringify(path)}));`);

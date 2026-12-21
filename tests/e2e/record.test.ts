@@ -42,6 +42,11 @@ test('records frames with the Shield active, reveals the Dock on movement and ha
     await report.start('Shipping evidence');
     await report.step('Select the shipping option');
     await tab.action('click', { target: '#agent' });
+    await page.evaluate(`Promise.all(Array.from({length: 9}, (_, i) => fetch('/order-api?caption=' + i).then(r => r.text())))`);
+    const { report: draft } = await report.get();
+    const highlighted = draft.steps[0].requests.find(({ url }) => url.endsWith('caption=8'));
+    assert.ok(highlighted);
+    await report.note({ requestId: highlighted.requestId, purpose: 'Key shipping request' });
     assert.ok(await overlayHook(page, 'agent-cursor'));
     assert.equal(await visible('agent-cursor'), false, 'Clean recording hides the real cursor');
     const status = await changeFrame(tab);
@@ -73,6 +78,12 @@ test('records frames with the Shield active, reveals the Dock on movement and ha
     assert.match(text, /skip idle time/i);
     assert.match(text, /save.*WebM/i);
     assert.equal(await player.evaluate("Boolean(document.querySelector('input[type=range]'))"), true);
+    await player.evaluate("document.querySelector('#steps button').click()");
+    const requests = await player.evaluate<string[]>(
+      "Array.from(document.querySelectorAll('#step-requests li'), row => row.textContent).filter(text => text.includes('caption='))",
+    );
+    assert.equal(requests.length, 9);
+    assert.match(requests[0], /caption=8.*Key shipping request/);
   });
 });
 

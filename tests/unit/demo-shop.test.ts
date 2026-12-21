@@ -61,6 +61,21 @@ test('SHOP-12 honours the configured form-key lifetime', async (t) => {
   assert.equal((await request('/api/cart/add', { productId: 'kettle', formKey: key })).status, 500);
 });
 
+test('SHOP-12 still returns the expired-key error after opening another product', async (t) => {
+  const { request, formKey } = await shop(t, { formKeyTtlMin: 10 });
+  const key = await formKey();
+  const catalog = await request('/').then((response) => response.text());
+  const other = [...catalog.matchAll(/href="(\/product\/[^"]+)"/g)].map((match) => match[1]).find((path) => path !== '/product/kettle');
+  assert.ok(other);
+  const otherPage = () => request(other).then((response) => response.text());
+  assert.ok((await otherPage()).includes(`value="${key}"`), 'Opening a second product reuses a live key');
+  assert.ok((await request('/bugs', { expireFormKey: true })).ok);
+  assert.ok(!(await otherPage()).includes(`value="${key}"`), 'Opening a product after expiry issues a fresh key');
+  const stale = await request('/api/cart/add', { productId: 'kettle', formKey: key });
+  assert.equal(stale.status, 500);
+  assert.equal((await stale.json()).code, 'EXPIRED_FORM_KEY');
+});
+
 test('SHOP-31 accumulates the discount when quantity changes and stops when disabled', async (t) => {
   const { request, add } = await shop(t);
   assert.ok((await add()).ok);

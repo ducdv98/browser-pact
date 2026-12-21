@@ -21,6 +21,8 @@
   li { margin-bottom: 8px; }
   li button { text-align: left; }
   [aria-current="step"] { outline: 2px solid #a4bfff; }
+  #step-requests { max-height: 16rem; overflow: auto; overflow-wrap: anywhere; }
+  #request-list[hidden] { display: none; }
   #notice:empty, aside:has(ol:empty) { display: none; }
   @media (max-width: 680px) { main { grid-template-columns: 1fr; } }
 </style>
@@ -44,7 +46,10 @@
     </div>
     <p id="notice" role="status"></p>
   </section>
-  <aside><h2>Steps</h2><ol id="steps"></ol></aside>
+  <aside>
+    <h2>Steps</h2><ol id="steps"></ol>
+    <section id="request-list" hidden><h2>Requests for this step</h2><ul id="step-requests" tabindex="0"></ul></section>
+  </aside>
 </main>
 <script>
 'use strict';
@@ -76,6 +81,7 @@ let lastIndex = -1;
 let imageRequest;
 let renderVersion = 0;
 let localFrames;
+let shownStep;
 canvas.width = frames[0]?.width || 640;
 canvas.height = frames[0]?.height || 360;
 skip.checked = data.skipIdle;
@@ -203,10 +209,16 @@ async function draw(time) {
   if (step || action) caption([step?.title, action && (!step || action.ms >= step.ms) && (action.label || action.op)]
     .filter(Boolean), margin, true, false);
   if (step?.requests.length) {
-    const rows = step.requests.slice(0, Math.max(1, Math.min(6, Math.floor(canvas.height / 34))));
-    caption(rows.map(request => [request.method, request.url, request.status, request.purpose].filter(Boolean).join(' · ')),
-      margin, false, true);
+    const limit = Math.max(1, Math.min(6, Math.floor(canvas.height / 34)));
+    const rows = step.requests.slice(0, step.requests.length > limit ? limit - 1 : limit).map(requestText);
+    const remaining = step.requests.length - rows.length;
+    if (remaining) rows.push(`+${remaining} more`);
+    caption(rows, margin, false, true);
   }
+}
+
+function requestText(request) {
+  return [request.method, request.url, request.status, request.purpose].filter(value => value !== undefined && value !== '').join(' · ');
 }
 
 function show() {
@@ -215,6 +227,17 @@ function show() {
   const stepIndex = lastAt(steps, translate(elapsed, 'playing', 'ms'));
   for (const [index, item] of [...byId('steps').children].entries()) {
     item.firstChild.setAttribute('aria-current', index === stepIndex ? 'step' : 'false');
+  }
+  if (stepIndex !== shownStep) {
+    shownStep = stepIndex;
+    const requests = steps[stepIndex]?.requests ?? [];
+    byId('request-list').hidden = requests.length === 0;
+    byId('step-requests').replaceChildren(...requests.map(request => {
+      const row = document.createElement('li');
+      row.textContent = requestText(request);
+      return row;
+    }));
+    byId('step-requests').scrollTop = 0;
   }
   return draw(elapsed);
 }

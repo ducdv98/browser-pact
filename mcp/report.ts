@@ -1,5 +1,5 @@
 import { STATUS_CODES } from 'node:http';
-import { maskCredentials, maskUrl } from '../shared/credential-mask.ts';
+import { contentType, maskBody, maskCredentials, maskUrl } from '../shared/credential-mask.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 
 export const REPORT_STEP_LIMIT = 60;
@@ -39,6 +39,7 @@ export interface ReportRequest {
   ms?: number;
   requestHeaders?: Record<string, unknown>;
   responseHeaders?: Record<string, unknown>;
+  mimeType?: string;
   postData?: string;
   responseBody?: string;
 }
@@ -89,15 +90,17 @@ export function classifyRequest(request: Pick<ReportRequest, 'type' | 'method' |
   return 'count';
 }
 
-function maskBody(body: string | undefined) {
-  // Mask complete JSON or form data before cutting it so a credential cannot be split across the cutoff.
-  return body === undefined ? undefined : Array.from(masked(body)).slice(0, BODY_LIMIT).join('');
+function bodyPreview(body: string | undefined, type?: string) {
+  const safe = maskBody(body, type);
+  return safe === undefined ? undefined : Array.from(safe).slice(0, BODY_LIMIT).join('');
 }
 
 function maskCapture({ requests, actions, screenshot }: ReportCapture, actionsLeft: number): ReportCapture {
   return {
     requests: requests?.map(({ postData, responseBody, ...request }) => ({
-      ...masked(request), postData: maskBody(postData), responseBody: maskBody(responseBody),
+      ...masked(request),
+      postData: bodyPreview(postData, contentType(request.requestHeaders)),
+      responseBody: bodyPreview(responseBody, contentType(request.responseHeaders) ?? request.mimeType),
     })),
     actions: actions?.slice(0, actionsLeft).map(masked),
     screenshot,
@@ -310,6 +313,23 @@ export function createReport(fields: ReportFields, capturedEnvironment: ReportEn
       }
       const claim = Object.fromEntries(Object.entries(requestClaim(note)).filter(([, value]) => value !== undefined));
       step.requestClaims.set(requestId, { ...step.requestClaims.get(requestId), ...claim });
+    },
+    hasRequestClaim(requestId: string) {
+      return steps.some((step) => step.requestClaims.has(requestId));
+    },
+    refreshClosedRequest(request: ReportRequest) {
+      if (frozen) return false;
+      const requests = steps.findLast((step) => step.capture?.requests?.some(({ requestId }) =>
+        requestId === request.requestId))?.capture?.requests;
+      if (!requests) return false;
+      const index = requests.findIndex(({ requestId }) => requestId === request.requestId);
+      const updated = maskCapture({ requests: [request] }, 0).requests![0];
+      requests[index] = {
+        ...updated,
+        postData: updated.postData ?? requests[index].postData,
+        responseBody: updated.responseBody ?? requests[index].responseBody,
+      };
+      return true;
     },
     update(fields: Partial<ReportFields>) {
       requireMutable();

@@ -62,15 +62,30 @@ for (const { action, button } of buttons) {
   });
 }
 
-copyReport.addEventListener('click', (event) => {
-  const draft = current?.report;
-  if (!event.isTrusted || !draft) return;
-  clipboardStatus.hidden = true;
-  void navigator.clipboard.writeText(draft.markdown).catch(() => {
-    if (current?.report?.markdown !== draft.markdown) return;
+let nextCopy = 0;
+let pendingCopy: { id: number; chunks: string[]; timer: ReturnType<typeof setTimeout> } | undefined;
+
+function clearCopy() {
+  clearTimeout(pendingCopy?.timer);
+  pendingCopy = undefined;
+}
+
+function copyFailed(id: number) {
+  if (pendingCopy?.id === id) {
+    clearCopy();
     clipboardStatus.textContent = 'Could not copy the bug report.';
     clipboardStatus.hidden = false;
-  });
+  }
+}
+
+copyReport.addEventListener('click', (event) => {
+  if (!event.isTrusted || !current?.report) return;
+  clearCopy();
+  clipboardStatus.hidden = true;
+  const id = ++nextCopy;
+  pendingCopy = { id, chunks: [], timer: setTimeout(() => copyFailed(id), 30_000) };
+  const request: PanelRequest = { type: 'copy-report', tabId: current.tabId, id };
+  connection.postMessage(request);
 });
 
 function sendEvidence(action: PanelAction, event: MouseEvent) {
@@ -95,11 +110,17 @@ function updateElapsed() {
 
 function render(state: PanelState | null, traffic?: PanelTraffic) {
   const changedTab = state?.tabId !== current?.tabId;
-  const changedReport = changedTab || state?.report?.markdown !== current?.report?.markdown;
+  const changedReport = changedTab || state?.report?.revision !== current?.report?.revision;
   const changedRecording = state?.recording?.startedAt !== current?.recording?.startedAt;
   current = state;
+  if (changedTab || !state?.report) clearCopy();
   if (changedReport) {
     renderRepro(report, state?.report?.report);
+    if (state?.report?.shortened) {
+      const notice = document.createElement('p');
+      notice.textContent = 'Preview shortened. Copy bug report includes the full Markdown.';
+      report.append(notice);
+    }
     clipboardStatus.hidden = true;
   }
   copyReport.disabled = saveReport.disabled = !state?.report;
@@ -131,6 +152,15 @@ function connect() {
   connection = port;
   port.onMessage.addListener((message: PanelUpdate) => {
     if (message.type === 'state') render(message.state, message.traffic);
+    else if (pendingCopy?.id === message.id && current?.tabId === message.tabId) {
+      pendingCopy.chunks.push(message.chunk);
+      if (message.done) {
+        const markdown = pendingCopy.chunks.join('');
+        void navigator.clipboard.writeText(markdown).then(() => {
+          if (pendingCopy?.id === message.id) clearCopy();
+        }).catch(() => copyFailed(message.id));
+      }
+    }
   });
   port.onDisconnect.addListener(() => {
     void chrome.runtime.lastError;

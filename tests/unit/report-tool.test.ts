@@ -1,0 +1,167 @@
+import assert from 'node:assert/strict';
+import { EventEmitter, once } from 'node:events';
+import { writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { BrokerClient } from '../../mcp/broker-client.ts';
+import { Engine } from '../../mcp/engine.ts';
+import { createReport } from '../../mcp/report.ts';
+import { browserReport, createReportTool, openReportDirectory, panelReportView, saveReport } from '../../mcp/report-tool.ts';
+import type { Operation, OperationArgs, PanelReport } from '../../shared/protocol.ts';
+import { ProtocolFailure } from '../../shared/protocol-error.ts';
+
+const environment = {
+  browser: 'Chromium', agent: 'QA', viewport: { width: 800, height: 600 },
+  date: '2026-12-21', startPage: 'https://shop.test/',
+};
+
+test('report writes and rollback stay in the pinned directory after a parent swap', async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'report-swap-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const original = join(root, 'parent');
+  const moved = join(root, 'moved');
+  const outside = join(root, 'outside');
+  await mkdir(join(original, 'report'), { recursive: true });
+  await mkdir(join(outside, 'report'), { recursive: true });
+  const pinned = openReportDirectory(join(original, 'report'));
+  try {
+    await rename(original, moved);
+    await symlink(outside, original, 'dir');
+    const write = () => pinned.within((base) => writeFileSync(join(base, 'evidence'), 'inside'));
+    if (process.platform === 'linux') {
+      write();
+      assert.equal(await readFile(join(moved, 'report', 'evidence'), 'utf8'), 'inside');
+    } else {
+      assert.throws(write, { code: 'BAD_REQUEST' });
+    }
+    await assert.rejects(readFile(join(outside, 'report', 'evidence')), { code: 'ENOENT' });
+  } finally {
+    pinned.close();
+  }
+  const dir = join(moved, 'report');
+  await symlink(join(outside, 'report', 'report.json'), join(dir, 'report.json'));
+  await assert.rejects(saveReport(dir, createReport({ title: 'Evidence' }, environment).render(), new Map()), { code: 'BAD_REQUEST' });
+  await assert.rejects(readFile(join(dir, 'report.md')), { code: 'ENOENT' });
+  await assert.rejects(readFile(join(outside, 'report', 'report.json')), { code: 'ENOENT' });
+});
+
+function fixture() {
+  const events = new EventEmitter();
+  const copy: string[] = [];
+  const panel = new EventEmitter();
+  let responseAttempts = 0;
+  let rejectScreenshot = false;
+  let failBodyRead = false;
+  const broker = Object.assign(events, {
+    browser: { name: 'Chromium' },
+    outsideRun: <T>(call: () => T) => call(),
+    async request(op: Operation, args: OperationArgs[Operation]) {
+      if (op === 'spaces.list') return { name: 'QA' };
+      if (op === 'screenshot') {
+        if (rejectScreenshot) throw new ProtocolFailure({ code: 'USER_IN_CONTROL', message: 'The Person controls the tab.' });
+        return { data: '' };
+      }
+      if (op === 'panel.report') {
+        panel.emit('report', (args as OperationArgs['panel.report']).report);
+        return;
+      }
+      if (op === 'panel.report-copy') {
+        const { chunk, done } = args as OperationArgs['panel.report-copy'];
+        copy.push(chunk);
+        if (done) panel.emit('copied');
+        return;
+      }
+      if (op === 'cdp') {
+        const { method } = args as OperationArgs['cdp'];
+        if (method === 'Browser.getVersion') return { product: 'Chrome/158.0' };
+        if (method === 'Network.getResponseBody') {
+          responseAttempts++;
+          if (failBodyRead) throw new Error('Body still unavailable');
+          return { body: '{"saved":true,"token":"body-secret"}', base64Encoded: false };
+        }
+      }
+    },
+  }) as unknown as BrokerClient;
+  const engine = new Engine(broker);
+  Object.assign(engine, {
+    ensureTab: async (id: number) => engine.tab(id),
+    evaluate: async () => ({ url: environment.startPage, width: 800, height: 600, userAgent: 'Chrome/158' }),
+  });
+  const { handle, recordingTimeline } = createReportTool(engine);
+  return {
+    handle: (args: Record<string, unknown>) => handle(browserReport.inputSchema.parse({ tabId: 1, ...args })),
+    panel, copy, recordingTimeline,
+    responseAttempts: () => responseAttempts,
+    takeOver: () => { rejectScreenshot = true; },
+    failBody: (fail: boolean) => { failBodyRead = fail; },
+    cdp: (method: string, params: object) => events.emit('event', { type: 'cdp', tabId: 1, method, params }),
+    copyClick: () => events.emit('event', { type: 'panel-report-copy', tabId: 1, requestId: 'test' }),
+  };
+}
+
+test('request completion republishes a closed step and later notes retry a failed body read', async () => {
+  const { handle, cdp, panel, failBody, responseAttempts, recordingTimeline } = fixture();
+  await handle({ action: 'start', title: 'Streaming checkout' });
+  await handle({ action: 'step', step: 'Checkout' });
+  for (const id of ['ordinary', 'stream']) {
+    cdp('Network.requestWillBeSent', { requestId: id, type: 'Fetch', request: { method: 'GET', url: 'https://shop.test/' + id } });
+    cdp('Network.responseReceived', { requestId: id, type: 'Fetch', response: { status: 200, headers: {}, mimeType: 'application/json' } });
+  }
+  await handle({ action: 'step', step: 'Inspect' });
+  failBody(true);
+  const noted = handle({ action: 'note', requestId: 'stream', note: 'Key response' });
+  await delay(30);
+  assert.equal(responseAttempts(), 0, 'A streaming response is still in flight');
+  cdp('Network.loadingFinished', { requestId: 'stream' });
+  await noted;
+  assert.ok(responseAttempts() > 0, 'The note waits briefly for loadingFinished');
+  failBody(false);
+  await handle({ action: 'note', requestId: 'stream', note: 'Retry the key response' });
+  const draft = await handle({ action: 'get' }) as ReturnType<ReturnType<typeof createReport>['render']>;
+  assert.equal(draft.report.steps[0].keyRequests[0].responseBody, '{"saved":true,"token":"[redacted 11 chars]"}');
+  assert.deepEqual(recordingTimeline(1)[0].requests.map(({ url }) => new URL(url).pathname), ['/stream', '/ordinary']);
+
+  cdp('Network.requestWillBeSent', { requestId: 'late', type: 'Fetch', request: { method: 'GET', url: 'https://shop.test/late' } });
+  cdp('Network.responseReceived', { requestId: 'late', type: 'Fetch', response: { status: 503, headers: {}, mimeType: 'text/plain' } });
+  const republished = once(panel, 'report', { signal: AbortSignal.timeout(2_000) });
+  cdp('Network.loadingFinished', { requestId: 'late' });
+  const [view] = await republished as [PanelReport];
+  assert.ok(view.report.steps[1].requests.some(({ url, status }) => url.endsWith('/late') && status === 503));
+});
+
+test('panel evidence exports after Take over with a note and without the closing screenshot', async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'report-takeover-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { handle, takeOver } = fixture();
+  await handle({ action: 'start', title: 'Take over' });
+  await handle({ action: 'step', step: 'Last step' });
+  takeOver();
+  await handle({ action: 'export', dir: join(root, 'nested', 'evidence') });
+  const saved = JSON.parse(await readFile(join(root, 'nested/evidence/report.json'), 'utf8'));
+  assert.equal(saved.steps[0].screenshot, undefined);
+  assert.match(saved.steps[0].notes.join('\n'), /Closing screenshot unavailable/);
+});
+
+test('the panel view stays bounded and the copy request sends the entire Markdown in chunks', async () => {
+  const { handle, panel, copy, copyClick, cdp } = fixture();
+  await handle({ action: 'start', title: 'Large report' });
+  await handle({ action: 'step', step: 'First step' });
+  for (let index = 0; index < 100; index++) {
+    cdp('Network.requestWillBeSent', { requestId: String(index), type: 'Fetch', request: {
+      method: 'GET', url: `https://shop.test/${index}/${'long-path'.repeat(300)}`,
+    } });
+  }
+  const draft = await handle({ action: 'get' }) as ReturnType<ReturnType<typeof createReport>['render']>;
+  const view = panelReportView(draft.report, 1);
+  assert.ok(view.shortened);
+  assert.equal(view.report.steps[0].title, 'First step');
+  assert.ok(Buffer.byteLength(JSON.stringify(view)) <= 192 * 1024);
+  const copied = once(panel, 'copied', { signal: AbortSignal.timeout(2_000) });
+  copyClick();
+  await copied;
+  assert.ok(copy.length > 1);
+  assert.equal(copy.join(''), draft.markdown);
+});

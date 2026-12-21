@@ -38,6 +38,7 @@ const operations = {
   screenshot: true,
   'record.state': true,
   'panel.report': true,
+  'panel.report-copy': true,
   'run.cancel': true,
 } satisfies Record<Operation, true>;
 

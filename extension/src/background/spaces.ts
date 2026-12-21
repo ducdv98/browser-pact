@@ -726,6 +726,8 @@ export class SpaceRegistry {
       this.emit(space, { type: 'tab-closed', tabId: id, spaceId: space.summary.spaceId,
         code: spaceClosing ? 'SPACE_CLOSED' : reason.code,
         reason: spaceClosing ? `The Space was closed by ${byAgent ? 'the Agent' : 'the Person'}.` : reason.message });
+    } else {
+      this.emit(space, { type: 'tab-removed', tabId: id, spaceId: space.summary.spaceId, reason: reason.message });
     }
     this.forgetTab(tab, reason);
     if (lastAgentTab) this.end(space, 'the Person');

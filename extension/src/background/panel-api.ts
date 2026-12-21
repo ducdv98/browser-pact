@@ -26,6 +26,7 @@ function availableActions({ space: { summary } }: SpaceTab): PanelControl[] {
 export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknown>, capture: PanelCapture) {
   const panels = new Set<() => void>();
   const evidence = new Map<SpaceTab, { owner: Agent; data: Pick<PanelState, 'report' | 'recording'> }>();
+  const copies = new Map<string, { tab: SpaceTab; owner: Agent; send: (chunk: string, done: boolean) => void }>();
 
   function changed() {
     for (const [tab, { owner }] of evidence) {
@@ -40,10 +41,18 @@ export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknow
     registry.requireOwner(tab.space, agent);
     const previous = evidence.get(tab);
     const data = previous?.owner === agent ? previous.data : {};
-    if (report !== undefined) data.report = report;
+    if (report !== undefined && report.revision > (data.report?.revision ?? 0)) data.report = report;
     if (recording !== undefined) data.recording = recording;
     evidence.set(tab, { owner: agent, data });
     changed();
+    return { ok: true };
+  }
+
+  function copyChunk(agent: Agent, { tabId, requestId, chunk, done }: OperationArgs['panel.report-copy']) {
+    const copy = copies.get(requestId);
+    if (copy?.tab.tabId === tabId && copy.owner === agent && registry.owner(copy.tab.space) === agent) {
+      copy.send(chunk, done);
+    }
     return { ok: true };
   }
 
@@ -72,10 +81,28 @@ export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknow
     let watchedTab: SpaceTab | undefined;
     let traffic: ReturnType<PanelCapture['watch']> | undefined;
     let detailId: number | undefined;
+    let copyId: string | undefined;
+    let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
+    function cancelCopy() {
+      if (copyId) copies.delete(copyId);
+      copyId = undefined;
+      clearTimeout(copyTimer);
+    }
 
     function disconnect() {
       panels.delete(refresh);
       traffic?.close();
+      cancelCopy();
+    }
+
+    function send(message: PanelUpdate) {
+      try {
+        port.postMessage(message);
+      } catch (error) {
+        console.warn('Could not update the Space panel', error);
+        disconnect();
+      }
     }
 
     function refresh() {
@@ -83,6 +110,7 @@ export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknow
       void activeTab().catch(() => undefined).then((tab) => {
         if (!panels.has(refresh) || requested !== revision) return;
         if (watchedTab !== tab) {
+          cancelCopy();
           traffic?.close();
           watchedTab = tab;
           traffic = tab && capture.watch(tab, refresh);
@@ -100,11 +128,7 @@ export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknow
           } : null,
           traffic: traffic?.snapshot(detailId),
         };
-        try {
-          port.postMessage(message);
-        } catch {
-          disconnect();
-        }
+        send(message);
       });
     }
 
@@ -122,7 +146,7 @@ export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknow
         detailId = request.id;
         refresh();
       }
-      if (request?.type !== 'control' && request?.type !== 'evidence') return;
+      if (request?.type !== 'control' && request?.type !== 'evidence' && request?.type !== 'copy-report') return;
       void activeTab().then((tab) => {
         if (!panels.has(refresh) || !tab || tab.tabId !== request.tabId) return;
         if (request.type === 'control') {
@@ -131,13 +155,26 @@ export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknow
         }
         const saved = evidence.get(tab);
         if (!saved) return;
+        if (request.type === 'copy-report') {
+          if (!saved.data.report || !Number.isSafeInteger(request.id)) return;
+          cancelCopy();
+          const requestId = crypto.randomUUID();
+          copyId = requestId;
+          copyTimer = setTimeout(cancelCopy, 30_000);
+          copies.set(requestId, { tab, owner: saved.owner, send(chunk, done) {
+            if (done) cancelCopy();
+            send({ type: 'report-copy', tabId: tab.tabId, id: request.id, chunk, done });
+          } });
+          registry.emit(tab.space, { type: 'panel-report-copy', tabId: tab.tabId, requestId }, saved.owner);
+          return;
+        }
         const { action } = request;
         if ((action === 'save-report' && saved.data.report) || (action === 'stop-recording' && saved.data.recording)) {
           registry.emit(tab.space, { type: 'panel', tabId: tab.tabId, action }, saved.owner);
         }
-      }).catch(() => undefined);
+      }).catch((error) => console.warn('Could not handle the Space panel request', error));
     });
   });
 
-  return { changed, publish };
+  return { changed, publish, copyChunk };
 }

@@ -1,17 +1,22 @@
-import { lstat, mkdir, mkdtemp, open, realpath, unlink } from 'node:fs/promises';
+import {
+  closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync,
+  realpathSync, statSync, unlinkSync, writeFileSync,
+} from 'node:fs';
+import { lstat, mkdir, realpath } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import type { z } from 'zod';
 import { maskUrl } from '../shared/credential-mask.ts';
 import { resolveStateFolder } from '../shared/identity.ts';
+import type { PanelReport } from '../shared/protocol.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 import { Blocks } from './blocks.ts';
 import { fail } from './engine.ts';
 import type { Engine, NetRecord, TabState } from './engine.ts';
 import { checkHostPath } from './evaluation-file.ts';
 import { classifyRequest, createReport, REPORT_ACTION_LIMIT, REPORT_STEP_LIMIT } from './report.ts';
-import type { ReportAction, ReportCapture, ReportFields, ReportRequest, ReportStep } from './report.ts';
+import type { ReportAction, ReportCapture, ReportDraft, ReportFields, ReportRequest, ReportStep } from './report.ts';
 import { tools } from './tool-schemas.ts';
 
 export const browserReport = tools.find((tool) => tool.name === 'browser_report')!;
@@ -23,6 +28,7 @@ interface OpenStep {
   startedAt: number;
   actions: ReportAction[];
   bodies: Map<string, RequestBodies>;
+  screenshotUnavailable?: boolean;
 }
 
 interface TabReport {
@@ -33,6 +39,8 @@ interface TabReport {
   current?: OpenStep;
   actionCount: number;
   screenshots: Map<number, string>;
+  publishTimer?: ReturnType<typeof setTimeout>;
+  completed: Set<string>;
 }
 
 function reportFields({ title, bugId, environment, preconditions, expected, actual, attempts, hypothesis }: ReportInput) {
@@ -60,7 +68,7 @@ function requestDetails(requestId: string, record: NetRecord): ReportRequest {
   return {
     requestId, url: record.url, method: record.method, type: record.type, status: record.status,
     statusText: record.statusText, failure: record.failure, ms: record.ms,
-    requestHeaders: record.headers, responseHeaders: record.responseHeaders, postData: record.postData,
+    requestHeaders: record.headers, responseHeaders: record.responseHeaders, postData: record.postData, mimeType: record.mimeType,
   };
 }
 
@@ -74,10 +82,81 @@ function currentCapture(report: TabReport): ReportCapture {
   };
 }
 
+const PANEL_VIEW_BYTES = 192 * 1024;
+const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+
+export function panelReportView(draft: ReportDraft, revision: number): PanelReport {
+  const { title, hypothesis, attempts } = draft;
+  const steps = draft.steps.map(({ title, how, expect, actions, notes, requests, keyRequests }) => ({
+    title, how, expect, actions, notes,
+    requests: requests.map(({ method, url, status, ms, purpose, count }) => ({ method, url, status, ms, purpose, count })),
+    keyRequests: keyRequests.filter(({ fields }) => fields?.length).map(({ method, url, fields }) => ({ method, url, fields })),
+  }));
+  const view: PanelReport = { revision, report: { title, hypothesis, attempts, steps } };
+  if (jsonBytes(view) <= PANEL_VIEW_BYTES) return view;
+  const header = { title: title.slice(0, 200), hypothesis: hypothesis.slice(0, 1000), attempts };
+  const perStep = Math.floor((PANEL_VIEW_BYTES - jsonBytes(header) - 256) / Math.max(steps.length, 1));
+  return { revision, shortened: true, report: { ...header, steps: steps.map((step) => {
+    const limited: PanelReport['report']['steps'][number] = {
+      title: step.title.slice(0, 200), how: step.how?.slice(0, 200), expect: step.expect?.slice(0, 100),
+      keyRequests: [], requests: [], actions: [], notes: [],
+    };
+    let space = perStep - jsonBytes(limited) - 1;
+    function include<T>(source: T[], target: T[]) {
+      for (const value of source) {
+        const cost = jsonBytes(value) + 1;
+        if (cost > space) continue;
+        target.push(value);
+        space -= cost;
+      }
+    }
+    include(step.keyRequests, limited.keyRequests);
+    include(step.actions, limited.actions);
+    include(step.notes, limited.notes);
+    include(step.requests, limited.requests);
+    return limited;
+  }) } };
+}
+
 async function optionalFile(path: string) {
   return lstat(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error;
   });
+}
+
+export function openReportDirectory(folder: string, path = folder) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  const close = () => closeSync(fd);
+  try {
+    const { dev, ino } = fstatSync(fd, { bigint: true });
+    const matches = (info: { dev: bigint; ino: bigint }) => info.dev === dev && info.ino === ino;
+    if (process.platform === 'linux') {
+      const anchor = `/proc/self/fd/${fd}/`;
+      if (realpathSync(anchor) !== folder || !matches(lstatSync(anchor, { bigint: true }))) {
+        fail('BAD_REQUEST', 'The report folder changed while it was being opened.');
+      }
+      return { close, folder, within: <T>(operation: (base: string) => T) => operation(anchor) };
+    }
+    // On systems without traversable descriptor paths, the working directory pins the inode.
+    // Keep this scope synchronous and verify it against the original descriptor before writing.
+    function within<T>(operation: (base: string) => T) {
+      const previous = process.cwd();
+      process.chdir(folder);
+      try {
+        if (realpathSync('.') !== folder || !matches(statSync('.', { bigint: true }))) {
+          fail('BAD_REQUEST', 'The report folder changed while it was being opened.');
+        }
+        return operation('.');
+      } finally {
+        process.chdir(previous);
+      }
+    }
+    within(() => undefined);
+    return { close, folder, within };
+  } catch (error) {
+    close();
+    throw error;
+  }
 }
 
 async function reportDirectory(dir: string | undefined, title: string) {
@@ -85,14 +164,22 @@ async function reportDirectory(dir: string | undefined, title: string) {
     const root = join(resolveStateFolder(homedir(), process.env), 'reports');
     await mkdir(root, { mode: 0o700, recursive: true });
     if (!(await lstat(root)).isDirectory()) fail('BAD_REQUEST', 'The reports folder must be a directory.');
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const name = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 64) || 'report';
-    return mkdtemp(join(root, `${stamp}-${name}-`));
+    const parent = openReportDirectory(join(await realpath(dirname(root)), basename(root)));
+    try {
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const name = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 64) || 'report';
+      return parent.within((base) => {
+        const created = mkdtempSync(join(base, `${stamp}-${name}-`));
+        return openReportDirectory(join(parent.folder, basename(created)), created);
+      });
+    } finally {
+      parent.close();
+    }
   }
   if (!isAbsolute(dir)) fail('BAD_REQUEST', 'Pass an absolute path for the report folder.');
   await checkHostPath(dir, 'write');
 
-  // Resolve an existing ancestor before creating folders below it, including when the path crosses a symlink.
+  // Pin the existing ancestor, then create and open each missing directory through its parent.
   const missing: string[] = [];
   let base = dir;
   while (!await optionalFile(base)) {
@@ -101,41 +188,63 @@ async function reportDirectory(dir: string | undefined, title: string) {
     missing.unshift(name);
     base = dirname(base);
   }
-  let resolved = await realpath(base);
-  if (!(await lstat(resolved)).isDirectory()) fail('BAD_REQUEST', 'The report destination must be a directory.');
-  await checkHostPath(resolved, 'write');
-  for (const name of missing) {
-    resolved = join(resolved, name);
-    await checkHostPath(resolved, 'write');
-    await mkdir(resolved, { mode: 0o700 }).catch(async (error: NodeJS.ErrnoException) => {
-      if (error.code !== 'EEXIST' || !(await lstat(resolved)).isDirectory()) throw error;
-    });
+  let pinned = openReportDirectory(await realpath(base));
+  try {
+    await checkHostPath(pinned.folder, 'write');
+    for (const name of missing) {
+      const folder = join(pinned.folder, name);
+      await checkHostPath(folder, 'write');
+      const next = pinned.within((base) => {
+        const child = join(base, name);
+        try {
+          mkdirSync(child, { mode: 0o700 });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        }
+        return openReportDirectory(folder, child);
+      });
+      pinned.close();
+      pinned = next;
+    }
+    return pinned;
+  } catch (error) {
+    pinned.close();
+    throw error;
   }
-  return resolved;
 }
 
-async function saveReport(dir: string | undefined, draft: ReturnType<Draft['render']>, screenshots: Map<number, string>) {
-  const written: string[] = [];
+export async function saveReport(dir: string | undefined, draft: ReturnType<Draft['render']>, screenshots: Map<number, string>) {
+  let directory: Awaited<ReturnType<typeof reportDirectory>> | undefined;
   try {
-    const folder = await reportDirectory(dir, draft.report.title);
+    directory = await reportDirectory(dir, draft.report.title);
     const files: [string, string | Buffer][] = [
       ['report.md', draft.markdown], ['report.json', JSON.stringify(draft.report, null, 2) + '\n'],
       ...[...screenshots].map(([n, data]): [string, Buffer] => [`step-${n}.png`, Buffer.from(data, 'base64')]),
     ];
-    for (const [name, data] of files) {
-      const file = join(folder, name);
-      if (dir !== undefined) await checkHostPath(file, 'write');
-      const handle = await open(file, 'wx', 0o600);
-      written.push(file);
-      try { await handle.writeFile(data); } finally { await handle.close(); }
-    }
-    return { dir: folder };
+    directory.within((base) => {
+      const written: string[] = [];
+      try {
+        for (const [name, data] of files) {
+          const file = join(base, name);
+          const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+          written.push(file);
+          try { writeFileSync(fd, data); } finally { closeSync(fd); }
+        }
+      } catch (error) {
+        for (const path of written) {
+          try { unlinkSync(path); } catch (cleanupError) { console.warn('Could not roll back a report file', cleanupError); }
+        }
+        throw error;
+      }
+    });
+    return { dir: directory.folder };
   } catch (error) {
-    await Promise.allSettled(written.map((path) => unlink(path)));
     if (error instanceof ProtocolFailure) throw error;
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'EEXIST') fail('BAD_REQUEST', 'The destination already contains a report file. Choose another folder.');
     fail('BAD_REQUEST', `Could not export the report${code ? ` (${code})` : ''}.`);
+  } finally {
+    directory?.close();
   }
 }
 
@@ -170,6 +279,7 @@ export function createReportTool(engine: Engine, onTimelineChange?: (tabId: numb
   const pending = new Map<number, Promise<unknown>>();
   let connection = 0;
   let reportId = 0;
+  let revision = 0;
 
   function serialize<T>(tabId: number, operation: () => Promise<T>) {
     const before = pending.get(tabId) ?? Promise.resolve();
@@ -192,10 +302,22 @@ export function createReportTool(engine: Engine, onTimelineChange?: (tabId: numb
   }
 
   function publish(tabId: number, state: TabReport) {
-    const report = state.draft.render(currentCapture(state));
+    const report = panelReportView(state.draft.toJson(currentCapture(state)), ++revision);
     onTimelineChange?.(tabId);
     // Panel delivery is independent of the draft, including when the extension has just disconnected.
-    void broker.request('panel.report', { tabId, report }, 2_000).catch(() => undefined);
+    void broker.outsideRun(() => broker.request('panel.report', { tabId, report }, 2_000))
+      .catch((error) => console.warn('Could not update the panel report', error));
+  }
+
+  async function copyReport(tabId: number, requestId: string) {
+    const report = requireReport(tabId);
+    const markdown = report.draft.toMarkdown(currentCapture(report));
+    // Even with JSON escapes, a chunk is comfortably below the broker's line limit.
+    const size = 16_000;
+    for (let offset = 0; offset < markdown.length; offset += size) {
+      const chunk = markdown.slice(offset, offset + size);
+      await broker.request('panel.report-copy', { tabId, requestId, chunk, done: offset + size >= markdown.length }, 2_000);
+    }
   }
 
   async function start(tabId: number, fields: ReportFields) {
@@ -218,19 +340,27 @@ export function createReportTool(engine: Engine, onTimelineChange?: (tabId: numb
     const draft = createReport(fields, {
       browser, agent, date: new Date().toISOString(), startPage: page.url, viewport: { width: page.width, height: page.height },
     });
-    const report: TabReport = { id: ++reportId, stepTimes: [], draft, state, actionCount: 0, screenshots: new Map() };
+    const report: TabReport = {
+      id: ++reportId, stepTimes: [], draft, state, actionCount: 0, screenshots: new Map(), completed: new Set(),
+    };
     reports.set(tabId, report);
     publish(tabId, report);
     return { ok: true };
   }
 
-  async function requestBodies(tabId: number, id: string, record: NetRecord): Promise<RequestBodies> {
+  async function requestBodies(tabId: number, id: string, record: NetRecord, waitForFinish = false): Promise<RequestBodies> {
     if (id !== record.id) return {};
     const request = <T>(method: string) => broker.request<T>('cdp', {
       tabId, method, params: { requestId: id }, sessionId: record.sessionId, deadlineMs: 2_000,
     }, 3_000).catch(() => undefined);
     const post = record.hasPostData && record.postData === undefined
       ? request<{ postData: string }>('Network.getRequestPostData') : undefined;
+    if (waitForFinish) {
+      const deadline = performance.now() + 500;
+      while (record.finishedAt === undefined && performance.now() < deadline) {
+        await delay(25, undefined, { signal: broker.runContext?.signal });
+      }
+    }
     const response = record.finishedAt !== undefined && !record.failure
       ? request<{ body: string; base64Encoded: boolean }>('Network.getResponseBody') : undefined;
     const [postData, body] = await Promise.all([post, response]);
@@ -292,14 +422,22 @@ export function createReportTool(engine: Engine, onTimelineChange?: (tabId: numb
         report.screenshots.set(draft.stepCount, captured.screenshot);
         publish(tabId, report);
       } catch (error) {
-        // The disconnect hook has already frozen the surviving evidence.
-        if (!draft.frozen) throw error;
+        if (!draft.frozen) {
+          if (!(error instanceof ProtocolFailure) || error.code !== 'USER_IN_CONTROL') throw error;
+          if (!current.screenshotUnavailable) {
+            draft.addNote({ note: 'Closing screenshot unavailable because the Person took control.' });
+            current.screenshotUnavailable = true;
+          }
+          report.screenshots.delete(draft.stepCount);
+          publish(tabId, report);
+        }
       }
     }
     return saveReport(dir, draft.render(currentCapture(report)), report.screenshots);
   }
 
   function freeze(report: TabReport) {
+    clearTimeout(report.publishTimer);
     report.draft.freeze(currentCapture(report));
     report.state = undefined;
     report.current = undefined;
@@ -311,14 +449,46 @@ export function createReportTool(engine: Engine, onTimelineChange?: (tabId: numb
   }
 
   broker.on('event', (event) => {
-    if (event.type === 'tab-closed') {
+    if (event.type === 'tab-closed' || event.type === 'tab-removed') {
       const report = reports.get(event.tabId);
       if (report) freeze(report);
     }
     if (event.type === 'panel' && event.action === 'save-report') {
-      void serialize(event.tabId, () => exportReport(event.tabId, requireReport(event.tabId))).catch(() => undefined);
+      void serialize(event.tabId, () => exportReport(event.tabId, requireReport(event.tabId)))
+        .catch((error) => console.warn('Could not save panel evidence', error));
+    }
+    if (event.type === 'panel-report-copy') {
+      void copyReport(event.tabId, event.requestId).catch((error) => console.warn('Could not send the copied report', error));
+    }
+    if (event.type === 'cdp' && (event.method === 'Network.loadingFinished' || event.method === 'Network.loadingFailed')) {
+      const report = reports.get(event.tabId);
+      const id = event.params.requestId;
+      if (!report?.current || typeof id !== 'string' || !report.state?.net.has(id)) return;
+      report.completed.add(id);
+      report.publishTimer ??= setTimeout(() => {
+        report.publishTimer = undefined;
+        const ids = [...report.completed];
+        report.completed.clear();
+        void serialize(event.tabId, async () => {
+          if (reports.get(event.tabId) !== report || report.draft.frozen) return;
+          const updated = await Promise.all(ids.map((id) => refreshRequest(event.tabId, report, id)));
+          if (!report.draft.frozen && updated.some(Boolean)) publish(event.tabId, report);
+        }).catch((error) => console.warn('Could not refresh report requests', error));
+      }, 100);
     }
   });
+
+  async function refreshRequest(tabId: number, report: TabReport, id: string, waitForFinish = false) {
+    const { current, draft } = report;
+    const record = report.state?.net.get(id);
+    if (!current || !record || classifyRequest(record) === 'ignore') return false;
+    const bodies = draft.hasRequestClaim(id) ? await requestBodies(tabId, id, record, waitForFinish) : {};
+    if (record.startedAt >= current.startedAt) {
+      if (Object.keys(bodies).length) current.bodies.set(id, { ...current.bodies.get(id), ...bodies });
+      return classifyRequest(record) === 'list' || draft.hasRequestClaim(id);
+    }
+    return draft.refreshClosedRequest({ ...requestDetails(id, record), ...bodies });
+  }
 
   const handle = (args: ReportInput) => serialize(args.tabId, async () => {
     const { tabId, action, title, step, how, expect, requestId, purpose, fields, note, dir } = args;
@@ -338,12 +508,7 @@ export function createReportTool(engine: Engine, onTimelineChange?: (tabId: numb
     if (action === 'update') draft.update(reportFields(args));
     else {
       draft.addNote({ requestId, purpose, fields, note }, currentCapture(report));
-      const entry = requestId === undefined ? undefined : capturedRequests(report).find(([id]) => id === requestId);
-      if (entry && report.current) {
-        const [id, record] = entry;
-        const bodies = report.current.bodies;
-        bodies.set(id, { ...bodies.get(id), ...await requestBodies(tabId, id, record) });
-      }
+      if (requestId !== undefined) await refreshRequest(tabId, report, requestId, true);
     }
     if (!draft.frozen) publish(tabId, report);
     return { ok: true };
@@ -370,12 +535,17 @@ export function createReportTool(engine: Engine, onTimelineChange?: (tabId: numb
   function recordingTimeline(tabId: number) {
     const report = reports.get(tabId);
     if (!report) return [];
-    return report.draft.toJson(currentCapture(report)).steps.map(({ title, requests }, index) => ({
-      key: `${report.id}:${index}`,
-      at: report.stepTimes[index],
-      title,
-      requests: requests.map(({ method, url, status, purpose }) => ({ method, url, status, purpose })),
-    }));
+    return report.draft.toJson(currentCapture(report)).steps.map(({ title, requests, keyRequests }, index) => {
+      const keys = new Set(keyRequests.map(({ requestId }) => requestId));
+      const priority = (row: (typeof requests)[number]) => Number(row.requestIds.some((id) => keys.has(id)));
+      return {
+        key: `${report.id}:${index}`,
+        at: report.stepTimes[index],
+        title,
+        requests: requests.toSorted((a, b) => priority(b) - priority(a))
+          .map(({ method, url, status, purpose }) => ({ method, url, status, purpose })),
+      };
+    });
   }
 
   return { handle, freezeReport, stepFromScript, observeAction, recordingTimeline };

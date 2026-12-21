@@ -33,6 +33,7 @@ type Session = {
   cart: Map<string, number>;
   discountPercent: number;
   formKey?: { value: string; expiresAt: number };
+  formKeys: Map<string, { expiresAt: number }>;
   shippingZip?: string;
   email?: string;
 };
@@ -321,7 +322,7 @@ export async function startDemoShop(options: ShopOptions = {}) {
     const existing = id && sessions.get(id);
     if (existing) return existing;
     const newId = randomUUID();
-    const session: Session = { cart: new Map(), discountPercent: 0 };
+    const session: Session = { cart: new Map(), discountPercent: 0, formKeys: new Map() };
     sessions.set(newId, session);
     res.setHeader('Set-Cookie', `fernway=${newId}; Path=/; HttpOnly; SameSite=Lax`);
     return session;
@@ -352,6 +353,7 @@ export async function startDemoShop(options: ShopOptions = {}) {
           const now = Date.now();
           if (!session.formKey || session.formKey.expiresAt <= now) {
             session.formKey = { value: randomUUID(), expiresAt: now + ttlMin * 60_000 };
+            session.formKeys.set(session.formKey.value, session.formKey);
           }
           return page(product.name, `<p>${product.description}</p><p>${money(product.price)}</p>
             <form id="add-product">
@@ -451,11 +453,12 @@ export async function startDemoShop(options: ShopOptions = {}) {
     if (typeof productId !== 'string' || !products.has(productId)) return invalid('Unknown product.');
     const oldQuantity = session.cart.get(productId) ?? 0;
     if (path === '/api/cart/add') {
-      const key = session.formKey;
-      if (!key || fields.formKey !== key.value) return invalid('Reload the product page for a new form key.');
+      const key = typeof fields.formKey === 'string' ? session.formKeys.get(fields.formKey) : undefined;
+      if (!key) return invalid('Reload the product page for a new form key.');
       if (bugs['SHOP-12'] && key.expiresAt <= Date.now()) {
         return json(res, { error: 'The form key has expired. Reload the product page.', code: 'EXPIRED_FORM_KEY' }, 500);
       }
+      if (key !== session.formKey) return invalid('Reload the product page for a new form key.');
       if (oldQuantity >= 99) return invalid('The cart already has the maximum quantity.');
       session.cart.set(productId, oldQuantity + 1);
     } else if (path === '/api/cart/quantity') {

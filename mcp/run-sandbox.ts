@@ -9,7 +9,7 @@ import { readEvaluationFile } from './evaluation-file.ts';
 const MAX_MESSAGE_BYTES = 64 * 1024 * 1024;
 const childSource = readFileSync(new URL('./run-child.ts', import.meta.url), 'utf8');
 const supervisor = fileURLToPath(new URL('./run-child.sh', import.meta.url));
-const stopCodes = new Set(['USER_IN_CONTROL', 'STOPPED', 'SPACE_CLOSED', 'EXTENSION_NOT_CONNECTED', 'TAB_CLOSED']);
+const stopCodes = new Set(['USER_IN_CONTROL', 'STOPPED', 'SPACE_CLOSED', 'EXTENSION_NOT_CONNECTED', 'TAB_CLOSED', 'TAB_NOT_IN_SPACE']);
 export const isRunStop = (code: string) => stopCodes.has(code);
 
 export interface RunError {

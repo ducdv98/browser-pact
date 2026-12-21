@@ -25,7 +25,7 @@ type Recorder = {
   }): Promise<{ path: string }>;
 };
 
-async function fixture(t: TestContext, writeFrame?: (file: string, jpeg: Buffer) => Promise<number>) {
+async function fixture(t: TestContext, writeFrame?: (file: string, jpeg: Buffer) => Promise<number>, startDelay = 0) {
   const modulePath = '../../mcp/recorder.ts';
   const { Recorder } = await import(modulePath);
   const directory = await mkdtemp(join(tmpdir(), 'recorder-'));
@@ -45,6 +45,7 @@ async function fixture(t: TestContext, writeFrame?: (file: string, jpeg: Buffer)
     frameSource: {
       async start(settings: typeof configurations[number], receive: (frame: Frame) => Promise<void>) {
         configurations.push(settings);
+        now += startDelay;
         onFrame = receive;
         return async () => { stops++; onFrame = undefined; };
       },
@@ -143,6 +144,17 @@ test('auto-finalises at the 400 MB storage limit', async (t) => {
   assert.equal(recorder.status().active, false);
   assert.equal(stops(), 1);
   assert.equal((await recorder.finalise()).timeline.frames.length, 4);
+});
+
+test('time spent waiting for a paused capture does not count against its duration', async (t) => {
+  const { recorder, frame, advance } = await fixture(t, undefined, 10_000);
+  await recorder.start({ maxMinutes: 0.1 });
+  await frame('after Resume');
+  await advance(5_999);
+  assert.equal(recorder.status().active, true);
+  await advance(1);
+  assert.equal(recorder.status().active, false);
+  assert.deepEqual((await recorder.finalise()).timeline.frames.map(({ ms }) => ms), [0]);
 });
 
 test('retention removes recordings older than seven days and keeps recent bundles', async (t) => {

@@ -46,9 +46,11 @@ export type PanelState = {
   recording?: PanelRecording | null;
 };
 
-export type PanelUpdate = { type: 'state'; state: PanelState | null; traffic?: PanelTraffic };
+export type PanelUpdate = { type: 'state'; state: PanelState | null; traffic?: PanelTraffic }
+  | { type: 'report-copy'; tabId: number; id: number; chunk: string; done: boolean };
 export type PanelRequest =
   | { type: 'watch'; windowId: number }
   | { type: 'network-detail'; tabId: number; id: number }
+  | { type: 'copy-report'; tabId: number; id: number }
   | { type: 'evidence'; tabId: number; action: PanelAction }
   | { type: 'control'; tabId: number; action: PanelControl };

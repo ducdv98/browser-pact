@@ -149,3 +149,26 @@ test('caps reports at 60 steps, 200 actions and five key requests per step', asy
   assert.equal(json.steps[0]?.actions.length, 200);
   assert.equal(json.steps[0]?.keyRequests.length, 5);
 });
+
+test('uses the masked multipart preview in key requests and replay', async () => {
+  const draft = await report();
+  draft.addStep({ title: 'Upload' });
+  const postData = [
+    '--form', 'Content-Disposition: form-data; name="token"', '', 'upload-secret',
+    '--form', 'Content-Disposition: form-data; name="label"', '', 'invoice', '--form--', '',
+  ].join('\r\n');
+  draft.addStep({ title: 'Finish' }, { requests: [
+    request('valid', '/upload', {
+      method: 'POST', requestHeaders: { 'Content-Type': 'multipart/form-data; boundary=form' }, postData,
+    }),
+    request('invalid', '/incomplete', {
+      method: 'POST', requestHeaders: { 'Content-Type': 'multipart/form-data; boundary=form' }, postData: postData.slice(0, -9),
+    }),
+  ] });
+  draft.addNote({ requestId: 'valid' });
+  draft.addNote({ requestId: 'invalid' });
+  const markdown = draft.toMarkdown();
+  assert.doesNotMatch(markdown + JSON.stringify(draft.toJson()), /upload-secret/);
+  assert.match(markdown, /--data-raw '[\s\S]*\[redacted 13 chars\][\s\S]*invoice/);
+  assert.doesNotMatch(markdown.split('### `POST /incomplete`')[1], /--data-raw/);
+});

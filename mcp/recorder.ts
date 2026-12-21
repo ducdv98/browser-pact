@@ -134,12 +134,22 @@ export class Recorder {
       capture = current;
       await mkdir(join(directory, 'frames'), { mode: 0o700 });
       signal?.throwIfAborted();
+      let capturing = false;
+      const beginCapture = (at: number) => {
+        if (capturing) return;
+        current.startedAt = at;
+        capturing = true;
+      };
       current.stop = await frameSource.start({
         quality: live ? 60 : 70, maxWidth: MAX_WIDTH, maxHeight: MAX_HEIGHT,
-      }, (frame) => this.receive(current, frame));
+      }, (frame) => {
+        beginCapture(frame.at);
+        return this.receive(current, frame);
+      });
       signal?.throwIfAborted();
+      beginCapture(this.now());
       this.capture = current;
-      current.cancelTimer = (this.options.schedule ?? schedule)(Math.max(0, maxMinutes * 60_000 - (this.now() - startedAt)),
+      current.cancelTimer = (this.options.schedule ?? schedule)(Math.max(0, maxMinutes * 60_000 - (this.now() - current.startedAt)),
         async () => { await this.save(current); });
       if (current.bytes >= MAX_BYTES) await this.save(current);
       return this.status();

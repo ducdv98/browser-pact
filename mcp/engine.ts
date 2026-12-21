@@ -170,6 +170,7 @@ export class Engine {
         }
         break;
       }
+      case 'tab-removed':
       case 'tab-closed': this.tabs.delete(event.tabId); break;
       case 'control':
         for (const tab of event.space.tabs) {
@@ -223,6 +224,8 @@ export class Engine {
           }));
         } else if (event.type === 'tab-closed' && event.tabId === tabId) {
           reject(new ProtocolFailure({ code: event.code ?? 'TAB_CLOSED', message: event.reason ?? `Tab ${tabId} closed.` }));
+        } else if (event.type === 'tab-removed' && event.tabId === tabId && (spaceId === undefined || event.spaceId === spaceId)) {
+          reject(new ProtocolFailure({ code: 'TAB_NOT_IN_SPACE', message: event.reason }));
         } else if (event.type === 'space-closed' && (spaceId === undefined || event.spaceId === spaceId)) {
           reject(new ProtocolFailure({ code: 'SPACE_CLOSED', message: event.reason ?? 'The Space closed.' }));
         }
