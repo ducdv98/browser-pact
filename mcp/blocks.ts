@@ -3,7 +3,11 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 /** A tool result that carries several content blocks (text and images) instead of one JSON value. */
 export class Blocks {
   readonly blocks: CallToolResult['content'];
-  constructor(blocks: CallToolResult['content']) { this.blocks = blocks; }
+  readonly isError: boolean;
+  constructor(blocks: CallToolResult['content'], isError = false) {
+    this.blocks = blocks;
+    this.isError = isError;
+  }
 }
 
 export const text = (value: string) => ({ type: 'text' as const, text: value });

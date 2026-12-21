@@ -3,6 +3,7 @@ import { cardModel } from '../overview/cards.ts';
 import { isOverviewSender } from '../overview/messages.ts';
 import type { OverviewAction, OverviewActionResult } from '../overview/messages.ts';
 import { checkedFailure, failure, integer } from './failure.ts';
+import { openPanel } from './panel-open.ts';
 import type { Space, SpaceRegistry } from './spaces.ts';
 
 const controlEvents = {
@@ -35,7 +36,9 @@ export function registerOverviewActions(registry: SpaceRegistry, recovered: Prom
     // Chrome requires the call to open the side panel to run inside the message's user gesture.
     if (request.action === 'panel') {
       const space = liveSpace(request.spaceId);
-      await chrome.sidePanel.open({ windowId: space.windowId });
+      const tab = [...space.tabs.values()].find(({ info }) => info.active);
+      if (!tab) throw failure('TAB_NOT_IN_SPACE', 'There is no active tab in this Space.');
+      await openPanel(tab.tabId);
       return focus(space);
     }
     await recovered;

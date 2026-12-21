@@ -88,9 +88,14 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
   /** A page that opens a JavaScript dialog is frozen until it is answered; give up on a page call once one is open. */
   async function unlessDialog<T>(tabId: number, promise: Promise<T>): Promise<T | undefined> {
     const state = engine.tab(tabId);
-    const frozen = (async () => { while (!state.dialog) await sleep(10); return undefined; })();
+    let complete = false;
+    const frozen = (async () => { while (!complete && !state.dialog) await sleep(10); return undefined; })();
     void promise.catch(() => undefined);
-    return Promise.race([promise, frozen]);
+    try {
+      return await Promise.race([promise, frozen]);
+    } finally {
+      complete = true;
+    }
   }
 
   async function spaceOfTab(tabId: number) {
@@ -733,6 +738,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     try {
       let pending: string[] = [];
       for (;;) {
+        broker.runContext?.signal.throwIfAborted();
         pending = [];
         const poll = (async () => {
           for (const [name, check] of checks) if (!(await check().catch(() => false))) pending.push(name);

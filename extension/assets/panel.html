@@ -1,5 +1,75 @@
 <!doctype html>
 <html lang="en">
-<meta charset="utf-8">
-<title>Spaces</title>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Space side panel</title>
+  <link rel="stylesheet" href="panel.css">
+  <script type="module" src="panel.js"></script>
+</head>
+<body>
+  <main data-testid="panel-root">
+    <p id="empty" data-testid="panel-empty" role="status" hidden>No active Space tab.</p>
+    <div id="space" hidden>
+      <header>
+        <h1 id="space-name"></h1>
+        <p id="tab-address"></p>
+      </header>
+      <nav aria-label="Panel views">
+        <button type="button" data-testid="panel-repro" aria-pressed="false">Repro</button>
+        <button type="button" data-testid="panel-network" aria-pressed="false">Network</button>
+        <button type="button" data-testid="panel-console" aria-pressed="false">Console</button>
+        <button type="button" data-testid="panel-controls" aria-pressed="true">Controls</button>
+      </nav>
+    </div>
+  </main>
+
+  <template id="repro">
+    <section aria-label="Repro">
+      <div class="actions">
+        <button type="button" data-testid="copy-bug-report" disabled>Copy bug report</button>
+        <button type="button" data-testid="save-as-evidence" disabled>Save as evidence</button>
+      </div>
+    </section>
+  </template>
+
+  <template id="network">
+    <section aria-label="Network">
+      <div class="filters">
+        <label>URL <input type="search" data-testid="network-url-filter" disabled></label>
+        <label>Type
+          <select data-testid="network-type-filter" disabled>
+            <option value="all">All</option>
+            <option value="fetch-xhr">Fetch/XHR</option>
+            <option value="document">Document</option>
+          </select>
+        </label>
+        <label class="checkbox"><input type="checkbox" data-testid="network-errors-only" disabled> Errors only</label>
+      </div>
+      <div data-testid="network-detail" hidden></div>
+      <template id="network-row"><button type="button" data-testid="network-row"></button></template>
+    </section>
+  </template>
+
+  <template id="console">
+    <section aria-label="Console"></section>
+  </template>
+
+  <template id="controls">
+    <section aria-label="Controls">
+      <p id="control-status" role="status"></p>
+      <div class="actions">
+        <button type="button" data-testid="panel-take-over" hidden>Take over</button>
+        <button type="button" data-testid="panel-pause" hidden>Pause</button>
+        <button type="button" data-testid="panel-resume" hidden>Resume</button>
+        <button type="button" data-testid="panel-give-back" hidden>Give back</button>
+        <button type="button" data-testid="panel-stop" class="destructive" hidden>Stop</button>
+      </div>
+      <div id="recording-controls" hidden>
+        <output data-testid="recording-elapsed" aria-label="Recording elapsed time"></output>
+        <button type="button" data-testid="stop-recording" class="destructive" disabled>Stop recording</button>
+      </div>
+    </section>
+  </template>
+</body>
 </html>

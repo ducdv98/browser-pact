@@ -22,6 +22,11 @@ import { registerOverviewOpen } from './overview-open.ts';
 import { registerOverviewActions } from './overview-actions.ts';
 import { registerHandoffNotice } from './handoff-notice.ts';
 import { toolbarBadge } from './badge.ts';
+import { RunRequests } from './run-requests.ts';
+import { recordMode } from './record-mode.ts';
+import { registerPanel } from './panel-api.ts';
+import { PanelCapture } from './panel-capture.ts';
+import { registerPanelShortcut } from './panel-open.ts';
 
 const registry = new SpaceRegistry({
   send: (agentKey, event) => { if (port) send(port, { t: 'evt', agentKey, event }); },
@@ -30,6 +35,7 @@ const registry = new SpaceRegistry({
     checkpoint.changed();
     overviewFeed.changed();
     badge.changed();
+    panel.changed();
   },
   activityChanged: () => overviewFeed.changed(),
   overlayChanged: (tabId) => updateOverlays(tabId),
@@ -39,7 +45,8 @@ const badge = toolbarBadge(function* () {
 });
 const debuggerSessions = new DebuggerSessions(registry);
 const checkpoint = new Checkpoint(registry);
-const channel = new OverlayChannel();
+const recording = recordMode(registry, (tabId, mode) => channel.setRecordingMode(tabId, mode), badge.setRecording);
+const channel = new OverlayChannel(recording.modeFor);
 const downloads = new Downloads(registry);
 debuggerSessions.downloadListener = (tab, params) => downloads.begin(tab, params as { url?: string });
 const capture = new Capture(debuggerSessions, channel);
@@ -81,6 +88,7 @@ function disconnected(connection: chrome.runtime.Port) {
   overviewFeed.setBrokerConnected(false);
   connection.disconnect();
   cleaningUp = true;
+  panelCapture.clear();
   registry.disconnectAgents();
   void debuggerSessions.connectionLost().finally(() => {
     cleaningUp = false;
@@ -89,8 +97,9 @@ function disconnected(connection: chrome.runtime.Port) {
 }
 
 type BrokerRequest = Extract<BrokerToExtension, { t: 'req' }>;
+const runRequests = new RunRequests();
 
-async function operate(agent: Agent, request: BrokerRequest) {
+async function operate(agent: Agent, request: BrokerRequest, queuedSignal?: AbortSignal) {
   const { op, args } = request;
   switch (op) {
     case 'hello': return { ok: true };
@@ -104,16 +113,17 @@ async function operate(agent: Agent, request: BrokerRequest) {
     case 'tabs.close': return tabs.close(agent, args.tabId);
     case 'tabs.adopt': return tabs.adopt(agent, args.tabId);
     case 'tabs.activate': return tabs.activate(agent, args.tabId);
-    case 'tabs.navigate': return tabs.navigate(agent, args);
-    case 'cdp': return tabs.cdp(agent, args);
-    case 'input.batch': return tabs.inputBatch(agent, args);
-    case 'screenshot': return tabs.screenshot(agent, args);
+    case 'tabs.navigate': return tabs.navigate(agent, args, queuedSignal);
+    case 'cdp': return recording.screencastCommand(agent, args) ?? tabs.cdp(agent, args, queuedSignal);
+    case 'input.batch': return tabs.inputBatch(agent, args, queuedSignal);
+    case 'screenshot': return tabs.screenshot(agent, args, queuedSignal);
+    case 'record.state': return recording.set(agent, args);
     case 'downloads.list': {
       const space = registry.getSpace(args.spaceId, agent);
       registry.requireOwner(space, agent);
       return downloads.list(space.summary.spaceId);
     }
-    case 'capabilities': return tabs.capabilities(agent, args.tabId);
+    case 'capabilities': return tabs.capabilities(agent, args.tabId, queuedSignal);
     case 'tabs.list':
     case 'tabs.create':
     case 'spaces.switch':
@@ -186,7 +196,10 @@ async function operate(agent: Agent, request: BrokerRequest) {
 
 async function handleRequest(connection: chrome.runtime.Port, request: BrokerRequest) {
   try {
-    const result = await operate(registry.requireAgent(request.agentKey), request);
+    const agent = registry.requireAgent(request.agentKey);
+    const result = request.op === 'run.cancel'
+      ? runRequests.cancel(agent, request.args.runId)
+      : await runRequests.request(agent, request.args.runId, (signal) => operate(agent, request, signal));
     send(connection, { t: 'res', id: request.id, ok: true, result });
   } catch (error) {
     send(connection, { t: 'res', id: request.id, ok: false, error: protocolError(checkedFailure(error)) });
@@ -239,6 +252,9 @@ const recovered = checkpoint.recover(() => browserStarting).catch((error) => {
 });
 void recovered.then(badge.changed);
 const overviewFeed = registerOverviewFeed(registry, recovered, capture);
+const panelCapture = new PanelCapture(debuggerSessions);
+const panel = registerPanel(registry, recovered, panelCapture);
+registerPanelShortcut(registry);
 registerOverviewOpen(registry, recovered, () => registry.waitForRestoreWindowIds());
 registerOverviewActions(registry, recovered);
 registerOverviewApi(registry, checkpoint, recovered);

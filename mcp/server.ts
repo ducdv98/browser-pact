@@ -13,6 +13,9 @@ import { Engine } from './engine.ts';
 import { registerPhaseOne } from './phase-one-tools.ts';
 import { registerAdvanced } from './advanced-tools.ts';
 import { registerPhaseTwo } from './phase-two-tools.ts';
+import { browserRecord, createRecordingTools } from './record-tool.ts';
+import { browserReport, createReportTool } from './report-tool.ts';
+import { browserRun, createRunHandler } from './run-tool.ts';
 import { agentInstructions, tools } from './tool-schemas.ts';
 
 const broker = new BrokerClient();
@@ -29,7 +32,13 @@ function handle<Schema extends z.ZodType>(
   tool: { name: string; inputSchema: Schema },
   run: (args: z.output<Schema>) => Promise<unknown>,
 ) {
-  handlers.set(tool.name, async (input) => run(parseInput(tool.inputSchema, input)));
+  handlers.set(tool.name, async (input) => {
+    const args = parseInput(tool.inputSchema, input);
+    const observe = reports.observeAction(tool.name, args);
+    const result = await run(args);
+    observe?.(result);
+    return result;
+  });
 }
 
 function parseInput<Schema extends z.ZodType>(schema: Schema, input: unknown): z.output<Schema> {
@@ -40,11 +49,25 @@ function parseInput<Schema extends z.ZodType>(schema: Schema, input: unknown): z
   return parsed.data;
 }
 
-const engine = new Engine(broker);
+const recordings = createRecordingTools(broker, (tabId) => reports.recordingTimeline?.(tabId) ?? []);
+const engine = new Engine(broker, {
+  freezeReport: () => reports.freezeReport(),
+  cancelPendingRecordingStart: recordings.cancelPendingRecordingStart,
+  finalizeRecording: recordings.finalizeRecording,
+}, recordings);
+const reports = createReportTool(engine, recordings.syncReport);
+broker.on('event', (event) => {
+  if (event.type === 'panel' && event.action === 'stop-recording') {
+    void recordings.stopRecordingFromPanel(event.tabId).catch((error) => console.warn('Panel recording export failed', error));
+  }
+});
 // Watching a tab from its first moment lets the engine see requests that start before the first tool call.
 registerPhaseOne(handle, broker, async (tabId) => { await engine.ensureTab(tabId).catch(() => undefined); });
 registerPhaseTwo(handle, broker, engine);
 registerAdvanced(handle, engine);
+handle(browserReport, reports.handle);
+handle(browserRecord, recordings.handle);
+handle(browserRun, createRunHandler(engine, async (name, args) => handlers.get(name)!(args), { onStep: reports.stepFromScript }));
 
 function toolError({ code, message }: ProtocolError): CallToolResult {
   return { isError: true, content: [{ type: 'text', text: `${code}: ${message}` }] };
@@ -68,7 +91,7 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }): Promise<Call
       return toolError({ code: 'INTERNAL', message: 'Not implemented in this build.' });
     }
     const result = await run(input);
-    if (result instanceof Blocks) return { content: result.blocks };
+    if (result instanceof Blocks) return { content: result.blocks, ...(result.isError ? { isError: true } : {}) };
     return { content: [{ type: 'text', text: JSON.stringify(result, null, 1) }] };
   } catch (error) {
     if (!(error instanceof ProtocolFailure)) console.error(error);

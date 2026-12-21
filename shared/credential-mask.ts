@@ -1,4 +1,4 @@
-const sensitive = /passw(or)?d|passphrase|^pass$|^pwd$|secret|token|api[-_]?key|session|cookie|credential|auth|signature|private[-_]?key|(^|[-_])otp($|[-_])/i;
+const sensitive = /passw(or)?d|passphrase|^pass$|^pwd$|secret|token|api[-_]?key|session|cookie|credential|auth|signature|private[-_]?key|form[-_]?key|csrf|xsrf|(^|[-_])otp($|[-_])/i;
 const exceptions = /^(?:author|authors|authority|authored|token_type|expires_in|session_state|\w+_tokens)$/i;
 
 function secret(name: string) {

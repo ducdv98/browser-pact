@@ -1,12 +1,9 @@
 import { spawn } from 'node:child_process';
-import { EventEmitter, once } from 'node:events';
 import { Readable, Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 
 interface Message {
   id?: number;
-  sessionId?: string;
-  method?: string;
   result?: unknown;
   error?: { message: string };
 }
@@ -21,8 +18,6 @@ export class ChromePipe {
   private readonly exited: Promise<void>;
   private readonly input: Writable;
   private readonly pending = new Map<number, Pending>();
-  private readonly events = new EventEmitter();
-  private readonly disconnected = new AbortController();
   private nextId = 0;
   private failure?: Error;
 
@@ -57,7 +52,6 @@ export class ChromePipe {
         try {
           const message: Message = JSON.parse(frame);
           if (message.id !== undefined) this.pending.get(message.id)?.resolve(message);
-          if (message.method) this.events.emit(`${message.sessionId}:${message.method}`);
         } catch (error) {
           this.disconnect(new Error('Invalid Chrome debugging pipe message', { cause: error }));
         }
@@ -67,7 +61,6 @@ export class ChromePipe {
 
   private disconnect(error: Error) {
     this.failure ??= error;
-    this.disconnected.abort(this.failure);
     for (const { reject } of this.pending.values()) reject(this.failure);
   }
 
@@ -94,23 +87,25 @@ export class ChromePipe {
   }
 
   async open(url: string, signal = AbortSignal.timeout(10_000)) {
+    const local = url.startsWith('file:');
     const { targetId } = await this.send<{ targetId: string }>(
-      'Target.createTarget', { url: 'about:blank' }, undefined, signal,
+      'Target.createTarget', local ? { url, newWindow: true } : { url: 'about:blank' }, undefined, signal,
     );
     const page = await this.attach(targetId, signal);
-    const { sessionId } = page;
-    await this.send('Page.enable', {}, sessionId, signal);
-    const navigation = new AbortController();
-    try {
-      const [result] = await Promise.all([
-        this.send<{ errorText?: string }>('Page.navigate', { url }, sessionId, signal),
-        once(this.events, `${sessionId}:Page.loadEventFired`, {
-          signal: AbortSignal.any([signal, navigation.signal, this.disconnected.signal]),
-        }),
-      ]);
+    if (!local) {
+      const result = await this.send<{ errorText?: string }>('Page.navigate', { url }, page.sessionId, signal);
       if (result.errorText) throw new Error(`Chrome could not open ${url}: ${result.errorText}`);
-    } finally {
-      navigation.abort();
+    }
+    // The new target can emit a load for about:blank while the requested document is still loading.
+    if (url !== 'about:blank') {
+      const ready = () => page.evaluate<boolean>('document.readyState === "complete" && location.href !== "about:blank"', signal)
+        .catch((error: Error) => {
+          if (/Execution context was destroyed|Inspected target navigated or closed|Cannot find default execution context/i.test(error.message)) return false;
+          throw error;
+        });
+      while (!await ready()) {
+        await delay(25, undefined, { signal });
+      }
     }
     return page;
   }

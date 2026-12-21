@@ -35,6 +35,7 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
   const tab = button('Controls');
   tab.dataset.testid = 'dock-tab';
   const rec = document.createElement('span');
+  rec.dataset.testid = 'recording-mark';
   rec.textContent = 'REC';
   rec.className = 'rec';
   rec.hidden = true;
@@ -43,6 +44,7 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
   let view: ReturnType<typeof dockView> | undefined;
   let controlState: DockState['control'] | undefined;
   let recording = false;
+  let handoff = false;
   let revealTimer: number | undefined;
   let position = defaultDockPosition;
   let drag: { id: number; offsetX: number; offsetY: number; original: DockPosition; moved: boolean } | undefined;
@@ -69,16 +71,17 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
   }
 
   function updateVisibility() {
-    const { hidden, recordingMark } = dockVisibility(recording, revealTimer !== undefined);
+    const { hidden, recordingMark } = dockVisibility(recording, revealTimer !== undefined, handoff);
     if (hidden) cancelDrag();
     element.hidden = hidden;
     rec.hidden = !recordingMark;
     if (!hidden) place();
   }
 
-  function setRecording(active: boolean) {
-    if (active === recording) return;
+  function setRecording(active: boolean, awaitingHandoff = false) {
+    if (active === recording && awaitingHandoff === handoff) return;
     recording = active;
+    handoff = awaitingHandoff;
     clearTimeout(revealTimer);
     revealTimer = undefined;
     updateVisibility();
@@ -149,7 +152,7 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
     cancelDrag,
     setRecording,
     revealRecording() {
-      if (!recording) return;
+      if (!recording || handoff) return;
       const wasHidden = revealTimer === undefined;
       clearTimeout(revealTimer);
       revealTimer = window.setTimeout(() => {
@@ -167,7 +170,7 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
       place();
     },
     render(state: DockState) {
-      setRecording(state.recording === true);
+      setRecording(state.recording === true, state.userReason === 'handoff');
       const next = dockView(state);
       const swap = controlState !== state.control || view?.line1 !== next.line1;
       controlState = state.control;

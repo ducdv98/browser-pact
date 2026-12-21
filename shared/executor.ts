@@ -31,6 +31,7 @@ interface Command<T> {
   agent: string;
   method?: string;
   deadlineMs?: number;
+  queuedSignal?: AbortSignal;
   run: () => T | PromiseLike<T>;
 }
 
@@ -42,6 +43,8 @@ interface Job {
 interface AgentJob extends Job {
   agent: string;
   pauseTimer?: ReturnType<typeof setTimeout>;
+  stopWatching?: () => void;
+  queuedSignal?: AbortSignal;
 }
 
 function commandError(code: ErrorCode, message: string) {
@@ -95,14 +98,25 @@ export class SpaceExecutor {
     this.#pauseTimeoutMs = pauseTimeoutMs;
   }
 
-  enqueue<T>({ agent, method, deadlineMs, run }: Command<T>): Promise<T> {
+  enqueue<T>({ agent, method, deadlineMs, queuedSignal, run }: Command<T>): Promise<T> {
+    if (queuedSignal?.aborted) return Promise.reject(queuedSignal.reason);
     const { job, promise } = createJob(() => runWithDeadline(run, deadlineMs));
-    const command = { ...job, agent };
-    if (method !== undefined && BYPASS_METHODS.has(method)) {
-      this.#bypass.add(command);
+    const command: AgentJob = { ...job, agent, queuedSignal };
+    const bypass = method !== undefined && BYPASS_METHODS.has(method);
+    const queue = bypass ? this.#bypass : this.#queue;
+    if (queuedSignal) {
+      const cancel = () => {
+        this.#remove(command, queue);
+        command.reject(queuedSignal.reason);
+        this.notify();
+      };
+      queuedSignal.addEventListener('abort', cancel, { once: true });
+      command.stopWatching = () => queuedSignal.removeEventListener('abort', cancel);
+    }
+    queue.add(command);
+    if (bypass) {
       this.#drainBypass();
     } else {
-      this.#queue.add(command);
       this.#drain();
     }
     return promise;
@@ -134,10 +148,12 @@ export class SpaceExecutor {
   #remove(job: AgentJob, queue: Set<AgentJob>): void {
     queue.delete(job);
     clearTimeout(job.pauseTimer);
+    job.stopWatching?.();
   }
 
   #tryStart(job: AgentJob, queue: Set<AgentJob>, start: (job: Job) => void): boolean {
     try {
+      job.queuedSignal?.throwIfAborted();
       const decision = this.#gate(job.agent);
       if (decision.kind === 'wait') {
         job.pauseTimer ??= setTimeout(() => {

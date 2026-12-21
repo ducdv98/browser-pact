@@ -121,6 +121,10 @@ export function createAgentField() {
   edge.dataset.testid = 'agent-edge';
   edge.dataset.tone = 'off';
   edge.setAttribute('aria-hidden', 'true');
+  const light = document.createElement('div');
+  light.className = 'edge-light';
+  light.dataset.testid = 'edge-light';
+  edge.append(light);
   let canvas = document.createElement('canvas');
   canvas.className = 'field';
   canvas.dataset.testid = 'agent-field';
@@ -301,7 +305,9 @@ export function createAgentField() {
       }
     },
     setVisible(value: boolean) {
+      if (shown === value) return;
       shown = value;
+      edge.hidden = canvas.hidden = !value;
       if (!visible() && fade) clear();
       refresh();
     },
@@ -325,8 +331,8 @@ export function createAgentField() {
 }
 
 export const fieldStyles = `
-  .edge, .field { position: absolute; inset: 0; pointer-events: none; }
-  .edge[data-tone="red"] { box-shadow: inset 0 0 24px 4px #e8324f9c; }
-  .edge[data-tone="amber"] { box-shadow: inset 0 0 24px 4px #ee9a28a8; }
+  .edge, .edge-light, .field { position: absolute; inset: 0; pointer-events: none; }
+  .edge[data-tone="red"] .edge-light { box-shadow: inset 0 0 24px 4px #e8324f9c; }
+  .edge[data-tone="amber"] .edge-light { box-shadow: inset 0 0 24px 4px #ee9a28a8; }
   .field { width: 100%; height: 100%; }
 `;

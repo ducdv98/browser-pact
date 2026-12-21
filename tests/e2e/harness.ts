@@ -124,12 +124,25 @@ async function stopBroker(directory: string) {
   throw new HarnessError(`Broker process ${pid} is still present after teardown`);
 }
 
-async function waitForBroker(directory: string, signal: AbortSignal) {
+async function waitForBroker(directory: string, state: string, signal: AbortSignal) {
   while (true) {
     const pid = await readBrokerPid(directory);
     if (pid && (await readFile(join(directory, 'broker.log'), 'utf8')).includes('Broker ready\n')) {
       if (!signalProcess(pid)) throw new Error('Broker exited during setup');
-      return pid;
+      const token = await readFile(join(state, 'token'), 'utf8');
+      const peer = jsonLines(createConnection({ path: join(state, 'run', 'broker.sock'), signal }));
+      try {
+        peer.send({
+          t: 'hello', protocol: PROTOCOL_VERSION, token: token.trim(),
+          agentKey: randomBytes(12).toString('base64url'), agentName: 'browser-pact-e2e-readiness',
+        });
+        const welcome = await peer.receive();
+        if (welcome.t === 'welcome' && welcome.extensionReady) return pid;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' && (error as NodeJS.ErrnoException).code !== 'ECONNREFUSED') throw error;
+      } finally {
+        peer.destroy();
+      }
     }
     await delay(25, undefined, { signal });
   }
@@ -229,7 +242,7 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
     try {
       chrome = await startChrome(temporaryDirectory);
       await loadExtension(chrome, startSignal);
-      brokerPid = await waitForBroker(directory, startSignal);
+      brokerPid = await waitForBroker(directory, env[STATE_FOLDER_ENV], startSignal);
       panel = await chrome.open(panelUrl, startSignal);
     } catch (error) {
       if (startSignal.aborted) {
@@ -245,7 +258,11 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
         command: process.execPath,
         args: [join(repo, 'mcp/server.ts')],
         cwd: directory,
-        env: { HOME: env.HOME, TMPDIR: env.TMPDIR, [STATE_FOLDER_ENV]: env[STATE_FOLDER_ENV] },
+        env: {
+          HOME: env.HOME, TMPDIR: env.TMPDIR, [STATE_FOLDER_ENV]: env[STATE_FOLDER_ENV],
+          BROWSER_PACT_CHROME_BIN: chromeBinary,
+          ...(settings.E2E_CHROME_NO_SANDBOX === '1' ? { BROWSER_PACT_CHROME_NO_SANDBOX: '1' } : {}),
+        },
         stderr: 'inherit',
       });
       clients.push(agent);
@@ -284,7 +301,7 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
         chrome = await startChrome(temporaryDirectory);
         const signal = AbortSignal.timeout(startTimeout);
         await loadExtension(chrome, signal);
-        await waitForBroker(temporaryDirectory, signal);
+        await waitForBroker(temporaryDirectory, env[STATE_FOLDER_ENV], signal);
         panel = await chrome.open(panelUrl, signal);
       },
       async reloadExtension() {

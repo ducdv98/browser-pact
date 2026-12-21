@@ -73,7 +73,7 @@ export class TabOperations {
   }
 
   private async onTab<T>(agent: Agent, tabId: number, run: (tab: SpaceTab, signal: AbortSignal) => Promise<T>, options: {
-    method?: string; deadlineMs?: number; allowUnmanaged?: boolean; recoverLocal?: boolean;
+    method?: string; deadlineMs?: number; allowUnmanaged?: boolean; recoverLocal?: boolean; queuedSignal?: AbortSignal;
   } = {}) {
     const tab = await this.registry.getTab(tabId, agent);
     const { space } = tab;
@@ -143,7 +143,7 @@ export class TabOperations {
     }, { allowUnmanaged: true });
   }
 
-  cdp(agent: Agent, args: OperationArgs['cdp']) {
+  cdp(agent: Agent, args: OperationArgs['cdp'], queuedSignal?: AbortSignal) {
     if (args.sessionId !== undefined) string(args.sessionId, 'sessionId');
     if (args.deadlineMs !== undefined) integer(args.deadlineMs, 'deadlineMs');
     if (args.evaluate !== undefined && (args.evaluate !== true || args.method !== 'Runtime.evaluate')) {
@@ -155,19 +155,19 @@ export class TabOperations {
         throw failure('BAD_REQUEST', 'frameId is only supported for Runtime.evaluate without sessionId.');
       }
     }
-    if (args.method === 'Page.handleJavaScriptDialog') return this.answerDialog(agent, args);
+    if (args.method === 'Page.handleJavaScriptDialog') return this.answerDialog(agent, args, queuedSignal);
     return this.onTab(agent, args.tabId,
       (tab, signal) => this.debuggerSessions.command(tab, args.method, args.params, {
         sessionId: args.sessionId, frameId: args.frameId, evaluate: args.evaluate, signal,
       }),
-      { method: args.method, deadlineMs: args.deadlineMs });
+      { method: args.method, deadlineMs: args.deadlineMs, queuedSignal });
   }
 
-  screenshot(agent: Agent, args: OperationArgs['screenshot']) {
-    return this.onTab(agent, args.tabId, (tab, signal) => this.capture.capture(tab, args, signal), { method: 'screenshot', deadlineMs: 30_000 });
+  screenshot(agent: Agent, args: OperationArgs['screenshot'], queuedSignal?: AbortSignal) {
+    return this.onTab(agent, args.tabId, (tab, signal) => this.capture.capture(tab, args, signal), { method: 'screenshot', deadlineMs: 30_000, queuedSignal });
   }
 
-  inputBatch(agent: Agent, args: OperationArgs['input.batch']) {
+  inputBatch(agent: Agent, args: OperationArgs['input.batch'], queuedSignal?: AbortSignal) {
     if (!Array.isArray(args.steps) || !args.steps.length || args.steps.length > 5_000) {
       throw failure('BAD_REQUEST', 'Pass between 1 and 5000 input steps.');
     }
@@ -179,12 +179,13 @@ export class TabOperations {
       this.registry.recordActivity(tab.space);
       return receipt;
     },
-      { method: 'input.batch', deadlineMs: deadlineMs + 3_000 });
+      { method: 'input.batch', deadlineMs: deadlineMs + 3_000, queuedSignal });
   }
 
   /** A JavaScript dialog blocks its page, so the command that answers it cannot wait behind the command that opened it. */
-  private async answerDialog(agent: Agent, args: OperationArgs['cdp']) {
+  private async answerDialog(agent: Agent, args: OperationArgs['cdp'], queuedSignal?: AbortSignal) {
     const tab = await this.registry.getTab(args.tabId, agent);
+    queuedSignal?.throwIfAborted();
     const { space } = tab;
     const decision = this.registry.decision(space, agent);
     if (decision.kind === 'reject') throw failure(decision.code, decision.message);
@@ -193,11 +194,11 @@ export class TabOperations {
     return this.debuggerSessions.command(tab, args.method, args.params, { sessionId: args.sessionId, signal });
   }
 
-  capabilities(agent: Agent, tabId: number) {
-    return this.onTab(agent, tabId, (tab, signal) => this.debuggerSessions.capabilities(tab, signal), { deadlineMs: 60_000 });
+  capabilities(agent: Agent, tabId: number, queuedSignal?: AbortSignal) {
+    return this.onTab(agent, tabId, (tab, signal) => this.debuggerSessions.capabilities(tab, signal), { deadlineMs: 60_000, queuedSignal });
   }
 
-  navigate(agent: Agent, args: OperationArgs['tabs.navigate']) {
+  navigate(agent: Agent, args: OperationArgs['tabs.navigate'], queuedSignal?: AbortSignal) {
     const { url, reload, ignoreCache, tabId, waitUntil = 'load', timeoutMs = 30_000, waitFor } = args;
     if (url !== undefined) {
       assertNavigationUrl(url);
@@ -263,7 +264,7 @@ export class TabOperations {
         events?.dispose();
         clearTimeout(timeout);
       }
-    }, { deadlineMs: timeoutMs + 1_000, recoverLocal: true });
+    }, { deadlineMs: timeoutMs + 1_000, recoverLocal: true, queuedSignal });
   }
 
   private async waitForSelector(tab: SpaceTab, agent: Agent, selector: string, signal: AbortSignal) {

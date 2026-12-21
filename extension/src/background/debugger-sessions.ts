@@ -4,7 +4,7 @@ import type { JsonObject } from '../../../shared/protocol.ts';
 import type { ProtocolFailure } from '../../../shared/protocol-error.ts';
 import { checkCdpPolicy } from './cdp-policy.ts';
 import { failure } from './failure.ts';
-import { guardOnly, guardedFetch, LocalFileGuard } from './local-file-guard.ts';
+import { guardOnly, guardedFetch, localFailure, LocalFileGuard } from './local-file-guard.ts';
 import { interruptible } from './space-queue.ts';
 import type { Agent, SpaceRegistry, SpaceTab } from './spaces.ts';
 
@@ -16,14 +16,26 @@ interface Context {
 type PreviewMethod = 'Page.getLayoutMetrics' | 'Runtime.evaluate' | 'Page.captureScreenshot';
 export type PreviewCommand = <T>(method: PreviewMethod, params?: JsonObject) => Promise<T>;
 
+type PanelListener = (source: chrome.debugger.DebuggerSession, method: string, params: JsonObject) => void;
+
+interface ChildSession {
+  ready: Promise<void>;
+  targetId?: string;
+  parent?: string;
+  attachment: JsonObject;
+  published?: boolean;
+}
+
 interface Session {
   tab: SpaceTab;
-  owner: Agent;
+  owner?: Agent;
+  panel?: PanelListener;
   controller: AbortController;
   attached: boolean;
   detachReason?: `${chrome.debugger.DetachReason}`;
   ready: Promise<void>;
-  children: Map<string, { ready: Promise<void>; targetId?: string }>;
+  agentReady?: Promise<void>;
+  children: Map<string, ChildSession>;
   contexts: Map<string, Context>;
   paused: Map<string | undefined, Map<string, 'request' | 'response' | 'auth'>>;
   restoringFetch: Set<string | undefined>;
@@ -35,6 +47,12 @@ interface Session {
 const autoAttach = {
   autoAttach: true, waitForDebuggerOnStart: true, flatten: true,
   filter: [{ type: 'iframe', exclude: false }, { exclude: true }],
+};
+
+const panelDomains = {
+  Network: { maxTotalBufferSize: 4 * 1024 * 1024, maxResourceBufferSize: 64 * 1024, maxPostDataSize: 64 * 1024 },
+  Runtime: {},
+  Log: {},
 };
 
 const domainProbes = {
@@ -112,7 +130,7 @@ export class DebuggerSessions {
       if (!session) return;
       session.controller.abort(commands.reason
         ?? failure('DEBUGGER_DETACHED', 'Chrome detached the debugger. Check the tab, then retry once.'));
-      if (!session.tab.local && !session.tab.blockedLocal) {
+      if (session.owner && !session.tab.local && !session.tab.blockedLocal) {
         registry.emit(session.tab.space, { type: 'debugger-detached', tabId, reason }, session.owner);
       }
     });
@@ -135,25 +153,29 @@ export class DebuggerSessions {
     return info;
   }
 
-  private async attach(tab: SpaceTab, signal: AbortSignal, retryForeignFrame = true): Promise<Session> {
+  private async attach(tab: SpaceTab, signal: AbortSignal, panel = false, retryForeignFrame = true): Promise<Session> {
     const { tabId } = tab;
     const cleanup = this.detaching.get(tabId);
     if (cleanup) await cleanup;
     signal.throwIfAborted();
-    const current = await this.inspect(tab);
-    const preview = this.previewing.get(tabId);
-    if (preview) {
-      await interruptible(preview, signal);
-      return this.attach(tab, signal, retryForeignFrame);
+    const current = await this.inspect(tab, panel);
+    const pending = this.previewing.get(tabId) ?? this.detaching.get(tabId);
+    if (pending) {
+      await interruptible(pending, signal);
+      return this.attach(tab, signal, panel, retryForeignFrame);
     }
     signal.throwIfAborted();
+    if (panel && (tab.local || tab.blockedLocal)) throw localFailure();
     if (protectedPage(current.url) || protectedPage(current.pendingUrl)) {
       throw failure('PROTECTED_PAGE', 'Chrome protects this page from the debugger. Navigate to a web page.');
     }
+    if (panel && current.url && this.dismissedPreviews.get(tab) === current.url) {
+      throw failure('DEBUGGER_DETACHED', 'The Person cancelled capture for this page.');
+    }
+    const owner = panel ? undefined : this.registry.owner(tab.space);
+    if (!panel && !owner) throw failure('NOT_OWNER', 'This agent does not own the space. Use space_claim first.');
     let session = this.sessions.get(tabId);
     if (!session) {
-      const owner = this.registry.owner(tab.space);
-      if (!owner) throw failure('NOT_OWNER', 'This agent does not own the space. Use space_claim first.');
       const pending: Session = {
         tab, owner, controller: new AbortController(), attached: false, ready: Promise.resolve(),
         children: new Map(), contexts: new Map(), paused: new Map(), restoringFetch: new Set(),
@@ -181,11 +203,82 @@ export class DebuggerSessions {
           });
           signal.throwIfAborted();
         }
-        if (removed) return this.attach(tab, signal, false);
+        if (removed) return this.attach(tab, signal, panel, false);
       }
       throw error;
     }
+    signal.throwIfAborted();
+    session.controller.signal.throwIfAborted();
+    if (owner && !session.owner) {
+      session.owner = owner;
+      session.agentReady = this.promotePanelSession(session, owner);
+    }
+    if (owner && session.agentReady) await interruptible(session.agentReady, session.controller.signal);
+    signal.throwIfAborted();
     return session;
+  }
+
+  private async promotePanelSession(session: Session, owner: Agent) {
+    try {
+      await Promise.all([
+        this.send(session, 'Fetch.enable', guardOnly),
+        ...[...session.children].map(async ([id, child]) => {
+          await child.ready;
+          if (session.children.get(id) === child) await this.send(session, 'Fetch.enable', guardOnly, id);
+        }),
+      ]);
+      await this.inspect(session.tab);
+      this.registry.emit(session.tab.space, { type: 'debugger-attached', tabId: session.tab.tabId }, owner);
+      for (const child of session.children.values()) this.publishChild(session, child);
+    } catch (error) {
+      session.controller.signal.throwIfAborted();
+      session.tab.localDocument.signal.throwIfAborted();
+      const reason = failure('DEBUGGER_ATTACH_FAILED', `Could not prepare the debugger. ${chromeMessage(error)}`);
+      void this.detach(session.tab.tabId, reason);
+      throw reason;
+    }
+  }
+
+  async observePanel(tab: SpaceTab, listener: PanelListener, signal: AbortSignal) {
+    // The panel and the Agent share Chrome's attachment but subscribe to events separately.
+    const session = await this.attach(tab, tab.lifetime.signal, true);
+    const release = () => {
+      if (session.panel === listener) session.panel = undefined;
+      if (session.panel || this.sessions.get(tab.tabId) !== session) return;
+      if (!session.owner) {
+        void this.detach(tab.tabId, failure('DEBUGGER_DETACHED', 'The panel closed.'));
+        return;
+      }
+      for (const child of [undefined, ...session.children.keys()]) {
+        for (const domain of Object.keys(panelDomains)) {
+          if (session.domainChanges.get(child ? `${child}:${domain}` : domain)?.enabled) continue;
+          void chrome.debugger.sendCommand(target(tab.tabId, child), `${domain}.disable`).catch(() => undefined);
+        }
+      }
+    };
+    if (signal.aborted) {
+      // Another panel may have started watching while this attachment was opening.
+      if (!session.owner) queueMicrotask(release);
+      signal.throwIfAborted();
+    }
+    session.controller.signal.throwIfAborted();
+    session.panel = listener;
+    signal.addEventListener('abort', release, { once: true, signal: session.controller.signal });
+    const enable = [this.enablePanelDomains(session), ...[...session.children].map(async ([id, child]) => {
+      await child.ready;
+      await this.enablePanelDomains(session, id);
+    })];
+    await Promise.allSettled(enable);
+    session.controller.signal.throwIfAborted();
+    signal.throwIfAborted();
+    return session.controller.signal;
+  }
+
+  private async enablePanelDomains(session: Session, sessionId?: string) {
+    if (!session.panel || session.controller.signal.aborted || session.tab.localDocument.signal.aborted) return;
+    await Promise.allSettled(Object.entries(panelDomains).flatMap(([domain, params]) =>
+      session.domainChanges.get(sessionId ? `${sessionId}:${domain}` : domain)?.enabled ? [] :
+        [chrome.debugger.sendCommand(target(session.tab.tabId, sessionId), `${domain}.enable`, params)]));
   }
 
   async withPreview<T>(tab: SpaceTab, signal: AbortSignal, capture: (command: PreviewCommand) => Promise<T>) {
@@ -238,11 +331,11 @@ export class DebuggerSessions {
       await chrome.debugger.attach(target(tabId), '1.3');
       session.attached = true;
       session.controller.signal.throwIfAborted();
-      await this.send(session, 'Fetch.enable', guardOnly);
+      if (session.owner) await this.send(session, 'Fetch.enable', guardOnly);
       await this.send(session, 'Page.enable');
       await this.send(session, 'Target.setAutoAttach', autoAttach);
-      await this.inspect(session.tab);
-      this.registry.emit(session.tab.space, { type: 'debugger-attached', tabId }, session.owner);
+      await this.inspect(session.tab, !session.owner);
+      if (session.owner) this.registry.emit(session.tab.space, { type: 'debugger-attached', tabId }, session.owner);
     } catch (error) {
       if (session.attached && /detached while handling command/i.test(chromeMessage(error))) {
         // The command can fail before onDetach is dispatched.
@@ -262,7 +355,7 @@ export class DebuggerSessions {
     const reason = failure('EXTENSION_NOT_CONNECTED', 'The Broker disconnected.');
     await Promise.allSettled([
       ...this.detaching.values(),
-      ...[...this.sessions.keys()].map((tabId) => this.detach(tabId, reason)),
+      ...[...this.sessions].flatMap(([tabId, session]) => session.owner ? [this.detach(tabId, reason)] : []),
     ]);
   }
 
@@ -277,6 +370,9 @@ export class DebuggerSessions {
     if (existing) return existing;
     const session = this.sessions.get(tabId);
     if (!session) return Promise.resolve();
+    if (!session.owner && (reason.code === 'USER_IN_CONTROL' || reason.code === 'STOPPED' || reason.code === 'NOT_OWNER')) {
+      return Promise.resolve();
+    }
     this.sessions.delete(tabId);
     session.controller.abort(reason);
     const cleanup = session.ready.catch(() => undefined).then(async () => {
@@ -288,7 +384,8 @@ export class DebuggerSessions {
       if (session.attached) await chrome.debugger.detach(target(tabId)).catch(() => undefined);
     }).finally(() => {
       this.detaching.delete(tabId);
-      if (reason.code !== 'LOCAL_FILE' && !session.tab.local && !session.tab.blockedLocal && !session.tab.lifetime.signal.aborted) {
+      if (session.owner && reason.code !== 'LOCAL_FILE' && !session.tab.local &&
+          !session.tab.blockedLocal && !session.tab.lifetime.signal.aborted) {
         this.registry.emit(session.tab.space, { type: 'debugger-detached', tabId, reason: reason.message }, session.owner);
       }
     });
@@ -300,21 +397,23 @@ export class DebuggerSessions {
     session.controller.signal.throwIfAborted();
     session.tab.localDocument.signal.throwIfAborted();
     const destination = target(session.tab.tabId, sessionId);
-    const response = chrome.debugger.sendCommand(destination, method, params) as Promise<T>;
+    const toggle = /^(\w+)\.(enable|disable)$/.exec(method);
+    const keepForPanel = session.panel && toggle?.[2] === 'disable' && Object.hasOwn(panelDomains, toggle[1]);
+    const response = (keepForPanel ? Promise.resolve({}) : chrome.debugger.sendCommand(destination, method, params)) as Promise<T>;
     if (method === 'Page.captureScreenshot') {
       const capture = response.then(() => undefined, () => undefined).finally(() => session.captures.delete(capture));
       session.captures.add(capture);
     }
-    const toggle = sessionId === undefined && /^(\w+)\.(enable|disable)$/.exec(method);
     if (!toggle) return interruptible(response, session.controller.signal);
     const [, domain, action] = toggle;
-    const previous = session.domainChanges.get(domain);
+    const key = sessionId ? `${sessionId}:${domain}` : domain;
+    const previous = session.domainChanges.get(key);
     const change = { enabled: action === 'enable', completed: response };
-    session.domainChanges.set(domain, change);
+    session.domainChanges.set(key, change);
     const tracked = response.catch((error: unknown) => {
-      if (session.domainChanges.get(domain) === change) {
-        if (previous) session.domainChanges.set(domain, previous);
-        else session.domainChanges.delete(domain);
+      if (session.domainChanges.get(key) === change) {
+        if (previous) session.domainChanges.set(key, previous);
+        else session.domainChanges.delete(key);
       }
       throw error;
     });
@@ -337,6 +436,7 @@ export class DebuggerSessions {
       return;
     }
     if (!this.guard.inspectEvent(tabId, method, params, sessionId !== undefined)) return;
+    session.panel?.(source, method, params);
     if ((method === 'Fetch.requestPaused' || method === 'Fetch.authRequired') && typeof params.requestId === 'string') {
       const stage = method === 'Fetch.authRequired' ? 'auth'
         : params.responseStatusCode !== undefined || params.responseErrorReason !== undefined ? 'response' : 'request';
@@ -371,19 +471,11 @@ export class DebuggerSessions {
       const info = params.targetInfo as JsonObject | undefined;
       if (typeof child !== 'string' || info?.type !== 'iframe') return;
       const ready = this.initializeChild(session, child);
-      session.children.set(child, { ready, targetId: typeof info.targetId === 'string' ? info.targetId : undefined });
-      void ready.then(async () => {
-        // The Agent clears its frame map on debugger-attached. Publish that root
-        // notification before announcing any children Chrome auto-attached.
-        try {
-          await session.ready;
-        } catch {
-          return;
-        }
-        if (!session.controller.signal.aborted && !session.tab.local && session.children.has(child)) {
-          this.registry.emit(space, { type: 'cdp', tabId, sessionId, method, params }, session.owner);
-        }
-      }, () => {
+      const attachment = { ready, targetId: typeof info.targetId === 'string' ? info.targetId : undefined,
+        parent: sessionId, attachment: params };
+      session.children.set(child, attachment);
+      this.publishChild(session, attachment);
+      void ready.then(() => this.enablePanelDomains(session, child), () => {
         session.children.delete(child);
         if (!session.controller.signal.aborted) {
           void this.send(session, 'Target.detachFromTarget', { sessionId: child }, sessionId).catch(() => undefined);
@@ -394,16 +486,36 @@ export class DebuggerSessions {
     if (method === 'Target.detachedFromTarget' && typeof params.sessionId === 'string') {
       session.children.delete(params.sessionId);
       session.paused.delete(params.sessionId);
+      for (const key of session.domainChanges.keys()) {
+        if (key.startsWith(`${params.sessionId}:`)) session.domainChanges.delete(key);
+      }
     }
     if (method === 'Target.targetInfoChanged') {
       const id = (params.targetInfo as JsonObject | undefined)?.targetId;
       if (![...session.children.values()].some(({ targetId }) => targetId !== undefined && targetId === id)) return;
     } else if (method.startsWith('Target.') && method !== 'Target.detachedFromTarget') return;
+    if (!session.owner) return;
+    const domain = method.split('.', 1)[0];
+    if (session.panel && Object.hasOwn(panelDomains, domain)
+        && !session.domainChanges.get(sessionId ? `${sessionId}:${domain}` : domain)?.enabled) return;
     this.registry.emit(space, { type: 'cdp', tabId, sessionId, method, params }, session.owner);
   }
 
+  private publishChild(session: Session, child: ChildSession) {
+    // The Agent clears its frame map on debugger-attached, before child announcements.
+    void Promise.all([session.ready, child.ready]).then(async () => {
+      await session.agentReady;
+      if (!session.owner || child.published || session.controller.signal.aborted || session.tab.local ||
+          session.children.get(String(child.attachment.sessionId)) !== child) return;
+      child.published = true;
+      this.registry.emit(session.tab.space, {
+        type: 'cdp', tabId: session.tab.tabId, sessionId: child.parent, method: 'Target.attachedToTarget', params: child.attachment,
+      }, session.owner);
+    }).catch(() => undefined);
+  }
+
   private async initializeChild(session: Session, child: string) {
-    await this.send(session, 'Fetch.enable', guardOnly, child);
+    if (session.owner) await this.send(session, 'Fetch.enable', guardOnly, child);
     await this.send(session, 'Page.enable', {}, child);
     await this.send(session, 'Target.setAutoAttach', autoAttach, child);
     await this.send(session, 'Runtime.runIfWaitingForDebugger', {}, child);
@@ -544,7 +656,13 @@ export class DebuggerSessions {
     if (error && typeof error === 'object' && 'code' in error) throw error;
     const message = chromeMessage(error);
     if (/debugger is not attached|target closed|session (?:with given id )?(?:not found|closed)/i.test(message)) {
-      throw failure('DEBUGGER_DETACHED', 'Chrome detached the debugger. Check the tab, then retry once.');
+      const reason = failure('DEBUGGER_DETACHED', 'Chrome detached the debugger. Check the tab, then retry once.');
+      // A detach issued by this extension can leave no onDetach notification.
+      if (/debugger is not attached/i.test(message) && this.sessions.get(session.tab.tabId) === session) {
+        session.attached = false;
+        void this.detach(session.tab.tabId, reason);
+      }
+      throw reason;
     }
     throw failure('CDP_ERROR', message);
   }

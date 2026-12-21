@@ -3,7 +3,7 @@ import { createAgentCursor, cursorStyles } from './agent-cursor.ts';
 import { createAgentField, fieldStyles } from './agent-field.ts';
 import { createDock, overlayStyles } from './overlay-dock.ts';
 import { HEARTBEAT_MS, OVERLAY_PORT } from './overlay-messages.ts';
-import type { OverlayRequest, OverlayUpdate } from './overlay-messages.ts';
+import type { OverlayRequest, OverlayUpdate, RecordingMode } from './overlay-messages.ts';
 import { createGate } from './overlay-gate.ts';
 
 const topFrame = window === window.top;
@@ -30,6 +30,7 @@ const gate = createGate({
 const dock = topFrame ? createDock(send, gate.isAgentInput, () => gate.armed) : undefined;
 if (dock) shadow.append(dock.element);
 let state: DockState | null = null;
+let recordingMode: RecordingMode = null;
 let shield = false;
 let connection: chrome.runtime.Port | undefined;
 let leaseUntil = 0;
@@ -226,8 +227,8 @@ function setState(next: DockState | null) {
     blocker.style.pointerEvents = '';
     blocker.style.visibility = '';
     host.removeAttribute('data-capture');
-    field?.setVisible(true);
-    cursor?.setVisible(true);
+    recordingMode = null;
+    syncVisualVisibility();
     observer.disconnect();
     observed = new WeakSet();
     shadowListeners?.abort();
@@ -244,10 +245,23 @@ function setState(next: DockState | null) {
   }
   if (shield || dock) {
     if (!host.isConnected) raise();
-    dock?.render(next);
+    dock?.render({ ...next, recording: recordingMode !== null });
   } else {
     host.remove();
   }
+}
+
+function syncVisualVisibility() {
+  const capturing = host.hasAttribute('data-capture');
+  field?.setVisible(!capturing && recordingMode === null);
+  cursor?.setVisible(!capturing && recordingMode !== 'clean');
+}
+
+function replyVisibility(port: chrome.runtime.Port, id: number, waitForPaint: boolean) {
+  const reply = () => { if (connection === port) send({ type: 'gate-reply', id }); };
+  if (waitForPaint && host.isConnected && document.visibilityState === 'visible') {
+    requestAnimationFrame(() => requestAnimationFrame(reply));
+  } else reply();
 }
 
 function send(request: OverlayRequest) {
@@ -287,6 +301,13 @@ function connect() {
       dock?.setPosition(message.position);
       return;
     }
+    if (message.type === 'record-mode') {
+      recordingMode = message.mode;
+      syncVisualVisibility();
+      if (state) dock?.render({ ...state, recording: recordingMode !== null });
+      if ('id' in message) replyVisibility(port, message.id, message.mode !== null);
+      return;
+    }
     if (message.type === 'action-label' || message.type === 'cursor') {
       if (shield && state?.control === 'AGENT_CONTROL') {
         if (message.type === 'cursor') {
@@ -300,12 +321,8 @@ function connect() {
     }
     if (message.type === 'capture-visibility') {
       host.toggleAttribute('data-capture', message.hidden && !!state);
-      field?.setVisible(!host.hasAttribute('data-capture'));
-      cursor?.setVisible(!host.hasAttribute('data-capture'));
-      const reply = () => { if (connection === port) send({ type: 'gate-reply', id: message.id }); };
-      if (host.hasAttribute('data-capture') && host.isConnected && document.visibilityState === 'visible') {
-        requestAnimationFrame(() => requestAnimationFrame(reply));
-      } else reply();
+      syncVisualVisibility();
+      replyVisibility(port, message.id, host.hasAttribute('data-capture'));
       return;
     }
     if (message.type !== 'state') {

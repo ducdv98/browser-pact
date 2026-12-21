@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { EventEmitter } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
@@ -36,7 +37,14 @@ interface Connection {
   welcome?: Welcome;
 }
 
+interface RunContext {
+  id: string;
+  signal: AbortSignal;
+  spaceId: number;
+}
+
 export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
+  private readonly run = new AsyncLocalStorage<RunContext>();
   private readonly home = resolveStateFolder(homedir(), process.env);
   private readonly agentName = process.env.BROWSER_PACT_AGENT_NAME ?? `claude-code-${process.pid}`;
   private connection?: Connection;
@@ -46,16 +54,32 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
     return this.connection?.welcome?.browser ?? { key: 'unknown' as const };
   }
 
+  inRun<T>(context: RunContext, call: () => T): T {
+    return this.run.run(context, call);
+  }
+
+  get runContext() {
+    return this.run.getStore();
+  }
+
+  async cancelRun(runId: string) {
+    if (!this.connection || this.connection.socket.destroyed) return;
+    await this.run.exit(() => this.request('run.cancel', { runId }, 1_000)).catch(() => undefined);
+  }
+
   request<Result = unknown, Op extends Operation = Operation>(
     op: Op, args: OperationArgs[Op] & { runId?: string }, timeoutMs = 60_000,
   ): Promise<Result> {
+    const run = this.run.getStore();
+    if (run?.signal.aborted) return Promise.reject(run.signal.reason);
     if (this.connection?.socket.destroyed) this.connectionLost(this.connection);
-    const connection = this.connection ?? this.connect();
+    const connection = this.connection ?? this.run.exit(() => this.connect());
     const id = ++this.nextId;
     const replyBudget = timeoutMs + (pausable.has(op) ? PAUSE_TIMEOUT_MS : 0);
     return new Promise((resolve, reject) => {
       const finish = (result: unknown, error?: Error) => {
         clearTimeout(timer);
+        run?.signal.removeEventListener('abort', abort);
         connection.pending.delete(id);
         if (error) reject(error);
         else resolve(result as Result);
@@ -65,11 +89,13 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
         message: 'The Broker did not reply before the deadline.',
         data: { noReply: true },
       })), replyBudget);
+      const abort = () => finish(undefined, run?.signal.reason);
       connection.pending.set(id, { finish });
+      run?.signal.addEventListener('abort', abort, { once: true });
       void connection.ready.then(() => {
         if (!connection.pending.has(id)) return;
         try {
-          connection.socket.write(JSON.stringify({ t: 'req', id, op, args }) + '\n');
+          connection.socket.write(JSON.stringify({ t: 'req', id, op, args: run ? { ...args, runId: run.id } : args }) + '\n');
         } catch {
           finish(undefined, new ProtocolFailure({ code: 'BAD_REQUEST', message: 'Invalid request.' }));
         }

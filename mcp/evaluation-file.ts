@@ -49,7 +49,7 @@ async function directoryIdentities(paths: string[]) {
   return new Set(entries.filter((entry) => entry !== undefined));
 }
 
-async function blockedByIdentity(path: string, home: string, state: string, allowed: string[]) {
+async function blockedByIdentity(path: string, home: string, state: string, allowed: string[], write = false) {
   const hidden = (await readdir(home)).filter((name) => name.startsWith('.'));
   const library = join(home, 'Library');
   const ancestors = [];
@@ -66,7 +66,7 @@ async function blockedByIdentity(path: string, home: string, state: string, allo
     directoryIdentities([library]),
   ]);
   const matches = (roots: Set<string>) => [...roots].some((root) => parents.has(root));
-  if (matches(stateRoot)) return !matches(stateReads);
+  if (matches(stateRoot)) return write || !matches(stateReads);
   if (matches(homeReads)) return false;
   if (matches(homeRoots)) return true;
   if (!matches(libraryRoot)) return false;
@@ -130,7 +130,7 @@ export async function checkHostPath(path: string, mode: 'read' | 'write') {
   // A file that does not exist yet is checked through the folder that will hold it.
   const resolved = await realpath(path).catch(async () => join(await canonical(dirname(path)), path.slice(dirname(path).length + 1)));
   if (blocked(path, home, state, allowed) || blocked(resolved, realHome, realState, allowed)
-      || await blockedByIdentity(resolved, realHome, realState, allowed).catch(() => true)) {
+      || await blockedByIdentity(resolved, realHome, realState, allowed, mode === 'write').catch(() => true)) {
     badFile('That path is in a protected folder.');
   }
   if (mode === 'write') {

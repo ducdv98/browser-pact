@@ -151,7 +151,8 @@ export class SpaceRegistry {
       if (space) return this.refreshTabOrder(space);
     }));
     chrome.tabs.onDetached.addListener((id) => this.observe(() => this.removeTab(id, false)));
-    chrome.tabs.onRemoved.addListener((id) => this.observe(() => this.removeTab(id, true)));
+    chrome.tabs.onRemoved.addListener((id, info) => this.observe(() =>
+      this.removeTab(id, true, info.isWindowClosing ? info.windowId : undefined)));
     chrome.tabs.onUpdated.addListener((id, _change, tab) => this.observe(() => {
       const entry = this.tabs.get(id) ?? this.discover(tab);
       if (entry) {
@@ -706,11 +707,13 @@ export class SpaceRegistry {
     }
   }
 
-  private removeTab(id: number, closed: boolean) {
+  private removeTab(id: number, closed: boolean, closingWindowId?: number) {
     const tab = this.tabs.get(id);
     if (!tab) return;
     const { space } = tab;
     const byAgent = space.closing || this.intentionalCloses.has(id);
+    const lastAgentTab = closed && !byAgent && tab.openedBy === 'agent'
+      && ![...space.tabs.values()].some((entry) => entry !== tab && entry.openedBy === 'agent');
     const downloaded = tab.downloadStartedAt !== undefined && performance.now() - tab.downloadStartedAt < 5_000;
     const reason = closed
       ? failure('TAB_CLOSED', byAgent ? `The Agent closed tab ${id}.`
@@ -719,12 +722,13 @@ export class SpaceRegistry {
       : failure('TAB_NOT_IN_SPACE', `Tab ${id} moved out of its Space.`);
     if (closed) {
       this.closedTabs.set(id, { error: reason, owner: this.owner(space) });
-      this.emit(space, { type: 'tab-closed', tabId: id, spaceId: space.summary.spaceId, code: reason.code, reason: reason.message });
+      const spaceClosing = lastAgentTab || closingWindowId === space.windowId;
+      this.emit(space, { type: 'tab-closed', tabId: id, spaceId: space.summary.spaceId,
+        code: spaceClosing ? 'SPACE_CLOSED' : reason.code,
+        reason: spaceClosing ? `The Space was closed by ${byAgent ? 'the Agent' : 'the Person'}.` : reason.message });
     }
     this.forgetTab(tab, reason);
-    if (closed && !byAgent && tab.openedBy === 'agent' && ![...space.tabs.values()].some((entry) => entry.openedBy === 'agent')) {
-      this.end(space, 'the Person');
-    }
+    if (lastAgentTab) this.end(space, 'the Person');
     this.effects.changed();
     if (!space.closed) return this.refreshTabOrder(space);
   }

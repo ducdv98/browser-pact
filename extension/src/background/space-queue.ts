@@ -19,7 +19,7 @@ export class SpaceQueue {
   readonly executor = new SpaceExecutor({ gate: (job) => this.gates.get(job)!() });
 
   async run<T>(gate: () => GateDecision, run: (signal: AbortSignal) => T | Promise<T>, options: {
-    method?: string; deadlineMs?: number;
+    method?: string; deadlineMs?: number; queuedSignal?: AbortSignal;
   } = {}) {
     const job = String(++this.nextJob);
     this.gates.set(job, gate);

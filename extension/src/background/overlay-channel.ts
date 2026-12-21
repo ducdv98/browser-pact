@@ -1,4 +1,4 @@
-import type { ActivityUpdate, GateRequest, OverlayQuery, OverlayRequest } from '../overlay-messages.ts';
+import type { ActivityUpdate, GateRequest, OverlayQuery, OverlayRequest, RecordingMode } from '../overlay-messages.ts';
 import { failure } from './failure.ts';
 
 interface Pending {
@@ -13,7 +13,12 @@ export class OverlayChannel {
   private readonly frames = new Map<number, Map<number, chrome.runtime.Port>>();
   private readonly pending = new Map<number, Pending>();
   private readonly claims = new Map<string, number>();
+  private readonly recordingMode: (tabId: number) => RecordingMode;
   private nextId = 0;
+
+  constructor(recordingMode: (tabId: number) => RecordingMode = () => null) {
+    this.recordingMode = recordingMode;
+  }
 
   register(tabId: number, frameId: number, port: chrome.runtime.Port) {
     let frames = this.frames.get(tabId);
@@ -28,6 +33,10 @@ export class OverlayChannel {
         }
       }
     });
+    const mode = frameId === 0 ? this.recordingMode(tabId) : null;
+    if (mode !== null) {
+      try { port.postMessage({ type: 'record-mode', mode }); } catch { /* the frame is going away */ }
+    }
   }
 
   frameIds(tabId: number) {
@@ -70,6 +79,13 @@ export class OverlayChannel {
 
   post(tabId: number, frameId: number, message: GateRequest | ActivityUpdate) {
     try { this.frames.get(tabId)?.get(frameId)?.postMessage(message); } catch { /* the frame is going away */ }
+  }
+
+  async setRecordingMode(tabId: number, mode: RecordingMode) {
+    if (this.frames.get(tabId)?.has(0)) {
+      // A new document receives the current mode when it registers.
+      await this.request(tabId, 0, { type: 'record-mode', mode }, 1_000).catch(() => undefined);
+    }
   }
 
   async claim(tabId: number, nonce: string, timeoutMs: number, signal?: AbortSignal): Promise<number | undefined> {

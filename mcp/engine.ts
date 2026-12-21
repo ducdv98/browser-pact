@@ -23,7 +23,9 @@ export interface NetRecord extends RequestRecord {
   sessionId?: string;
   headers?: JsonObject;
   postData?: string;
+  hasPostData?: boolean;
   responseHeaders?: JsonObject;
+  statusText?: string;
   mimeType?: string;
   finishedAt?: number;
   respondedAt?: number;
@@ -115,15 +117,22 @@ interface ConnectionLossHooks {
   freezeReport?: () => void | Promise<void>;
 }
 
+interface RecordingHooks {
+  isCapturing(tabId: number): boolean;
+  recordInput(tabId: number, steps: InputStep[], label?: string): void;
+}
+
 export class Engine {
   readonly broker: BrokerClient;
   private readonly tabs = new Map<number, TabState>();
   private seq = 0;
   private browserConnected = false;
   private readonly connectionLossHooks: ConnectionLossHooks;
+  private readonly recordingHooks?: RecordingHooks;
 
-  constructor(broker: BrokerClient, connectionLossHooks: ConnectionLossHooks = {}) {
+  constructor(broker: BrokerClient, connectionLossHooks: ConnectionLossHooks = {}, recordingHooks?: RecordingHooks) {
     this.connectionLossHooks = connectionLossHooks;
+    this.recordingHooks = recordingHooks;
     this.broker = broker;
     broker.on('event', (event) => this.onEvent(event));
   }
@@ -193,21 +202,26 @@ export class Engine {
     this.broker.on('event', (event) => { if (event.type === 'control') listener(event.space); });
   }
 
-  /** Rejects `failed` with USER_IN_CONTROL as soon as the Space holding the tab leaves agent control. */
-  watchControl(tabId: number): { failed: Promise<never>; dispose: () => void } {
+  /** Watches the Space holding this tab, including control changes during a run with no pending browser request. */
+  watchControl(tabId: number, options: { spaceId?: number; allowPause?: boolean } = {}): { failed: Promise<never>; dispose: () => void } {
+    const run = this.broker.runContext;
+    const spaceId = options.spaceId ?? run?.spaceId;
+    const allowPause = options.allowPause ?? run !== undefined;
     let listener!: (event: AgentEvent) => void;
     const failed = new Promise<never>((_, reject) => {
       listener = (event) => {
         if (event.type === 'extension' && !event.connected) {
           reject(new ProtocolFailure({ code: 'EXTENSION_NOT_CONNECTED', message: 'The browser connection was lost.' }));
-        } else if (event.type === 'control' && event.space.tabs.some((tab) => tab.tabId === tabId) && event.space.control !== 'AGENT_CONTROL') {
+        } else if (event.type === 'control'
+          && (spaceId === undefined ? event.space.tabs.some((tab) => tab.tabId === tabId) : event.space.spaceId === spaceId)
+          && event.space.control !== 'AGENT_CONTROL' && !(allowPause && event.space.control === 'AGENT_PAUSED')) {
           reject(new ProtocolFailure({
             code: event.space.control === 'STOPPED' ? 'STOPPED' : 'USER_IN_CONTROL',
             message: 'The Person took control of this Space. Stop and wait for control to return.',
           }));
         } else if (event.type === 'tab-closed' && event.tabId === tabId) {
           reject(new ProtocolFailure({ code: event.code ?? 'TAB_CLOSED', message: event.reason ?? `Tab ${tabId} closed.` }));
-        } else if (event.type === 'space-closed') {
+        } else if (event.type === 'space-closed' && (spaceId === undefined || event.spaceId === spaceId)) {
           reject(new ProtocolFailure({ code: 'SPACE_CLOSED', message: event.reason ?? 'The Space closed.' }));
         }
       };
@@ -218,6 +232,7 @@ export class Engine {
   }
 
   private onCdp(tabId: number, sessionId: string | undefined, method: string, params: JsonObject) {
+    if (method === 'Page.screencastFrame' && this.recordingHooks?.isCapturing(tabId)) return;
     const state = this.tab(tabId);
     this.seq += 1;
     state.events.push({ seq: this.seq, tabId, sessionId, method, params });
@@ -228,10 +243,17 @@ export class Engine {
         const record: NetRecord = {
           id: p.requestId, sessionId, method: p.request.method, url: p.request.url, type: p.type,
           startedAt: performance.now(), startedMs: Date.now(), headers: p.request.headers, postData: p.request.postData,
+          hasPostData: p.request.hasPostData,
         };
         if (p.redirectResponse) {
           const previous = state.net.get(p.requestId);
-          if (previous) { previous.status = p.redirectResponse.status; previous.finishedAt = performance.now(); }
+          if (previous) {
+            previous.status = p.redirectResponse.status;
+            previous.statusText = p.redirectResponse.statusText;
+            previous.responseHeaders = p.redirectResponse.headers;
+            previous.finishedAt = performance.now();
+            previous.ms = Math.round(previous.finishedAt - previous.startedAt);
+          }
           state.net.delete(p.requestId);
           state.net.set(`${p.requestId}#${performance.now()}`, previous ?? record);
         }
@@ -243,6 +265,7 @@ export class Engine {
         const record = state.net.get(p.requestId);
         if (record) {
           record.status = p.response.status; record.mimeType = p.response.mimeType;
+          record.statusText = p.response.statusText;
           record.responseHeaders = p.response.headers; record.respondedAt = performance.now();
           record.type = p.type ?? record.type;
           record.ms = Math.round(performance.now() - record.startedAt);
@@ -387,7 +410,9 @@ export class Engine {
     return state.enabled.then(() => state);
   }
 
-  async evaluate<T = unknown>(tabId: number, code: string, options: { frameId?: string; sessionId?: string; awaitPromise?: boolean; byValue?: boolean } = {}) {
+  async evaluate<T = unknown>(tabId: number, code: string, options: {
+    frameId?: string; sessionId?: string; awaitPromise?: boolean; byValue?: boolean; json?: boolean;
+  } = {}) {
     const reply = await this.broker.request<any>('cdp', {
       tabId, method: 'Runtime.evaluate', frameId: options.frameId, sessionId: options.frameId ? undefined : options.sessionId, evaluate: options.byValue === false ? undefined : true,
       params: { expression: code, returnByValue: options.byValue ?? true, awaitPromise: options.awaitPromise ?? false, objectGroup: 'bp' },
@@ -396,7 +421,10 @@ export class Engine {
       const description = reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text ?? 'The page script failed.';
       fail('BAD_REQUEST', String(description).split('\n')[0]);
     }
-    return (options.byValue === false ? reply.result : reply.result?.value) as T;
+    if (options.byValue === false) return reply.result as T;
+    if (options.json && reply.result?.unserializableValue === '-0') return 0 as T;
+    if (options.json && ['NaN', 'Infinity', '-Infinity'].includes(reply.result?.unserializableValue)) return null as T;
+    return reply.result?.value as T;
   }
 
   async callOn<T = unknown>(tabId: number, objectId: string, fn: string, args: unknown[] = [], sessionId?: string, byValue = true) {
@@ -668,7 +696,10 @@ export class Engine {
   }
 
   async inputBatch(tabId: number, steps: InputStep[], label?: string, deadlineMs?: number) {
-    return this.broker.request<{ dispatched: number; kind?: 'pointer' | 'html5' }>('input.batch', { tabId, steps, label, deadlineMs }, (deadlineMs ?? 10_000) + 8_000);
+    const result = await this.broker.request<{ dispatched: number; kind?: 'pointer' | 'html5' }>('input.batch',
+      { tabId, steps, label, deadlineMs }, (deadlineMs ?? 10_000) + 8_000);
+    if (result.dispatched > 0) this.recordingHooks?.recordInput(tabId, steps, label);
+    return result;
   }
 
   async sleep(ms: number, signal?: AbortSignal) {

@@ -45,6 +45,7 @@ await build({
     background: 'extension/src/background/main.ts',
     overlay: 'extension/src/overlay.ts',
     overview: 'extension/src/overview/overview.ts',
+    panel: 'extension/src/panel/panel.ts',
   },
   bundle: true,
   target: 'chrome125',
@@ -54,4 +55,5 @@ await cp(new URL('../extension/assets/', import.meta.url), dist, { recursive: tr
 for (const file of ['overview.html', 'overview.css']) {
   await cp(new URL(`../extension/src/overview/${file}`, import.meta.url), new URL(file, dist));
 }
+await cp(new URL('../extension/src/panel/panel.css', import.meta.url), new URL('panel.css', dist));
 await writeFile(new URL('manifest.json', dist), JSON.stringify(manifest, null, 2) + '\n');

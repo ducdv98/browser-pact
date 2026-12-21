@@ -5,6 +5,7 @@ import { OVERLAY_PORT } from '../overlay-messages.ts';
 import type { OverlayRequest, OverlayUpdate } from '../overlay-messages.ts';
 import type { SpaceRegistry } from './spaces.ts';
 import { OverlayChannel } from './overlay-channel.ts';
+import { openPanel } from './panel-open.ts';
 
 const controlEvents = {
   'Take over': 'HUMAN_TAKEOVER',
@@ -38,7 +39,7 @@ export function registerPersonControls(registry: SpaceRegistry, recovered: Promi
     if (!space || !dockView(space.summary).buttons.includes(action)) return;
     switch (action) {
       case 'Side panel':
-        void chrome.sidePanel.open({ tabId }).catch(() => undefined);
+        void openPanel(tabId).catch(() => undefined);
         break;
       case 'Dismiss':
         space.summary.error = null;

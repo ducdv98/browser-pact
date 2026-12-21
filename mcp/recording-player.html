@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data: file:">
+<title>Recording</title>
+<style>
+  :root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #17191c; color: #eceef2; }
+  body { max-width: 1500px; margin: 0 auto; padding: 24px; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 260px); gap: 24px; }
+  canvas { display: block; width: 100%; background: #0c0d0e; border-radius: 6px; }
+  #seek { position: relative; margin: 16px 0; }
+  #position { width: 100%; margin: 0; }
+  #marks { position: relative; height: 6px; margin: 0 7px; }
+  #marks span { position: absolute; height: 6px; width: 2px; background: #a4bfff; }
+  #controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  button, select { padding: 6px 10px; font: inherit; }
+  h1, h2 { font-size: 1.1rem; margin-top: 0; }
+  ol { padding-left: 24px; }
+  li { margin-bottom: 8px; }
+  li button { text-align: left; }
+  [aria-current="step"] { outline: 2px solid #a4bfff; }
+  #notice:empty, aside:has(ol:empty) { display: none; }
+  @media (max-width: 680px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<h1>Recording</h1>
+<main>
+  <section aria-label="Player">
+    <canvas id="video"></canvas>
+    <div id="seek">
+      <input id="position" type="range" min="0" value="0" step="1" aria-label="Playback position">
+      <div id="marks" aria-hidden="true"></div>
+    </div>
+    <div id="controls">
+      <button id="play">Play</button>
+      <output id="time" for="position"></output>
+      <label>Speed <select id="speed"><option>0.5</option><option selected>1</option><option>1.5</option><option>2</option><option>4</option></select></label>
+      <label><input id="skip" type="checkbox"> Skip idle time</label>
+      <button id="save">Save as WebM</button>
+      <input id="frame-files" type="file" webkitdirectory hidden aria-label="Recording frames folder">
+    </div>
+    <p id="notice" role="status"></p>
+  </section>
+  <aside><h2>Steps</h2><ol id="steps"></ol></aside>
+</main>
+<script>
+'use strict';
+const data = /* RECORDING_DATA */ null;
+const { frames, steps, actions, sources, maxIdleMs } = data;
+const interval = 100;
+const byId = (id) => document.getElementById(id);
+const canvas = byId('video');
+const ctx = canvas.getContext('2d', { alpha: false });
+const position = byId('position');
+const speed = byId('speed');
+const skip = byId('skip');
+const play = byId('play');
+const save = byId('save');
+const notice = byId('notice');
+const marks = byId('marks');
+const pointers = actions.filter((action) => action.point);
+const clicks = pointers.filter((action) => action.op === 'click');
+const realEnd = Math.max(interval, data.durationMs, (frames.at(-1)?.ms ?? 0) + interval,
+  (actions.at(-1)?.ms ?? -interval) + 400, (steps.at(-1)?.ms ?? -interval) + interval);
+const anchors = [...new Set([0, realEnd, ...frames.map(f => f.ms), ...actions.map(a => a.ms), ...steps.map(s => s.ms)])]
+  .sort((a, b) => a - b);
+const clock = anchors.map(ms => ({ ms, playing: 0 }));
+let elapsed = 0;
+let playback = 0;
+let exporting = false;
+let lastImage;
+let lastIndex = -1;
+let imageRequest;
+let renderVersion = 0;
+let localFrames;
+canvas.width = frames[0]?.width || 640;
+canvas.height = frames[0]?.height || 360;
+skip.checked = data.skipIdle;
+
+function lastAt(items, value, key = 'ms') {
+  let low = 0;
+  let high = items.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (items[middle][key] <= value) low = middle + 1;
+    else high = middle;
+  }
+  return low - 1;
+}
+
+function translate(value, from, to) {
+  const index = Math.max(0, lastAt(clock, value, from));
+  const start = clock[index];
+  const end = clock[index + 1];
+  return end ? start[to] + (value - start[from]) * (end[to] - start[to]) / (end[from] - start[from]) : start[to];
+}
+const duration = () => clock.at(-1).playing;
+const clockText = (ms) => {
+  const seconds = Math.floor(ms / 1000);
+  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+};
+
+function configureClock(realPosition) {
+  for (let i = 1; i < clock.length; i++) {
+    const gap = clock[i].ms - clock[i - 1].ms;
+    clock[i].playing = clock[i - 1].playing + (skip.checked ? Math.min(gap, maxIdleMs) : gap);
+  }
+  position.max = duration();
+  for (const [index, step] of steps.entries()) {
+    marks.children[index].style.left = (100 * translate(step.ms, 'ms', 'playing') / duration()) + '%';
+  }
+  elapsed = translate(realPosition, 'ms', 'playing');
+}
+
+function loadImage(index) {
+  if (index === lastIndex) return Promise.resolve(lastImage);
+  if (index === imageRequest?.index) return imageRequest.promise;
+  const image = new Image();
+  const file = localFrames?.get(frames[index].file.split('/').at(-1));
+  const objectUrl = file && URL.createObjectURL(file);
+  image.src = objectUrl ?? sources[index] ?? frames[index].file;
+  const promise = image.decode().then(() => image).finally(() => { if (objectUrl) URL.revokeObjectURL(objectUrl); });
+  imageRequest = { index, promise };
+  return promise;
+}
+
+function caption(lines, margin, fromBottom, fromRight) {
+  const fontSize = Math.max(11, Math.round(canvas.width / 54));
+  const lineHeight = Math.ceil(fontSize * 1.45);
+  ctx.font = '600 ' + fontSize + 'px system-ui';
+  ctx.textBaseline = 'top';
+  const width = Math.min(canvas.width - margin * 2, Math.max(...lines.map(line => ctx.measureText(line).width)) + 18);
+  const height = lineHeight * lines.length + 12;
+  const x = fromRight ? canvas.width - width - margin : margin;
+  const y = fromBottom ? canvas.height - height - margin : margin;
+  ctx.fillStyle = '#111d';
+  ctx.fillRect(x, y, width, height);
+  ctx.fillStyle = '#fff';
+  lines.forEach((line, i) => ctx.fillText(line, x + 9, y + 6 + i * lineHeight, Math.max(1, width - 18)));
+}
+
+function drawPointer(point, ring, fit, frame) {
+  if (!point) return;
+  const scale = (frame.scale ?? 1) * fit.scale;
+  ctx.save();
+  ctx.translate(fit.x + point.x * scale, fit.y + point.y * scale);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#101820';
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(0, 19);
+  ctx.lineTo(5, 14);
+  ctx.lineTo(10, 21);
+  ctx.lineTo(13, 19);
+  ctx.lineTo(9, 12);
+  ctx.lineTo(16, 12);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+  if (ring) {
+    ctx.save();
+    ctx.translate(fit.x + ring.point.x * scale, fit.y + ring.point.y * scale);
+    ctx.globalAlpha = 1 - ring.progress;
+    ctx.strokeStyle = '#42d3ff';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, 0, 8 + 20 * ring.progress, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+async function draw(time) {
+  const version = ++renderVersion;
+  const ms = translate(time, 'playing', 'ms');
+  const index = Math.max(0, lastAt(frames, ms));
+  const step = steps[lastAt(steps, ms)];
+  const action = actions[lastAt(actions, ms)];
+  const image = frames.length ? await loadImage(index) : null;
+  if (version !== renderVersion) return;
+  ctx.fillStyle = '#0c0d0e';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (image) {
+    lastImage = image;
+    lastIndex = index;
+    const scale = Math.min(canvas.width / image.width, canvas.height / image.height);
+    const x = (canvas.width - image.width * scale) / 2;
+    const y = (canvas.height - image.height * scale) / 2;
+    ctx.drawImage(image, x, y, image.width * scale, image.height * scale);
+    if (!data.live) {
+      const pointer = pointers[lastAt(pointers, ms)];
+      const click = clicks[lastAt(clicks, ms)];
+      const progress = click ? (time - translate(click.ms, 'ms', 'playing')) / 400 : 1;
+      drawPointer(pointer?.point, progress < 1 && { point: click.point, progress }, { x, y, scale }, frames[index]);
+    }
+  }
+  const margin = Math.min(12, canvas.width / 10);
+  if (step || action) caption([step?.title, action && (!step || action.ms >= step.ms) && (action.label || action.op)]
+    .filter(Boolean), margin, true, false);
+  if (step?.requests.length) {
+    const rows = step.requests.slice(0, Math.max(1, Math.min(6, Math.floor(canvas.height / 34))));
+    caption(rows.map(request => [request.method, request.url, request.status, request.purpose].filter(Boolean).join(' · ')),
+      margin, false, true);
+  }
+}
+
+function show() {
+  position.value = elapsed;
+  byId('time').textContent = clockText(elapsed) + ' / ' + clockText(duration());
+  const stepIndex = lastAt(steps, translate(elapsed, 'playing', 'ms'));
+  for (const [index, item] of [...byId('steps').children].entries()) {
+    item.firstChild.setAttribute('aria-current', index === stepIndex ? 'step' : 'false');
+  }
+  return draw(elapsed);
+}
+
+function pause() {
+  cancelAnimationFrame(playback);
+  playback = 0;
+  play.textContent = 'Play';
+}
+
+function displayError(error) {
+  pause();
+  notice.textContent = error.message;
+}
+
+function seek(value) {
+  elapsed = value;
+  void show().catch(displayError);
+}
+
+steps.forEach((step) => {
+  const item = document.createElement('li');
+  const button = document.createElement('button');
+  button.textContent = step.title;
+  button.addEventListener('click', () => { if (!exporting) { pause(); seek(translate(step.ms, 'ms', 'playing')); } });
+  item.append(button);
+  byId('steps').append(item);
+  marks.append(document.createElement('span'));
+});
+position.addEventListener('input', () => { pause(); seek(Number(position.value)); });
+skip.addEventListener('change', () => {
+  configureClock(translate(elapsed, 'playing', 'ms'));
+  seek(elapsed);
+});
+play.addEventListener('click', () => {
+  if (playback) return pause();
+  if (elapsed >= duration()) elapsed = 0;
+  let previous = performance.now();
+  play.textContent = 'Pause';
+  const tick = (at) => {
+    elapsed = Math.min(duration(), elapsed + (at - previous) * Number(speed.value));
+    previous = at;
+    void show().catch(displayError);
+    if (elapsed < duration()) playback = requestAnimationFrame(tick);
+    else pause();
+  };
+  playback = requestAnimationFrame(tick);
+});
+
+async function saveWebM() {
+  pause();
+  exporting = true;
+  for (const control of [save, play, position, speed, skip]) control.disabled = true;
+  notice.textContent = 'Saving WebM…';
+  let recorder;
+  let stream;
+  try {
+    await draw(0);
+    stream = canvas.captureStream(0);
+    const track = stream.getVideoTracks()[0];
+    recorder = new MediaRecorder(stream, { mimeType: 'video/webm' });
+    const chunks = [];
+    recorder.addEventListener('dataavailable', ({ data }) => { if (data.size) chunks.push(data); });
+    const completed = new Promise((resolve, reject) => {
+      recorder.addEventListener('stop', resolve, { once: true });
+      recorder.addEventListener('error', (event) => reject(event.error), { once: true });
+    });
+    completed.catch(() => {});
+    recorder.start(1000);
+    const started = performance.now();
+    for (let time = 0; time < duration(); time += interval) {
+      await draw(time);
+      track.requestFrame();
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, started + time + interval - performance.now())));
+      if (recorder.state !== 'recording') break;
+    }
+    if (recorder.state !== 'inactive') recorder.stop();
+    await completed;
+    const url = URL.createObjectURL(new Blob(chunks, { type: 'video/webm' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'recording.webm';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    notice.textContent = '';
+  } catch (error) {
+    if (recorder && recorder.state !== 'inactive') recorder.stop();
+    displayError(error);
+  } finally {
+    stream?.getTracks().forEach(track => track.stop());
+    exporting = false;
+    for (const control of [save, play, position, speed, skip]) control.disabled = false;
+    void show().catch(displayError);
+  }
+}
+
+save.addEventListener('click', () => {
+  if (sources.length || localFrames) return void saveWebM();
+  // Selecting the JPEGs grants the player access to encode frames from a local folder.
+  notice.textContent = 'Select the frames folder beside this player to save the WebM.';
+  byId('frame-files').click();
+});
+byId('frame-files').addEventListener('change', (event) => {
+  const files = new Map([...event.target.files].map(file => [file.name, file]));
+  if (!frames.every(frame => files.has(frame.file.split('/').at(-1)))) {
+    notice.textContent = 'Select the frames folder that came with this recording.';
+    return;
+  }
+  localFrames = files;
+  lastIndex = -1;
+  imageRequest = undefined;
+  canvas.width = canvas.width;
+  void saveWebM();
+});
+configureClock(0);
+if (frames.length) {
+  window.recordingPlayer = {
+    duration: duration(),
+    async jpeg(time) {
+      await draw(time);
+      return canvas.toDataURL('image/jpeg', 0.9).split(',')[1];
+    },
+  };
+  void show().catch(displayError);
+} else {
+  notice.textContent = 'This recording contains no frames.';
+  play.disabled = save.disabled = position.disabled = true;
+}
+</script>
+</body>
+</html>

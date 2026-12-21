@@ -5,8 +5,8 @@ export type DockState = Pick<SpaceSummary, 'control' | 'ownerConnected' | 'userR
 
 export const dockRevealMs = 2_000;
 
-export function dockVisibility(recording: boolean, revealed: boolean) {
-  return { hidden: recording && !revealed, recordingMark: recording && revealed };
+export function dockVisibility(recording: boolean, revealed: boolean, handoff = false) {
+  return { hidden: recording && !revealed && !handoff, recordingMark: recording && revealed && !handoff };
 }
 
 export const dockActions = ['Take over', 'Pause', 'Resume', 'Stop', 'Give back', 'Side panel', 'Dismiss'] as const;
