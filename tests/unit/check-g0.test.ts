@@ -10,12 +10,15 @@ import { g1E2eFiles, g1UnitFiles } from '../../scripts/g1-files.ts';
 import { g2E2eFiles, g2UnitFiles } from '../../scripts/g2-files.ts';
 import { g3E2eFiles, g3UnitFiles } from '../../scripts/g3-files.ts';
 import { ffmpegExportTest, ffmpegSkipReason, g4E2eFiles, g4UnitFiles } from '../../scripts/g4-files.ts';
+import { g5E2eFiles, g5UnitFiles, releaseWorkflowFile } from '../../scripts/g5-files.ts';
 
 const gate = fileURLToPath(new URL('../../scripts/check-g0.ts', import.meta.url));
 const smoke = 'tests/e2e/harness-smoke.test.ts';
 const g1Files = [...g1UnitFiles.keys(), ...g1E2eFiles, smoke];
 const g2Files = [...g2UnitFiles.keys(), ...g2E2eFiles];
 const g3Files = [...g3UnitFiles.keys(), ...g3E2eFiles];
+const g4Files = [...g4UnitFiles.keys(), ...g4E2eFiles];
+const g5Files = [...g5UnitFiles.keys(), ...g5E2eFiles];
 
 function fixture(t: TestContext) {
   const cwd = mkdtempSync(join(tmpdir(), 'check-g0-'));
@@ -157,7 +160,7 @@ test('G1 passes when all required files and the harness smoke test pass', (t) =>
 test('G0 with passes allowed accepts a feature failure that G1 rejects', (t) => {
   const { cases, run } = fixture(t);
   for (const file of g1Files) cases(file, `test('passes', () => {});`);
-  for (const file of [...g2Files, ...g3Files, ...g4UnitFiles.keys(), ...g4E2eFiles]) cases(file, `test('passes', () => {});`);
+  for (const file of [...g2Files, ...g3Files, ...g4Files, ...g5Files]) cases(file, `test('passes', () => {});`);
   cases('tests/e2e/isolation.test.ts', `
     test('space creation report', () => {
       throw Object.assign(new Error('INTERNAL: Not implemented in this build.'), { placeholderReply: true });
@@ -320,9 +323,9 @@ test('G3 requires its files and both prior gates, and only classifies explicit f
   for (const file of [...g4UnitFiles.keys(), ...g4E2eFiles]) assert.ok(!failing.output.includes(file));
 });
 
-test('the unit suite accepts planned G3 and G4 failures and rejects unrelated unit failures', (t) => {
+test('the unit suite accepts planned G3, G4 and G5 failures and rejects unrelated unit failures', (t) => {
   const { write, cases, run } = fixture(t);
-  for (const file of [...g1UnitFiles.keys(), ...g2UnitFiles.keys(), ...g3UnitFiles.keys(), ...g4UnitFiles.keys()]) {
+  for (const file of [...g1UnitFiles.keys(), ...g2UnitFiles.keys(), ...g3UnitFiles.keys(), ...g4UnitFiles.keys(), ...g5UnitFiles.keys()]) {
     cases(file, `test('passes', () => {});`);
   }
   cases('tests/unit/baseline.test.ts', `test('passes', () => {});`);
@@ -398,4 +401,39 @@ test('G4 includes the previous gates and permits only the ffmpeg export skip wit
   assert.match(failing.output, /unexpected skip.+harness error.+skipped/);
   assert.match(failing.output, /absent tool.+feature missing/);
   for (const phase of [1, 2, 3]) assert.match(failing.output, new RegExp(`G${phase} regression.+harness error`));
+});
+
+test('G5 requires every gate and classifies only the declared G5 imports and release workflow', (t) => {
+  const { cases, run } = fixture(t);
+  const files = [...g1Files, ...g2Files, ...g3Files, ...g4Files, ...g5Files];
+  for (const file of files) cases(file, `test('passes', () => {});`);
+
+  const unit = 'tests/unit/release-workflow.test.ts';
+  const e2e = 'tests/e2e/release-smoke.test.ts';
+  cases(unit, `
+    import { readFileSync } from 'node:fs';
+    import { resolve } from 'node:path';
+    test('version absent', () => import('../../shared/version.ts'));
+    test('workflow absent', () => readFileSync(resolve(${JSON.stringify(releaseWorkflowFile)})));
+  `);
+  cases(e2e, `
+    test('build absent', () => import('../../scripts/build-release.ts'));
+    test('smoke absent', () => import('../../scripts/smoke-release.ts'));
+    test('release layout unavailable', () => {
+      throw Object.assign(new Error('INTERNAL: Not implemented in this build.'), { missingFeature: 'release layout' });
+    });
+  `);
+  const planned = run('--allow-passes', unit, e2e);
+  assert.equal(planned.status, 0, planned.output);
+  for (const name of ['version absent', 'workflow absent', 'build absent', 'smoke absent', 'release layout unavailable']) {
+    assert.match(planned.output, new RegExp(`${name}.+feature missing`));
+  }
+  cases(g4Files[0], `test('G4 regression', () => assert.fail('unexpected'));`);
+  cases(e2e, `test('broken smoke helper', () => import('./smoke-helper.ts'));`);
+  const failing = run('--g5', '--retry-e2e');
+  assert.equal(failing.status, 1, failing.output);
+  for (const file of files) assert.ok(failing.output.includes(`| ${file} |`), file);
+  assert.match(failing.output, /workflow absent.+feature missing/);
+  assert.match(failing.output, /G4 regression.+harness error/);
+  assert.match(failing.output, /broken smoke helper.+harness error/);
 });

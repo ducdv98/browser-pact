@@ -10,9 +10,11 @@ import { g1E2eFiles, g1UnitFiles, harnessSmokeFile } from './g1-files.ts';
 import { g2E2eFiles, g2UnitFiles } from './g2-files.ts';
 import { g3E2eFiles, g3UnitFiles } from './g3-files.ts';
 import { ffmpegExportTest, ffmpegSkipReason, g4E2eFiles, g4UnitFiles } from './g4-files.ts';
+import { g5E2eFiles, g5E2eModules, g5UnitFiles, releaseWorkflowFile } from './g5-files.ts';
 
-const unitFiles = new Map([...g1UnitFiles, ...g2UnitFiles, ...g3UnitFiles, ...g4UnitFiles]);
-const e2eFiles = new Set([...g1E2eFiles, ...g2E2eFiles, ...g3E2eFiles, ...g4E2eFiles]);
+const earlierUnitModules = new Map([...g1UnitFiles, ...g2UnitFiles, ...g3UnitFiles, ...g4UnitFiles]);
+const unitFiles = new Set([...earlierUnitModules.keys(), ...g5UnitFiles.keys()]);
+const e2eFiles = new Set([...g1E2eFiles, ...g2E2eFiles, ...g3E2eFiles, ...g4E2eFiles, ...g5E2eFiles]);
 
 const placeholderBrokerAssertion = 'Not implemented in this build. The broker did not serve its socket.';
 
@@ -23,6 +25,7 @@ type TestError = Error & {
   signal?: string;
   placeholderReply?: boolean;
   missingFeature?: string;
+  path?: string;
 };
 type TestResult = Extract<TestEvent, { type: 'test:pass' | 'test:fail' }>;
 type Failure = {
@@ -41,8 +44,9 @@ function classify(file: string, name: string, runnerError: TestError, stderr: st
     return failure;
   }
 
-  const plannedModule = unitFiles.get(file);
-  if (plannedModule) {
+  const earlierModule = earlierUnitModules.get(file);
+  const plannedModules = g5UnitFiles.get(file) ?? g5E2eModules.get(file) ?? (earlierModule ? [earlierModule] : []);
+  for (const plannedModule of plannedModules) {
     const missing = `Cannot find module '${resolve(plannedModule)}'`;
     const esmMessage = `${missing} imported from ${resolve(file)}`;
     const requireMessage = `${missing}\nRequire stack:\n- ${resolve(file)}`;
@@ -55,10 +59,14 @@ function classify(file: string, name: string, runnerError: TestError, stderr: st
       return { ...failure, label: 'feature missing', detail: esmMessage };
     }
   }
+  if (file === 'tests/unit/release-workflow.test.ts' &&
+      error.code === 'ENOENT' && error.path === resolve(releaseWorkflowFile)) {
+    return { ...failure, label: 'feature missing' };
+  }
   const brokerAssertion = file === 'tests/unit/broker.test.ts' &&
     error.code === 'ERR_ASSERTION' && error.message === placeholderBrokerAssertion;
   const toolFailure = e2eFiles.has(file) && error.placeholderReply && isPlaceholderFailure(error);
-  const plannedFeatureFailure = (g3E2eFiles.has(file) || g4E2eFiles.has(file)) &&
+  const plannedFeatureFailure = (g3E2eFiles.has(file) || g4E2eFiles.has(file) || g5E2eFiles.has(file)) &&
     Boolean(error.missingFeature) && isPlaceholderFailure(error);
   const dockFailure = file === 'tests/unit/dock.test.ts' && isPlaceholderFailure(error) &&
     (error.missingFeature === 'clampDockPosition' || error.missingFeature === 'tuckFor');
@@ -132,6 +140,7 @@ const { values, positionals } = parseArgs({
     g2: { type: 'boolean' },
     g3: { type: 'boolean' },
     g4: { type: 'boolean' },
+    g5: { type: 'boolean' },
     'e2e-file': { type: 'string' },
     'g1-file': { type: 'string' },
     'retry-e2e': { type: 'boolean' },
@@ -139,11 +148,12 @@ const { values, positionals } = parseArgs({
 });
 const singleG1File = values['g1-file'];
 const singleE2eFile = singleG1File ?? values['e2e-file'];
-const gate = values.g4 ? 'g4' : values.g3 ? 'g3' : values.g2 ? 'g2' : values.g1 ? 'g1' : undefined;
+const gates = (['g1', 'g2', 'g3', 'g4', 'g5'] as const).filter((gate) => values[gate]);
+const gate = gates.at(-1);
 const strict = gate !== undefined || singleE2eFile !== undefined;
 const retryE2e = values['retry-e2e'];
 const allowPasses = strict || values['ci-unit'] || values['allow-passes'];
-if ([values.g1, values.g2, values.g3, values.g4, singleG1File !== undefined, values['e2e-file'] !== undefined]
+if ([...gates, singleG1File !== undefined, values['e2e-file'] !== undefined]
   .filter(Boolean).length > 1) throw new Error('Choose one gate');
 if (strict && (values['ci-unit'] || positionals.length)) {
   throw new Error(gate ? `--${gate} always runs the full gate` : 'Choose one e2e file');
@@ -156,14 +166,16 @@ if (singleE2eFile !== undefined && singleE2eFile !== harnessSmokeFile &&
 const allFiles = [...unitFiles.keys(), ...e2eFiles];
 const g1Files = [...g1UnitFiles.keys(), ...g1E2eFiles];
 const g2Files = [...g1Files, ...g2UnitFiles.keys(), ...g2E2eFiles];
+const g3Files = [...g2Files, ...g3UnitFiles.keys(), ...g3E2eFiles];
 const gateFiles = {
   g1: g1Files,
   g2: g2Files,
-  g3: [...g2Files, ...g3UnitFiles.keys(), ...g3E2eFiles],
-  g4: allFiles,
+  g3: g3Files,
+  g4: [...g3Files, ...g4UnitFiles.keys(), ...g4E2eFiles],
+  g5: allFiles,
 };
 const files = positionals.length ? [...new Set(positionals)] :
-  values['ci-unit'] ? [...unitFiles.keys()] : gateFiles[gate ?? 'g4'];
+  values['ci-unit'] ? [...unitFiles.keys()] : gateFiles[gate ?? 'g5'];
 for (const file of files) {
   if (!allFiles.includes(file)) throw new Error(`Unknown gate file: ${file}`);
 }
@@ -194,7 +206,7 @@ for (const file of checkedFiles) {
   }
   for (const { name, label, detail } of failures) {
     row(file, name, label, detail);
-    const plannedUnit = g3UnitFiles.has(file) || g4UnitFiles.has(file);
+    const plannedUnit = g3UnitFiles.has(file) || g4UnitFiles.has(file) || g5UnitFiles.has(file);
     if (strict || label === 'harness error' || (values['ci-unit'] && !plannedUnit)) process.exitCode = 1;
   }
 }

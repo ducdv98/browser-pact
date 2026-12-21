@@ -50,7 +50,7 @@ interface Harness {
   }>;
 }
 
-async function makeEnvironment(directory: string) {
+export async function makeEnvironment(directory: string) {
   const profile = join(directory, 'chrome-profile');
   const config = join(directory, 'config');
   const env = {
