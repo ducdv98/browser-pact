@@ -201,6 +201,13 @@ async function install(options: Options, context: InstallContext): Promise<Comma
     }
   }
   planRefusals(options, version);
+  if (options.mcpConfig && existsSync(join(context.checkout, '.mcp.json'))) {
+    try {
+      JSON.parse(readFileSync(join(context.checkout, '.mcp.json'), 'utf8'));
+    } catch {
+      throw new Refusal(`${join(context.checkout, '.mcp.json')} is not valid JSON; fix it and run the installer again.`);
+    }
+  }
 
   await ensureDirectory(home);
   const release = await acquireUpdateLock(home);

@@ -71,14 +71,6 @@ const switchingMessage = {
   message: 'browser-pact is installing an update and restarts in a few seconds. Retry then.',
 } as const;
 
-interface Agent {
-  socket: Socket;
-  agentKey: string;
-  agentName: string;
-  reconnectProof: string;
-  pending: Set<number>;
-}
-
 type NativeHandler = (message: Record<string, unknown>) => void;
 
 /** The link to the extension: the native messaging pipe, or a stand-in in tests. */

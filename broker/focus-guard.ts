@@ -39,11 +39,9 @@ export function createFocusGuard(options: FocusGuardOptions) {
 
   // Restores the Person's value only while the setting is still `strict`.
   async function restore(original: string | undefined) {
-    try {
-      if (original !== undefined && await read() === 'strict') await write(original);
-    } finally {
-      rmSync(record, { force: true });
-    }
+    // The record stays when the write fails, so the next Broker start repairs it.
+    if (original !== undefined && await read() === 'strict') await write(original);
+    rmSync(record, { force: true });
   }
 
   function end(): Promise<void> {

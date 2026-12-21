@@ -87,6 +87,8 @@ jobs:
         run: |
           node scripts/verify-release.mjs "$GITHUB_REF_NAME" release/browser-pact-*[0-9].tar.gz release/browser-pact-*.tar.gz.sigstore.json
       - name: Smoke-test in headless Chrome
+        env:
+          E2E_CHROME_NO_SANDBOX: '1'
         run: node scripts/smoke-release.mjs release/browser-pact-*[0-9].tar.gz
 
   publish:
