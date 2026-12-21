@@ -15,6 +15,7 @@
     "pretest:e2e": "npm run build",
     "test:e2e": "node scripts/e2e-ci.mjs",
     "test-site": "node test-site/server.ts",
+    "demo-shop": "node demo/shop/server.ts",
     "mcp": "node mcp/server.ts",
     "precheck:g0": "npm run build",
     "check:g0": "node scripts/check-g0.ts --allow-passes",
@@ -24,6 +25,8 @@
     "check:g2": "node scripts/check-g0.ts --g2 --retry-e2e",
     "precheck:g3": "npm run build",
     "check:g3": "node scripts/check-g0.ts --g3 --retry-e2e",
+    "precheck:g4": "npm run build",
+    "check:g4": "node scripts/check-g0.ts --g4 --retry-e2e",
     "check:tool-schemas": "node scripts/check-tool-schemas.ts",
     "generate:cdp-known-methods": "node scripts/cdp-protocol-diff.mjs --history",
     "check:cdp-known-methods": "node scripts/cdp-protocol-diff.mjs --check"

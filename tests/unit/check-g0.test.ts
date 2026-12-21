@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { g1E2eFiles, g1UnitFiles } from '../../scripts/g1-files.ts';
 import { g2E2eFiles, g2UnitFiles } from '../../scripts/g2-files.ts';
 import { g3E2eFiles, g3UnitFiles } from '../../scripts/g3-files.ts';
+import { ffmpegExportTest, ffmpegSkipReason, g4E2eFiles, g4UnitFiles } from '../../scripts/g4-files.ts';
 
 const gate = fileURLToPath(new URL('../../scripts/check-g0.ts', import.meta.url));
 const smoke = 'tests/e2e/harness-smoke.test.ts';
@@ -156,7 +157,7 @@ test('G1 passes when all required files and the harness smoke test pass', (t) =>
 test('G0 with passes allowed accepts a feature failure that G1 rejects', (t) => {
   const { cases, run } = fixture(t);
   for (const file of g1Files) cases(file, `test('passes', () => {});`);
-  for (const file of [...g2Files, ...g3Files]) cases(file, `test('passes', () => {});`);
+  for (const file of [...g2Files, ...g3Files, ...g4UnitFiles.keys(), ...g4E2eFiles]) cases(file, `test('passes', () => {});`);
   cases('tests/e2e/isolation.test.ts', `
     test('space creation report', () => {
       throw Object.assign(new Error('INTERNAL: Not implemented in this build.'), { placeholderReply: true });
@@ -316,20 +317,85 @@ test('G3 requires its files and both prior gates, and only classifies explicit f
   assert.match(failing.output, /unmarked failure.+harness error/);
   assert.match(failing.output, /G1 failure.+harness error/);
   assert.match(failing.output, /G2 failure.+harness error/);
+  for (const file of [...g4UnitFiles.keys(), ...g4E2eFiles]) assert.ok(!failing.output.includes(file));
 });
 
-test('the unit suite accepts planned G3 failures and rejects unrelated unit failures', (t) => {
+test('the unit suite accepts planned G3 and G4 failures and rejects unrelated unit failures', (t) => {
   const { write, cases, run } = fixture(t);
-  for (const file of [...g1UnitFiles.keys(), ...g2UnitFiles.keys(), ...g3UnitFiles.keys()]) {
+  for (const file of [...g1UnitFiles.keys(), ...g2UnitFiles.keys(), ...g3UnitFiles.keys(), ...g4UnitFiles.keys()]) {
     cases(file, `test('passes', () => {});`);
   }
   cases('tests/unit/baseline.test.ts', `test('passes', () => {});`);
   write('tests/unit/space-recovery.test.ts', "import '../../extension/src/background/recovery.ts';");
+  cases('tests/unit/run-sandbox.test.ts', `test('sandbox missing', () => import('../../mcp/run-sandbox.ts'));`);
   const planned = run('--ci-unit');
   assert.equal(planned.status, 0, planned.output);
   assert.match(planned.output, /space-recovery\.test\.ts.+feature missing/);
+  assert.match(planned.output, /sandbox missing.+feature missing/);
   cases('tests/unit/dock.test.ts', `test('existing Dock regression', () => assert.fail('wrong label'));`);
   const failing = run('--ci-unit');
   assert.equal(failing.status, 1, failing.output);
   assert.match(failing.output, /existing Dock regression.+harness error/);
+});
+
+test('G4 classifies all four planned modules and explicit e2e placeholders in G0', (t) => {
+  const { cases, run } = fixture(t);
+  assert.equal(g4UnitFiles.size, 4);
+  assert.equal(g4E2eFiles.size, 4);
+  for (const [file, planned] of g4UnitFiles) {
+    const path = relative(dirname(file), planned);
+    cases(file, `test('planned module', () => import(${JSON.stringify(path)}));`);
+  }
+  for (const file of g4E2eFiles) {
+    cases(file, `
+      test('planned feature', () => {
+        throw Object.assign(new Error('INTERNAL: Not implemented in this build.'), { missingFeature: 'G4 surface' });
+      });
+    `);
+  }
+  const files = [...g4UnitFiles.keys(), ...g4E2eFiles];
+  const classified = run('--allow-passes', ...files);
+  assert.equal(classified.status, 0, classified.output);
+  for (const file of files) {
+    const row = classified.output.split('\n').find((line) => line.startsWith(`| ${file} |`));
+    assert.match(row ?? '', /feature missing/);
+  }
+  cases('tests/unit/report.test.ts', `test('broken import', () => import('./missing-helper.ts'));`);
+  cases('tests/e2e/panel.test.ts', `test('failed setup', () => {
+    throw Object.assign(new Error('INTERNAL: Not implemented in this build.'),
+      { name: 'HarnessError', missingFeature: 'G4 surface' });
+  });`);
+  const broken = run('--allow-passes', ...files);
+  assert.equal(broken.status, 1, broken.output);
+  assert.match(broken.output, /broken import.+harness error/);
+  assert.match(broken.output, /failed setup.+harness error/);
+});
+
+test('G4 includes the previous gates and permits only the ffmpeg export skip with its reason', (t) => {
+  const { cases, run } = fixture(t);
+  const record = 'tests/e2e/record.test.ts';
+  const files = [...g1Files, ...g2Files, ...g3Files, ...g4UnitFiles.keys(), ...g4E2eFiles];
+  for (const file of files) cases(file, `test('passes', () => {});`);
+  cases(record, `
+    test('records and exports HTML', () => {});
+    test(${JSON.stringify(ffmpegExportTest)}, { skip: ${JSON.stringify(ffmpegSkipReason)} }, () => {});
+  `);
+
+  const passing = run('--g4', '--retry-e2e');
+  assert.equal(passing.status, 0, passing.output);
+  for (const file of files) assert.ok(passing.output.includes(`| ${file} | (file) | pass |`), file);
+  assert.ok(passing.output.includes(`| ${record} | ${ffmpegExportTest} | skip | ${ffmpegSkipReason} |`));
+
+  cases(record, `test('unexpected skip', { skip: ${JSON.stringify(ffmpegSkipReason)} }, () => {});`);
+  cases('tests/e2e/panel.test.ts', `test('absent tool', () => {
+    throw Object.assign(new Error('INTERNAL: Not implemented in this build.'), { placeholderReply: true });
+  });`);
+  for (const [phase, file] of [g1Files, g2Files, g3Files].map((files, index) => [index + 1, files[0]] as const)) {
+    cases(file, `test('G${phase} regression', () => assert.fail('regression'));`);
+  }
+  const failing = run('--g4');
+  assert.equal(failing.status, 1, failing.output);
+  assert.match(failing.output, /unexpected skip.+harness error.+skipped/);
+  assert.match(failing.output, /absent tool.+feature missing/);
+  for (const phase of [1, 2, 3]) assert.match(failing.output, new RegExp(`G${phase} regression.+harness error`));
 });

@@ -10,8 +10,9 @@ import { shardFiles } from './e2e-shard.mjs';
 import { g1E2eFiles, harnessSmokeFile } from './g1-files.ts';
 import { g2E2eFiles } from './g2-files.ts';
 import { g3E2eFiles } from './g3-files.ts';
+import { g4E2eFiles } from './g4-files.ts';
 
-const classifiedFiles = new Set([...g1E2eFiles, ...g2E2eFiles, ...g3E2eFiles]);
+const classifiedFiles = new Set([...g1E2eFiles, ...g2E2eFiles, ...g3E2eFiles, ...g4E2eFiles]);
 
 const gate = fileURLToPath(new URL('./check-g0.ts', import.meta.url));
 
@@ -51,6 +52,7 @@ const { values, positionals } = parseArgs({
     g1: { type: 'boolean', default: false },
     g2: { type: 'boolean', default: false },
     g3: { type: 'boolean', default: false },
+    g4: { type: 'boolean', default: false },
     retry: { type: 'boolean' },
     shard: { type: 'string', default: '1/1' },
     'write-timings': { type: 'string' },
@@ -62,7 +64,7 @@ const count = Number(shard?.[2]);
 if (!Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index < 1 || index > count) {
   throw new Error('--shard must specify a 1-based index and count, such as 1/3');
 }
-const selectedGates = /** @type {const} */ (['g1', 'g2', 'g3']).filter((name) => values[name]);
+const selectedGates = /** @type {const} */ (['g1', 'g2', 'g3', 'g4']).filter((name) => values[name]);
 const selectedGate = selectedGates[0];
 if (selectedGates.length > 1) throw new Error('Choose one gate');
 if (selectedGate && (values.g0 || positionals.length || count !== 1)) {
@@ -71,7 +73,8 @@ if (selectedGate && (values.g0 || positionals.length || count !== 1)) {
 const gateFiles = {
   g1: [...g1E2eFiles, harnessSmokeFile],
   g2: [...g1E2eFiles, ...g2E2eFiles, harnessSmokeFile],
-  g3: [...classifiedFiles, harnessSmokeFile],
+  g3: [...g1E2eFiles, ...g2E2eFiles, ...g3E2eFiles, harnessSmokeFile],
+  g4: [...classifiedFiles, harnessSmokeFile],
 };
 const available = selectedGate ? gateFiles[selectedGate] : globSync('tests/e2e/*.test.ts');
 if (values.g0) {

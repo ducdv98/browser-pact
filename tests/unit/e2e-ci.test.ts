@@ -180,3 +180,27 @@ test('G3 e2e retry treats missing features as failures and keeps the classificat
   assert.match(result.stdout, /harness-smoke\.test\.ts.+harness error.+missing/);
   assert.doesNotMatch(result.stdout, /unrelated\.test\.ts/);
 });
+
+test('G4 e2e retries include G1–G3 and classify G4 placeholders, while G3 excludes G4', (t) => {
+  const { addFile, run, visits } = fixture(t);
+  for (const name of ['isolation', 'preview-capture', 'overview', 'harness-smoke']) {
+    addFile(name, `test('passes', () => {});`);
+  }
+  addFile('panel', `test('panel absent', () => {
+    throw Object.assign(new Error('INTERNAL: Not implemented in this build.'), { missingFeature: 'Side panel' });
+  });`);
+
+  const previous = run(['--g3']);
+  assert.doesNotMatch(previous.stdout, /panel\.test\.ts/);
+  const current = run(['--g4', '--retry']);
+  assert.equal(current.status, 1, current.stdout + current.stderr);
+  assert.equal(current.stdout.match(/panel absent.+feature missing/g)?.length, 2);
+  for (const file of ['isolation', 'preview-capture', 'overview', 'harness-smoke']) {
+    assert.match(current.stdout, new RegExp(`Running tests/e2e/${file}\\.test\\.ts`));
+  }
+  assert.equal(readFileSync(visits, 'utf8').match(/^panel$/gm)?.length, 2);
+
+  const planned = run(['--g0', 'panel.test.ts']);
+  assert.equal(planned.status, 0, planned.stdout + planned.stderr);
+  assert.match(planned.stdout, /panel absent.+feature missing/);
+});

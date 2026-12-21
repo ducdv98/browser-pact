@@ -118,7 +118,7 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          packages=(libasound2t64 libgbm1 libgtk-3-0t64 libnss3)
+          packages=(ffmpeg libasound2t64 libgbm1 libgtk-3-0t64 libnss3)
           case "$E2E_DISPLAY_MODE" in
             openbox) packages+=(xvfb xauth openbox x11-utils) ;;
             xvfb) packages+=(xvfb xauth) ;;
@@ -134,6 +134,10 @@ jobs:
           fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends "${packages[@]}"
+      - name: Install ffmpeg on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: command -v ffmpeg || brew install ffmpeg
       - name: Install Chrome
         if: matrix.browser != 'brave'
         shell: bash

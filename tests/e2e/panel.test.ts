@@ -1,0 +1,191 @@
+// Panel hooks: panel-root, panel-empty, panel-repro, panel-network, panel-console, panel-controls,
+// panel-content (active view), copy-bug-report, save-as-evidence, network-url-filter,
+// network-type-filter (select: all, fetch-xhr, document), network-errors-only (checkbox),
+// network-row, network-detail, panel-pause, panel-resume, panel-take-over, panel-give-back,
+// panel-stop, recording-elapsed and stop-recording.
+import assert from 'node:assert/strict';
+import { globSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { waitFor } from './g1-tools.ts';
+import { clickAt, extensionWorker, focusWindow, hook, textAt } from './g3-tools.ts';
+import { changeFrame, openG4Page, requestByPath, stateFolder } from './g4-tools.ts';
+import type { G4Page } from './g4-tools.ts';
+import { withHarness } from './harness.ts';
+import type { Harness } from './g3-tools.ts';
+import { dockOn } from './person.ts';
+import { missingFeature } from './placeholder.ts';
+
+async function openPanel(harness: Harness, tab: G4Page) {
+  const fixture = harness.person.extension;
+  if (!await fixture.evaluate(`Boolean(document.querySelector('${hook('panel-root')}'))`)) missingFeature('Side panel');
+  // The harness already has a normal extension tab at this URL. Find the new native side panel.
+  const targets = () => harness.browser.send<{ targetInfos: { targetId: string; url: string }[] }>('Target.getTargets');
+  const known = new Set((await targets()).targetInfos.map(({ targetId }) => targetId));
+  await focusWindow(harness, tab.windowId);
+  await dockOn(tab.page).click('Side panel');
+  const url = `chrome-extension://${harness.extensionId}/panel.html`;
+  const target = await waitFor(async () => (await targets()).targetInfos.find(({ targetId, url: current }) =>
+    current === url && !known.has(targetId)), Boolean, 'The Dock should open a native side panel');
+  assert.ok(target);
+  const panel = await harness.browser.attach(target.targetId);
+  await waitFor(() => panel.evaluate(`Boolean(document.querySelector('${hook('panel-root')}'))`),
+    Boolean, 'The native panel should load its UI');
+  return url;
+}
+
+async function interactivePanel(harness: Harness, tab: G4Page) {
+  const url = await openPanel(harness, tab);
+  // CDP mouse input reaches extension tabs on every display mode. Mount the same
+  // page in the same window and restore the Space tab as the active data source.
+  const panelTab = await harness.person.openTab(tab.windowId, url);
+  const panel = await harness.person.connectTab(panelTab);
+  await waitFor(() => panel.evaluate(`Boolean(document.querySelector('${hook('panel-root')}'))`),
+    Boolean, 'The interactive panel should load its UI');
+  await harness.person.extension.evaluate(`chrome.tabs.update(${tab.tabId}, { active: true })`);
+  await waitFor(() => panel.evaluate(`Boolean(document.querySelector('${hook('panel-controls')}'))`),
+    Boolean, 'The panel should follow the active Space tab');
+  return panel;
+}
+
+test('shows the live Repro, Network and Console, copies Markdown and saves evidence', { timeout: 60_000 }, async () => {
+  await withHarness({}, async (harness) => {
+    const tab = await openG4Page(harness, 'Panel evidence', `${harness.urls.main}/input.html`);
+    const panel = await interactivePanel(harness, tab);
+    const click = (id: string) => clickAt(panel, hook(id));
+    const contents = () => textAt(panel, hook('panel-content'));
+    await tab.action('navigate', { reload: true });
+    await tab.report.start('Panel checkout report');
+    await tab.report.step('Submit the order');
+    await tab.page.evaluate(`(async () => {
+      console.warn('Panel cart warning');
+      setTimeout(() => { throw new Error('Panel cart exception'); }, 0);
+      await fetch('/order-api', {
+        method: 'POST',
+        headers: { authorization: 'Bearer panel-header-fixture', 'content-type': 'application/json' },
+        body: JSON.stringify({ item: 'kettle', token: 'panel-body-fixture' })
+      });
+      await fetch('/missing-panel-resource');
+    })()`);
+    const { closedStep } = await tab.report.step('Inspect the order');
+    await tab.report.note({ requestId: requestByPath(closedStep, '/order-api', 200), purpose: 'Saves the order',
+      fields: [{ name: 'saved', expected: 'true', actual: 'true' }] });
+    await tab.report.update({ hypothesis: 'The checkout may retry.' });
+    await click('panel-repro');
+    const repro = await waitFor(contents, (text) => /The checkout may retry/.test(text ?? ''), 'The report should update in the open panel');
+    assert.match(repro ?? '', /Submit the order[\s\S]*200[\s\S]*Saves the order/);
+    assert.match(repro ?? '', /\d+\s*ms/);
+    assert.match(repro ?? '', /saved[\s\S]*true/);
+
+    // Stub the clipboard at the browser boundary so the test works without a desktop clipboard.
+    await panel.evaluate(`Object.defineProperty(navigator.clipboard, 'writeText', {
+      value: async (text) => { globalThis.copiedReport = text; }
+    })`);
+    await click('copy-bug-report');
+    const { markdown } = await tab.report.get();
+    await waitFor(() => panel.evaluate('globalThis.copiedReport ?? null'), (value) => value === markdown, 'Copy the full Markdown draft');
+    await click('save-as-evidence');
+    const reports = join(stateFolder(harness), 'reports');
+    const bundles = async () => globSync('*/report.md', { cwd: reports });
+    const [bundle] = await waitFor(bundles, (files) => files.length === 1, 'Save as evidence exports the report');
+    assert.match(await readFile(join(reports, bundle), 'utf8'), /Panel checkout report/);
+
+    await click('panel-network');
+    const setFilter = (id: string, value: string) => panel.evaluate(`(() => {
+      const input = document.querySelector('${hook(id)}');
+      input.value = ${JSON.stringify(value)};
+      input.dispatchEvent(new Event(input instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
+    })()`);
+    const rows = () => panel.evaluate<string[]>(`Array.from(document.querySelectorAll('${hook('network-row')}'), row => row.innerText)`);
+    await setFilter('network-type-filter', 'fetch-xhr');
+    await setFilter('network-url-filter', 'order-api');
+    const [row] = await waitFor(rows, (items) => items.length === 1 && items[0].includes('/order-api'), 'Filter to the order request');
+    assert.match(row, /200/);
+    await click('network-row');
+    const details = await waitFor(() => textAt(panel, hook('network-detail')), (text) => /saved/.test(text ?? ''), 'Show the response body');
+    assert.match(details ?? '', /authorization/i);
+    assert.match(details ?? '', /redacted/i);
+    assert.match(details ?? '', /kettle/);
+    assert.doesNotMatch(details ?? '', /panel-(?:header|body)-fixture/);
+    await setFilter('network-url-filter', '');
+    await click('network-errors-only');
+    await waitFor(rows, (items) => items.length > 0 && items.every((item) => /404/.test(item)) &&
+      items.some((item) => item.includes('/missing-panel-resource')), 'List only error responses');
+    await click('network-errors-only');
+    await setFilter('network-type-filter', 'document');
+    await waitFor(rows, (items) => items.length > 0 && items.every((item) => item.includes('/input.html')), 'Filter to documents');
+
+    await click('panel-console');
+    await waitFor(contents, (text) => /Panel cart warning/.test(text ?? '') && /Panel cart exception/.test(text ?? ''),
+      'Show both console messages and exceptions');
+  });
+});
+
+test('Controls require trusted clicks and Stop recording saves the player', { timeout: 60_000 }, async () => {
+  await withHarness({}, async (harness) => {
+    const tab = await openG4Page(harness, 'Panel controls', `${harness.urls.main}/small-viewport.html`);
+    const panel = await interactivePanel(harness, tab);
+    const click = (id: string) => clickAt(panel, hook(id));
+    const untrusted = (id: string) => panel.evaluate(`document.querySelector('${hook(id)}').click()`);
+    const control = async () => (await tab.readSpace())?.control;
+    await click('panel-controls');
+    await untrusted('panel-pause');
+    assert.equal(await control(), 'AGENT_CONTROL');
+    await click('panel-pause');
+    await waitFor(control, (value) => value === 'AGENT_PAUSED', 'A trusted click pauses the Agent');
+    await click('panel-resume');
+    await waitFor(control, (value) => value === 'AGENT_CONTROL', 'Resume returns to Agent control');
+    await click('panel-take-over');
+    await waitFor(control, (value) => value === 'USER_CONTROL', 'Take over gives control to the Person');
+    await click('panel-give-back');
+    await waitFor(control, (value) => value === 'AGENT_CONTROL', 'Give back returns control to the Agent');
+
+    const { recording } = await tab.record.start();
+    await changeFrame(tab);
+    await waitFor(() => textAt(panel, hook('recording-elapsed')), (text) => /\d+:\d\d/.test(text ?? ''), 'Show recording elapsed time');
+    await untrusted('stop-recording');
+    assert.equal((await tab.record.status()).active, true);
+    await click('stop-recording');
+    await waitFor(() => tab.record.status(), ({ active }) => !active, 'Stop recording from the panel');
+    const recordings = join(stateFolder(harness), 'recordings');
+    const players = async () => globSync(`${recording}/**/recording.html`, { cwd: recordings });
+    const [player] = await waitFor(players, (files) => files.length === 1, 'Stopping from the panel exports HTML');
+    assert.match(await readFile(join(recordings, player), 'utf8'), /data:image\/jpeg;base64,/);
+    await click('panel-stop');
+    await waitFor(control, (value) => value === 'STOPPED', 'Stop ends the Agent task');
+  });
+});
+
+test('Alt+Shift+R targets the focused Space and the panel is empty outside a Space', async () => {
+  await withHarness({}, async (harness) => {
+    const tab = await openG4Page(harness, 'Panel shortcut', `${harness.urls.main}/small-viewport.html`);
+    await openPanel(harness, tab);
+    const worker = await extensionWorker(harness);
+    const command = await worker.evaluate<chrome.commands.Command | undefined>(
+      "chrome.commands.getAll().then(commands => commands.find(command => command.name === 'open-panel'))",
+    );
+    assert.ok(command, 'Chrome should register the open-panel command');
+    assert.equal(await worker.evaluate("chrome.runtime.getManifest().commands['open-panel'].suggested_key.default"), 'Alt+Shift+R');
+    // Chrome can reserve the accelerator on a runner. Deliver the browser command
+    // at the extension API boundary and observe native open requests.
+    await worker.evaluate(`globalThis.panelOpens = [];
+      chrome.sidePanel.open = async options => { globalThis.panelOpens.push(options); };`);
+    const dispatch = async (tabId: number) => worker.evaluate(
+      `chrome.tabs.get(${tabId}).then(tab => chrome.commands.onCommand.dispatch('open-panel', tab))`,
+    );
+    const opened = () => worker.evaluate<chrome.sidePanel.OpenOptions[]>('globalThis.panelOpens');
+    const outside = await harness.person.extension.evaluate<{ id: number; windowId: number }>('chrome.tabs.getCurrent()');
+    await focusWindow(harness, outside.windowId);
+    await dispatch(outside.id);
+    const empty = await waitFor(() => textAt(harness.person.extension, hook('panel-empty')), Boolean, 'Outside a Space the panel explains it is empty');
+    assert.match(empty ?? '', /nothing.*show|no.*space/i);
+    assert.equal(await textAt(harness.person.extension, hook('panel-content')), null);
+    assert.deepEqual(await opened(), []);
+    await focusWindow(harness, tab.windowId);
+    await dispatch(tab.tabId);
+    const [opener] = await waitFor(opened, (requests) => requests.length > 0, 'The shortcut opens near the focused Space tab');
+    assert.equal(opener.tabId, tab.tabId);
+    assert.equal((await opened()).length, 1, 'The outside tab should not open a panel');
+  });
+});
