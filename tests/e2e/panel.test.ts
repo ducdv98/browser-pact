@@ -56,8 +56,10 @@ test('shows the live Repro, Network and Console, copies Markdown and saves evide
     const click = (id: string) => clickAt(panel, hook(id));
     const contents = () => textAt(panel, hook('panel-content'));
     await tab.action('navigate', { reload: true });
+    await click('panel-repro');
     await tab.report.start('Panel checkout report');
     await tab.report.step('Submit the order');
+    await waitFor(contents, (text) => /Submit the order/.test(text ?? ''), 'Show the open report step');
     await tab.page.evaluate(`(async () => {
       console.warn('Panel cart warning');
       setTimeout(() => { throw new Error('Panel cart exception'); }, 0);
@@ -72,7 +74,6 @@ test('shows the live Repro, Network and Console, copies Markdown and saves evide
     await tab.report.note({ requestId: requestByPath(closedStep, '/order-api', 200), purpose: 'Saves the order',
       fields: [{ name: 'saved', expected: 'true', actual: 'true' }] });
     await tab.report.update({ hypothesis: 'The checkout may retry.' });
-    await click('panel-repro');
     const repro = await waitFor(contents, (text) => /The checkout may retry/.test(text ?? ''), 'The report should update in the open panel');
     assert.match(repro ?? '', /Submit the order[\s\S]*200[\s\S]*Saves the order/);
     assert.match(repro ?? '', /\d+\s*ms/);
@@ -141,13 +142,20 @@ test('Controls require trusted clicks and Stop recording saves the player', { ti
     await click('panel-give-back');
     await waitFor(control, (value) => value === 'AGENT_CONTROL', 'Give back returns control to the Agent');
 
+    const recordingControlsVisible = () => panel.evaluate<boolean>(
+      `document.querySelector('${hook('stop-recording')}')?.checkVisibility() ?? false`,
+    );
+    assert.equal(await recordingControlsVisible(), false);
     const { recording } = await tab.record.start();
     await changeFrame(tab);
-    await waitFor(() => textAt(panel, hook('recording-elapsed')), (text) => /\d+:\d\d/.test(text ?? ''), 'Show recording elapsed time');
+    const elapsed = () => textAt(panel, hook('recording-elapsed'));
+    const firstElapsed = await waitFor(elapsed, (text) => /\d+:\d\d/.test(text ?? ''), 'Show recording elapsed time');
+    await waitFor(elapsed, (text) => /\d+:\d\d/.test(text ?? '') && text !== firstElapsed, 'Advance the recording clock');
     await untrusted('stop-recording');
     assert.equal((await tab.record.status()).active, true);
     await click('stop-recording');
     await waitFor(() => tab.record.status(), ({ active }) => !active, 'Stop recording from the panel');
+    await waitFor(recordingControlsVisible, (visible) => !visible, 'Hide recording controls after stopping');
     const recordings = join(stateFolder(harness), 'recordings');
     const players = async () => globSync(`${recording}/**/recording.html`, { cwd: recordings });
     const [player] = await waitFor(players, (files) => files.length === 1, 'Stopping from the panel exports HTML');

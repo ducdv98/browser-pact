@@ -1,3 +1,5 @@
+import type { PanelAction, PanelRecording, PanelReport } from '../../../shared/protocol.ts';
+
 export const PANEL_PAGE = 'panel.html';
 export const PANEL_PORT = 'space-panel';
 
@@ -40,10 +42,13 @@ export type PanelState = {
   address: string;
   status: string;
   actions: PanelControl[];
+  report?: PanelReport;
+  recording?: PanelRecording | null;
 };
 
 export type PanelUpdate = { type: 'state'; state: PanelState | null; traffic?: PanelTraffic };
 export type PanelRequest =
   | { type: 'watch'; windowId: number }
   | { type: 'network-detail'; tabId: number; id: number }
+  | { type: 'evidence'; tabId: number; action: PanelAction }
   | { type: 'control'; tabId: number; action: PanelControl };

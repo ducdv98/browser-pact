@@ -1,7 +1,9 @@
+import type { PanelAction } from '../../../shared/protocol.ts';
 import { PANEL_PORT } from './messages.ts';
 import type { PanelControl, PanelRequest, PanelState, PanelTraffic, PanelUpdate } from './messages.ts';
 import { consoleView } from './console.ts';
 import { networkView } from './network.ts';
+import { renderRepro } from './repro.ts';
 
 const empty = document.getElementById('empty')!;
 const space = document.getElementById('space')!;
@@ -17,6 +19,14 @@ const views = new Map(tabs.map((tab) => [
 ]));
 const controls = views.get('controls')!;
 const status = controls.querySelector('#control-status')!;
+const recordingControls = controls.querySelector<HTMLElement>('#recording-controls')!;
+const elapsed = recordingControls.querySelector('output')!;
+const stopRecording = recordingControls.querySelector<HTMLButtonElement>('[data-testid="stop-recording"]')!;
+const repro = views.get('repro')!;
+const report = repro.querySelector('#repro-report')!;
+const clipboardStatus = repro.querySelector<HTMLElement>('#clipboard-status')!;
+const copyReport = repro.querySelector<HTMLButtonElement>('[data-testid="copy-bug-report"]')!;
+const saveReport = repro.querySelector<HTMLButtonElement>('[data-testid="save-as-evidence"]')!;
 const actions: PanelControl[] = ['take-over', 'pause', 'resume', 'give-back', 'stop'];
 const buttons = actions.map((action) => ({
   action, button: controls.querySelector<HTMLButtonElement>(`[data-testid="panel-${action}"]`)!,
@@ -25,6 +35,7 @@ const buttons = actions.map((action) => ({
 let selected: PanelTab = 'controls';
 let current: PanelState | null = null;
 let connection: chrome.runtime.Port;
+let recordingTimer: ReturnType<typeof setInterval> | undefined;
 const network = networkView(views.get('network')!, (id) => {
   if (!current) return;
   const request: PanelRequest = { type: 'network-detail', tabId: current.tabId, id };
@@ -51,9 +62,53 @@ for (const { action, button } of buttons) {
   });
 }
 
+copyReport.addEventListener('click', (event) => {
+  const draft = current?.report;
+  if (!event.isTrusted || !draft) return;
+  clipboardStatus.hidden = true;
+  void navigator.clipboard.writeText(draft.markdown).catch(() => {
+    if (current?.report?.markdown !== draft.markdown) return;
+    clipboardStatus.textContent = 'Could not copy the bug report.';
+    clipboardStatus.hidden = false;
+  });
+});
+
+function sendEvidence(action: PanelAction, event: MouseEvent) {
+  if (!event.isTrusted || !current) return;
+  if (action === 'save-report' ? !current.report : !current.recording) return;
+  const request: PanelRequest = { type: 'evidence', tabId: current.tabId, action };
+  connection.postMessage(request);
+}
+
+saveReport.addEventListener('click', (event) => sendEvidence('save-report', event));
+stopRecording.addEventListener('click', (event) => sendEvidence('stop-recording', event));
+
+function updateElapsed() {
+  const startedAt = current?.recording?.startedAt;
+  if (startedAt === undefined) {
+    elapsed.value = '';
+    return;
+  }
+  const seconds = Math.max(0, Math.floor((performance.timeOrigin + performance.now() - startedAt) / 1000));
+  elapsed.value = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
 function render(state: PanelState | null, traffic?: PanelTraffic) {
   const changedTab = state?.tabId !== current?.tabId;
+  const changedReport = changedTab || state?.report?.markdown !== current?.report?.markdown;
+  const changedRecording = state?.recording?.startedAt !== current?.recording?.startedAt;
   current = state;
+  if (changedReport) {
+    renderRepro(report, state?.report?.report);
+    clipboardStatus.hidden = true;
+  }
+  copyReport.disabled = saveReport.disabled = !state?.report;
+  if (changedRecording) {
+    clearInterval(recordingTimer);
+    recordingTimer = state?.recording ? setInterval(updateElapsed, 1000) : undefined;
+    recordingControls.hidden = !state?.recording;
+    updateElapsed();
+  }
   network.update(traffic?.network ?? [], traffic?.detail, changedTab);
   updateConsole(traffic?.console ?? []);
   empty.hidden = state !== null;

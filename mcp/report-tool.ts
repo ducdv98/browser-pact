@@ -6,7 +6,6 @@ import type { z } from 'zod';
 import { maskUrl } from '../shared/credential-mask.ts';
 import { resolveStateFolder } from '../shared/identity.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
-import type { JsonValue } from '../shared/protocol.ts';
 import { Blocks } from './blocks.ts';
 import { fail } from './engine.ts';
 import type { Engine, NetRecord, TabState } from './engine.ts';
@@ -196,7 +195,7 @@ export function createReportTool(engine: Engine, onTimelineChange?: (tabId: numb
     const report = state.draft.render(currentCapture(state));
     onTimelineChange?.(tabId);
     // Panel delivery is independent of the draft, including when the extension has just disconnected.
-    void broker.request('panel.report', { tabId, report: report as unknown as JsonValue }, 2_000).catch(() => undefined);
+    void broker.request('panel.report', { tabId, report }, 2_000).catch(() => undefined);
   }
 
   async function start(tabId: number, fields: ReportFields) {

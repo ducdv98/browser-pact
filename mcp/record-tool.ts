@@ -145,6 +145,7 @@ export function createRecordingTools(broker: BrokerClient, reportTimeline?: Repo
             }
             if (modeRequested && !entry.disconnected) {
               await broker.request('record.state', { tabId, mode: null }, 2000).catch(() => undefined);
+              await broker.request('panel.report', { tabId, recording: null }, 2000).catch(() => undefined);
             }
           };
           try {
@@ -170,6 +171,9 @@ export function createRecordingTools(broker: BrokerClient, reportTimeline?: Repo
     try {
       const status = await recorder.start({ live: args.live, maxMinutes: args.maxMinutes, signal });
       syncReport(tabId, entry);
+      if (status.active) {
+        await broker.request('panel.report', { tabId, recording: { startedAt } }, 2000).catch(() => undefined);
+      }
       return status;
     } catch (error) {
       if (entries.get(tabId) === entry) {

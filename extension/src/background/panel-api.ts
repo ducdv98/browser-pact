@@ -1,9 +1,10 @@
+import type { OperationArgs } from '../../../shared/protocol.ts';
 import { dockView } from '../dock.ts';
 import { hostAndPath } from '../overview/cards.ts';
 import { PANEL_PAGE, PANEL_PORT } from '../panel/messages.ts';
-import type { PanelControl, PanelRequest, PanelUpdate } from '../panel/messages.ts';
+import type { PanelControl, PanelRequest, PanelState, PanelUpdate } from '../panel/messages.ts';
 import type { PanelCapture } from './panel-capture.ts';
-import type { SpaceRegistry, SpaceTab } from './spaces.ts';
+import type { Agent, SpaceRegistry, SpaceTab } from './spaces.ts';
 
 const controlEvents = {
   'take-over': { type: 'HUMAN_TAKEOVER' },
@@ -24,9 +25,26 @@ function availableActions({ space: { summary } }: SpaceTab): PanelControl[] {
 
 export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknown>, capture: PanelCapture) {
   const panels = new Set<() => void>();
+  const evidence = new Map<SpaceTab, { owner: Agent; data: Pick<PanelState, 'report' | 'recording'> }>();
 
   function changed() {
+    for (const [tab, { owner }] of evidence) {
+      if (tab.lifetime.signal.aborted || registry.owner(tab.space) !== owner) evidence.delete(tab);
+    }
     for (const refresh of panels) refresh();
+  }
+
+  async function publish(agent: Agent, { tabId, report, recording }: OperationArgs['panel.report']) {
+    const tab = await registry.getTab(tabId, agent);
+    tab.lifetime.signal.throwIfAborted();
+    registry.requireOwner(tab.space, agent);
+    const previous = evidence.get(tab);
+    const data = previous?.owner === agent ? previous.data : {};
+    if (report !== undefined) data.report = report;
+    if (recording !== undefined) data.recording = recording;
+    evidence.set(tab, { owner: agent, data });
+    changed();
+    return { ok: true };
   }
 
   chrome.tabs.onActivated.addListener(changed);
@@ -78,6 +96,7 @@ export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknow
             address: tab.local ? '' : hostAndPath(tab.info.url),
             status: dockView(tab.space.summary).line1,
             actions: availableActions(tab),
+            ...evidence.get(tab)?.data,
           } : null,
           traffic: traffic?.snapshot(detailId),
         };
@@ -103,14 +122,22 @@ export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknow
         detailId = request.id;
         refresh();
       }
-      if (request?.type !== 'control') return;
+      if (request?.type !== 'control' && request?.type !== 'evidence') return;
       void activeTab().then((tab) => {
-        if (!panels.has(refresh) || !tab || tab.tabId !== request.tabId ||
-            !availableActions(tab).includes(request.action)) return;
-        registry.personControl(tab.space, controlEvents[request.action]);
+        if (!panels.has(refresh) || !tab || tab.tabId !== request.tabId) return;
+        if (request.type === 'control') {
+          if (availableActions(tab).includes(request.action)) registry.personControl(tab.space, controlEvents[request.action]);
+          return;
+        }
+        const saved = evidence.get(tab);
+        if (!saved) return;
+        const { action } = request;
+        if ((action === 'save-report' && saved.data.report) || (action === 'stop-recording' && saved.data.recording)) {
+          registry.emit(tab.space, { type: 'panel', tabId: tab.tabId, action }, saved.owner);
+        }
       }).catch(() => undefined);
     });
   });
 
-  return { changed };
+  return { changed, publish };
 }

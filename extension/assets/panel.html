@@ -30,6 +30,8 @@
         <button type="button" data-testid="copy-bug-report" disabled>Copy bug report</button>
         <button type="button" data-testid="save-as-evidence" disabled>Save as evidence</button>
       </div>
+      <p id="clipboard-status" role="status" hidden></p>
+      <div id="repro-report"><p>No repro report yet.</p></div>
     </section>
   </template>
 
@@ -67,7 +69,7 @@
       </div>
       <div id="recording-controls" hidden>
         <output data-testid="recording-elapsed" aria-label="Recording elapsed time"></output>
-        <button type="button" data-testid="stop-recording" class="destructive" disabled>Stop recording</button>
+        <button type="button" data-testid="stop-recording" class="destructive">Stop recording</button>
       </div>
     </section>
   </template>

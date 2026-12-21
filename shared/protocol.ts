@@ -39,6 +39,31 @@ export type ErrorCode = typeof ERROR_CODES[number];
 export type JsonValue = null | boolean | number | string | JsonObject | JsonValue[];
 export type JsonObject = { [key: string]: JsonValue };
 
+export type PanelReport = {
+  markdown: string;
+  report: {
+    title: string;
+    hypothesis: string;
+    attempts: { reproduced: number; total: number };
+    steps: {
+      title: string;
+      how?: string;
+      expect?: string;
+      actions: { op: string; detail: string }[];
+      notes: string[];
+      requests: { method: string; url: string; status: number | string; ms?: number; purpose?: string; count: number }[];
+      keyRequests: {
+        method: string;
+        url: string;
+        fields?: { name: string; expected?: string; actual?: string; note?: string }[];
+      }[];
+    }[];
+  };
+};
+
+export type PanelRecording = { startedAt: number };
+export type PanelAction = 'save-report' | 'stop-recording';
+
 export interface ProtocolError {
   code: ErrorCode;
   message: string;
@@ -151,7 +176,7 @@ export interface OperationArgs {
   'input.batch': TabIdArgs & { steps: InputStep[]; label?: string; deadlineMs?: number };
   screenshot: TabIdArgs & JsonObject;
   'record.state': TabIdArgs & { mode: 'live' | 'clean' | null; startedAt?: number };
-  'panel.report': TabIdArgs & { report?: JsonValue; recording?: JsonValue };
+  'panel.report': TabIdArgs & { report?: PanelReport; recording?: PanelRecording | null };
   'run.cancel': { runId: string };
 }
 
@@ -179,7 +204,7 @@ export type AgentEvent =
   | { type: 'debugger-detached'; tabId: number; reason: string }
   | { type: 'debugger-attached'; tabId: number }
   | { type: 'extension'; connected: boolean }
-  | { type: 'panel'; tabId: number; action: 'save-report' | 'stop-recording' };
+  | { type: 'panel'; tabId: number; action: PanelAction };
 
 export type ClientToBroker = Hello | Request;
 export type BrokerToClient = Welcome | Response

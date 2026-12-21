@@ -34,6 +34,18 @@ button[aria-pressed="true"] { background: var(--selected); color: var(--accent);
 button:disabled { opacity: .55; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .destructive { color: var(--danger); }
+#recording-controls { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
+#repro-report { overflow-wrap: anywhere; }
+#repro-report h2 { font-size: 1.1rem; }
+#repro-report h3 { font-size: 1rem; }
+#repro-report h4 { font-size: .9rem; }
+#repro-report table { width: 100%; margin-block: .65rem; border-collapse: collapse; }
+#repro-report th, #repro-report td {
+  padding: .3rem;
+  border-bottom: 1px solid var(--line);
+  text-align: start;
+  vertical-align: top;
+}
 .filters, .filters label { display: grid; gap: .35rem; }
 .filters .checkbox { display: flex; align-items: center; }
 

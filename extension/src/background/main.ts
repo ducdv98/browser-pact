@@ -118,6 +118,7 @@ async function operate(agent: Agent, request: BrokerRequest, queuedSignal?: Abor
     case 'input.batch': return tabs.inputBatch(agent, args, queuedSignal);
     case 'screenshot': return tabs.screenshot(agent, args, queuedSignal);
     case 'record.state': return recording.set(agent, args);
+    case 'panel.report': return panel.publish(agent, args);
     case 'downloads.list': {
       const space = registry.getSpace(args.spaceId, agent);
       registry.requireOwner(space, agent);
