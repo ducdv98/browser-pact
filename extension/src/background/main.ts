@@ -27,6 +27,8 @@ import { recordMode } from './record-mode.ts';
 import { registerPanel } from './panel-api.ts';
 import { PanelCapture } from './panel-capture.ts';
 import { registerPanelShortcut } from './panel-open.ts';
+import { createUpdatePreparation } from './update-prepare.ts';
+import { focusClient } from './focus-client.ts';
 
 const registry = new SpaceRegistry({
   send: (agentKey, event) => { if (port) send(port, { t: 'evt', agentKey, event }); },
@@ -52,6 +54,13 @@ debuggerSessions.downloadListener = (tab, params) => downloads.begin(tab, params
 const capture = new Capture(debuggerSessions, channel);
 const tabs = new TabOperations(registry, debuggerSessions, new InputGate(registry, debuggerSessions, channel), capture);
 let port: chrome.runtime.Port | undefined;
+let inFlight = 0;
+const updatePreparation = createUpdatePreparation({
+  now: Date.now,
+  isIdle: () => inFlight === 0 && ![...registry.liveSpaces()].some((space) => space.summary.owner !== null),
+  saveCheckpoint: () => checkpoint.saveNow(),
+});
+const updateInstalling = () => failure('EXTENSION_NOT_CONNECTED', 'browser-pact is preparing an update. Retry in a few seconds.');
 let retry: ReturnType<typeof setTimeout> | undefined;
 let retryDelay = 1_000;
 let cleaningUp = false;
@@ -85,6 +94,7 @@ function send(connection: chrome.runtime.Port, message: ExtensionToBroker) {
 function disconnected(connection: chrome.runtime.Port) {
   if (connection !== port) return;
   port = undefined;
+  focusClient.reset();
   overviewFeed.setBrokerConnected(false);
   connection.disconnect();
   cleaningUp = true;
@@ -109,7 +119,9 @@ async function operate(agent: Agent, request: BrokerRequest, queuedSignal?: Abor
       registry.requireOwner(space, agent);
       return registry.snapshot(space);
     }
-    case 'spaces.create': return registry.create(agent, args);
+    case 'spaces.create':
+      if (!updatePreparation.canAssignSpace()) throw updateInstalling();
+      return registry.create(agent, args);
     case 'tabs.close': return tabs.close(agent, args.tabId);
     case 'tabs.adopt': return tabs.adopt(agent, args.tabId);
     case 'tabs.activate': return tabs.activate(agent, args.tabId);
@@ -166,7 +178,9 @@ async function operate(agent: Agent, request: BrokerRequest, queuedSignal?: Abor
       if (summary.actionRequired) void notifyHandoff(summary.spaceId, summary.actionRequired);
       return summary;
     }
-    case 'space.claim': return registry.claim(args.spaceId, agent);
+    case 'space.claim':
+      if (!updatePreparation.canAssignSpace()) throw updateInstalling();
+      return registry.claim(args.spaceId, agent);
     case 'space.resume':
     case 'space.setStatus':
     case 'space.markError': {
@@ -197,6 +211,7 @@ async function operate(agent: Agent, request: BrokerRequest, queuedSignal?: Abor
 }
 
 async function handleRequest(connection: chrome.runtime.Port, request: BrokerRequest) {
+  inFlight += 1;
   try {
     const agent = registry.requireAgent(request.agentKey);
     const result = request.op === 'run.cancel'
@@ -205,6 +220,8 @@ async function handleRequest(connection: chrome.runtime.Port, request: BrokerReq
     send(connection, { t: 'res', id: request.id, ok: true, result });
   } catch (error) {
     send(connection, { t: 'res', id: request.id, ok: false, error: protocolError(checkedFailure(error)) });
+  } finally {
+    inFlight -= 1;
   }
 }
 
@@ -228,13 +245,34 @@ function connect() {
     switch (message.t) {
       case 'features':
         retryDelay = 1_000;
+        focusClient.configure(message, (reply) => send(connection, reply));
         overviewFeed.setBrokerConnected(true);
         break;
       case 'update':
-        overviewFeed.setUpdate(message.state);
+        overviewFeed.setUpdate({
+          state: message.state,
+          ...message.reason === undefined ? {} : { reason: message.reason },
+          ...message.version === undefined ? {} : { version: message.version },
+        });
         break;
       case 'agent':
         registry.updateAgent(message);
+        break;
+      case 'quietDone':
+        focusClient.quietDone(message.id, message.ok);
+        break;
+      case 'idle?':
+        send(connection, { t: 'idle', id: message.id, idle: updatePreparation.idle() });
+        break;
+      case 'prepare':
+        void updatePreparation.prepare().then((ok) => send(connection, { t: 'prepared', id: message.id, ok }));
+        break;
+      case 'unreserve':
+        updatePreparation.unreserve();
+        break;
+      case 'reload':
+        if (updatePreparation.reload()) chrome.runtime.reload();
+        else send(connection, { t: 'reloadDeclined', reason: 'The browser is busy.' });
         break;
       case 'req':
         void handleRequest(connection, message);

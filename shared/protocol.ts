@@ -115,12 +115,21 @@ export interface Hello {
   reconnectSecret?: string;
 }
 
+export interface UpdateStatus {
+  state: 'checking' | 'downloading' | 'waiting-for-idle' | 'switching' | 'off' | 'failed' | 'up-to-date';
+  reason?: string;
+  version?: string;
+}
+
 export interface Welcome {
   t: 'welcome';
   agentKey: string;
   extensionReady: boolean;
+  extensionVersion?: string | null;
   browser: BrowserIdentity;
   version: string;
+  protocol?: number;
+  update?: UpdateStatus;
 }
 
 export interface InputStep {
@@ -218,8 +227,8 @@ export type BrokerToClient = Welcome | Response
 type Liveness = { t: 'ping' | 'pong'; n: number };
 
 export type BrokerToExtension = Liveness | (Request & { agentKey: string })
-  | { t: 'features'; focusGuard: boolean }
-  | { t: 'update'; state: JsonObject }
+  | { t: 'features'; focusGuard: boolean; display?: 'x11' | 'wayland' | 'other' }
+  | ({ t: 'update' } & UpdateStatus)
   | { t: 'agent'; agentKey: string; agentName: string; connected: boolean; reconnectProof?: string }
   | { t: 'quietDone'; id: number; ok: boolean }
   | { t: 'idle?'; id: number }

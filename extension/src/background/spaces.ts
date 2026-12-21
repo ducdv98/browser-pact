@@ -8,6 +8,7 @@ import { failure, integer, string } from './failure.ts';
 import { interruptible, SpaceQueue } from './space-queue.ts';
 import { expireDormant, restoreSavedTabs } from './dormant.ts';
 import type { SavedSpace, SavedTab } from './checkpoint-model.ts';
+import { focusClient } from './focus-client.ts';
 
 export type Agent = Extract<BrokerToExtension, { t: 'agent' }>;
 type AgentControl = Extract<ControlEvent, { agent: string }>;
@@ -60,6 +61,7 @@ function spaceName(value: unknown) {
 }
 
 async function openWindow(url: string, focused = false) {
+  if (!focused) await focusClient.quietBeforeWindow();
   const options = { url, focused, type: 'normal' } as const;
   const lastFocused = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => undefined);
   const bounds = lastFocused?.state !== 'minimized' && lastFocused?.width && lastFocused.height

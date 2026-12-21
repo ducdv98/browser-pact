@@ -120,11 +120,10 @@ export async function verifyRelease(options: VerifyOptions) {
   const manifest = JSON.parse(manifestBytes.toString('utf8')) as ReleaseManifest;
   if (manifest.name !== PRODUCT_NAME || manifest.version !== version) fail('the manifest name or version does not match the tag');
   if (!Number.isInteger(manifest.protocol?.min) || !Number.isInteger(manifest.protocol?.max)) fail('the manifest has no protocol range');
-  files.delete('manifest.json');
   const listed = Object.keys(manifest.files ?? {});
-  if (listed.length !== files.size) fail('the manifest does not list every file');
+  if (listed.length !== files.size - 1) fail('the manifest does not list every file');
   for (const path of listed) {
-    const bytes = files.get(path);
+    const bytes = path === 'manifest.json' ? undefined : files.get(path);
     if (!bytes || sha256(bytes) !== manifest.files[path]) fail(`file ${path} does not match the manifest`);
   }
   return { manifest, files, entries };

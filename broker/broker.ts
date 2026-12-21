@@ -1,15 +1,25 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:net';
 import type { Socket } from 'node:net';
+import { homedir } from 'node:os';
 import packageInfo from '../package.json' with { type: 'json' };
+import { resolveStateFolder } from '../shared/identity.ts';
 import { PROTOCOL_VERSION } from '../shared/protocol.ts';
 import type {
   AgentEvent, BrokerToExtension, ExtensionToBroker, Operation, ProtocolError, Request,
 } from '../shared/protocol.ts';
 import { parentBrowser } from './browser.ts';
 import { MAX_LINE_BYTES, readClientLines, sendClient } from './client-io.ts';
+import { createFocusGuard, runCommand } from './focus-guard.ts';
+import type { FocusGuard } from './focus-guard.ts';
 import { jsonObject, parseMessage, readNative, sendNative } from './native-io.ts';
 import { brokerPaths, listenPrivately, loadToken } from './paths.ts';
+import { startWatchdogProcess, runUpdateWatchdog, realSleep } from './update-switch.ts';
+import { createUpdater } from './updater.ts';
+import { releasePolicy, verifyBundleWithTrustRoot } from './update-verify.ts';
+import { VERSION } from '../shared/version.ts';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const { version } = packageInfo;
 const operations = {
@@ -56,213 +66,366 @@ interface Agent {
   pending: Set<number>;
 }
 
-const agents = new Map<string, Agent>();
-const pending = new Map<number, { agent: Agent; clientId: number }>();
-const sockets = new Set<Socket>();
-const shutdown = new AbortController();
-const browser = parentBrowser();
-let token = '';
-let tokenBytes: Buffer;
-let extensionReady = false;
-let nextRequestId = 0;
+const switchingMessage = {
+  code: 'EXTENSION_NOT_CONNECTED',
+  message: 'browser-pact is installing an update and restarts in a few seconds. Retry then.',
+} as const;
 
-function log(message: string) {
-  process.stderr.write((token ? message.replaceAll(token, '<token>') : message) + '\n');
+interface Agent {
+  socket: Socket;
+  agentKey: string;
+  agentName: string;
+  reconnectProof: string;
+  pending: Set<number>;
 }
 
-function matchesToken(value: unknown) {
-  if (typeof value !== 'string') return false;
-  const candidate = Buffer.from(value);
-  return candidate.length === tokenBytes.length && timingSafeEqual(tokenBytes, candidate);
+type NativeHandler = (message: Record<string, unknown>) => void;
+
+/** The link to the extension: the native messaging pipe, or a stand-in in tests. */
+export interface NativeLink {
+  subscribe(handler: NativeHandler, invalidFrame?: () => void): () => void;
+  send(message: BrokerToExtension): boolean;
 }
 
-function reconnectProof(value: unknown) {
-  const secret = typeof value === 'string' && value.length === 43 &&
-    Buffer.from(value, 'base64url').toString('base64url') === value
-    ? value : randomBytes(32).toString('base64url');
-  return createHash('sha256').update(secret).digest('hex');
+export type BrokerUpdater = ReturnType<typeof createUpdater>;
+
+export interface BrokerOptions {
+  home?: string;
+  native?: NativeLink;
+  updater?: BrokerUpdater;
+  focusGuard?: FocusGuard;
+  /** Drive the updater from a timer. Tests call tick themselves. */
+  tickMs?: number;
+  /** Fail the process on a fatal error instead of only stopping. */
+  standalone?: boolean;
 }
 
-function rejectHello(socket: Socket, error: ProtocolError) {
-  sendClient(socket, { t: 'bye', error });
-  socket.end();
-}
+const stdioLink: NativeLink = {
+  subscribe(handler, invalidFrame = () => {}) {
+    readNative(handler, invalidFrame);
+    return () => {};
+  },
+  send: sendNative,
+};
 
-function announceAgent(agent: Agent, connected: boolean) {
-  const { agentKey, agentName, reconnectProof } = agent;
-  const announcement: BrokerToExtension = { t: 'agent', agentKey, agentName, connected };
-  if (connected) announcement.reconnectProof = reconnectProof;
-  sendNative(announcement);
-}
-
-function authenticate(socket: Socket, message: Record<string, unknown> | undefined): Agent | undefined {
-  if (message?.t !== 'hello' || !matchesToken(message.token)) {
-    rejectHello(socket, invalidToken);
-    return;
+function minimumProtocol(home: string) {
+  try {
+    const manifest = JSON.parse(readFileSync(join(home, 'current/manifest.json'), 'utf8'));
+    const minimum = manifest?.protocol?.min;
+    if (Number.isInteger(minimum)) return Math.min(PROTOCOL_VERSION, Math.max(PROTOCOL_VERSION - 1, minimum));
+  } catch {
+    // A development layout has no manifest.
   }
-  if (message.protocol !== PROTOCOL_VERSION && message.protocol !== PROTOCOL_VERSION - 1) {
-    const requested = typeof message.protocol === 'number' ? message.protocol : 'unknown';
-    rejectHello(socket, {
-      code: 'BAD_REQUEST',
-      message: `Protocol ${requested} unsupported; broker ${version} speaks ${PROTOCOL_VERSION}. Restart the agent session.`,
+  return PROTOCOL_VERSION - 1;
+}
+
+export async function startBroker(options: BrokerOptions = {}): Promise<{ close(): Promise<void> }> {
+  const native = options.native ?? stdioLink;
+  const { updater, focusGuard } = options;
+  const agents = new Map<string, Agent>();
+  const pending = new Map<number, { agent: Agent; clientId: number }>();
+  const sockets = new Set<Socket>();
+  const shutdown = new AbortController();
+  const browser = parentBrowser();
+  const nativeHandlers = new Set<NativeHandler>();
+  let token = '';
+  let tokenBytes: Buffer;
+  let extensionReady = false;
+  let extensionInfo: { version: string; layout: 'dev' | 'release' } | undefined;
+  let switching = false;
+  let nextRequestId = 0;
+  let minimum = PROTOCOL_VERSION - 1;
+  let unsubscribe = () => {};
+  let ticker: ReturnType<typeof setInterval> | undefined;
+  let closed: Promise<void> | undefined;
+
+  const sendNativeMessage = (message: BrokerToExtension) => native.send(message);
+
+  function log(message: string) {
+    process.stderr.write((token ? message.replaceAll(token, '<token>') : message) + '\n');
+  }
+
+  function matchesToken(value: unknown) {
+    if (typeof value !== 'string') return false;
+    const candidate = Buffer.from(value);
+    return candidate.length === tokenBytes.length && timingSafeEqual(tokenBytes, candidate);
+  }
+
+  function reconnectProof(value: unknown) {
+    const secret = typeof value === 'string' && value.length === 43 &&
+      Buffer.from(value, 'base64url').toString('base64url') === value
+      ? value : randomBytes(32).toString('base64url');
+    return createHash('sha256').update(secret).digest('hex');
+  }
+
+  function rejectHello(socket: Socket, error: ProtocolError) {
+    sendClient(socket, { t: 'bye', error });
+    socket.end();
+  }
+
+  function announceAgent(agent: Agent, connected: boolean) {
+    const { agentKey, agentName, reconnectProof } = agent;
+    const announcement: BrokerToExtension = { t: 'agent', agentKey, agentName, connected };
+    if (connected) announcement.reconnectProof = reconnectProof;
+    sendNativeMessage(announcement);
+  }
+
+  function authenticate(socket: Socket, message: Record<string, unknown> | undefined): Agent | undefined {
+    if (message?.t !== 'hello' || !matchesToken(message.token)) {
+      rejectHello(socket, invalidToken);
+      return;
+    }
+    if (typeof message.protocol !== 'number' || message.protocol > PROTOCOL_VERSION || message.protocol < minimum) {
+      const requested = typeof message.protocol === 'number' ? message.protocol : 'unknown';
+      rejectHello(socket, {
+        code: 'BAD_REQUEST',
+        message: `Protocol ${requested} unsupported; broker ${version} speaks ${PROTOCOL_VERSION}. Restart the agent session.`,
+      });
+      return;
+    }
+
+    const { agentKey } = message;
+    if (typeof agentKey !== 'string' || agentKey.length < 8 || agentKey.length > 64 || /[^\w-]/.test(agentKey)) {
+      rejectHello(socket, { code: 'BAD_REQUEST', message: 'Invalid agentKey.' });
+      return;
+    }
+    if (agents.has(agentKey)) {
+      rejectHello(socket, { code: 'UNAUTHORIZED', message: 'This agentKey is already connected.' });
+      return;
+    }
+    const agentName = typeof message.agentName === 'string'
+      ? message.agentName.replace(/[^\w .:@#()-]/g, '').slice(0, 64)
+      : '';
+    const agent: Agent = {
+      socket, agentKey, agentName: agentName || 'agent',
+      reconnectProof: reconnectProof(message.reconnectSecret), pending: new Set(),
+    };
+    agents.set(agentKey, agent);
+    sendClient(socket, {
+      t: 'welcome', agentKey, extensionReady, extensionVersion: extensionInfo?.version ?? null, browser, version,
+      protocol: message.protocol, update: updater?.status(),
     });
-    return;
+    if (extensionReady) announceAgent(agent, true);
+    return agent;
   }
 
-  const { agentKey } = message;
-  if (typeof agentKey !== 'string' || agentKey.length < 8 || agentKey.length > 64 || /[^\w-]/.test(agentKey)) {
-    rejectHello(socket, { code: 'BAD_REQUEST', message: 'Invalid agentKey.' });
-    return;
-  }
-  if (agents.has(agentKey)) {
-    rejectHello(socket, { code: 'UNAUTHORIZED', message: 'This agentKey is already connected.' });
-    return;
-  }
-  const agentName = typeof message.agentName === 'string'
-    ? message.agentName.replace(/[^\w .:@#()-]/g, '').slice(0, 64)
-    : '';
-  const agent: Agent = {
-    socket, agentKey, agentName: agentName || 'agent',
-    reconnectProof: reconnectProof(message.reconnectSecret), pending: new Set(),
-  };
-  agents.set(agentKey, agent);
-  sendClient(socket, { t: 'welcome', agentKey, extensionReady, browser, version });
-  if (extensionReady) announceAgent(agent, true);
-  return agent;
-}
+  function handleRequest(agent: Agent, message: Record<string, unknown> | undefined, oversized: boolean) {
+    const clientId = typeof message?.id === 'number' && Number.isSafeInteger(message.id)
+      ? message.id : undefined;
+    const fail = (error: ProtocolError) =>
+      sendClient(agent.socket, { t: 'res', id: clientId ?? 0, ok: false, error });
 
-function handleRequest(agent: Agent, message: Record<string, unknown> | undefined, oversized: boolean) {
-  const clientId = typeof message?.id === 'number' && Number.isSafeInteger(message.id)
-    ? message.id : undefined;
-  const fail = (error: ProtocolError) =>
-    sendClient(agent.socket, { t: 'res', id: clientId ?? 0, ok: false, error });
-
-  if (oversized) return fail(requestTooLarge);
-  if (message?.t !== 'req' || clientId === undefined || !jsonObject(message.args)) {
-    return fail({ code: 'BAD_REQUEST', message: 'Invalid request.' });
-  }
-  if (typeof message.op !== 'string' || !Object.hasOwn(operations, message.op)) {
-    return fail({ code: 'BAD_REQUEST', message: 'Unknown operation.' });
-  }
-  if (!extensionReady) return fail(extensionUnavailable);
-
-  // The extension validates operation arguments and decides whether the request may run.
-  const request = { t: 'req', id: ++nextRequestId, op: message.op, args: message.args } as Request;
-  if (!sendNative({ ...request, agentKey: agent.agentKey })) return fail(requestTooLarge);
-  pending.set(request.id, { agent, clientId });
-  agent.pending.add(request.id);
-}
-
-function broadcast(event: AgentEvent) {
-  for (const { socket } of agents.values()) sendClient(socket, { t: 'evt', event });
-}
-
-function receiveNative(message: Record<string, unknown>) {
-  if (message.t === 'ready' && typeof message.extensionVersion === 'string' &&
-      Number.isSafeInteger(message.protocol) && (message.layout === 'dev' || message.layout === 'release')) {
-    sendNative({ t: 'features', focusGuard: false });
-    for (const agent of agents.values()) announceAgent(agent, true);
-    if (!extensionReady) {
-      extensionReady = true;
-      broadcast({ type: 'extension', connected: true });
+    if (oversized) return fail(requestTooLarge);
+    if (message?.t !== 'req' || clientId === undefined || !jsonObject(message.args)) {
+      return fail({ code: 'BAD_REQUEST', message: 'Invalid request.' });
     }
-    return;
+    if (typeof message.op !== 'string' || !Object.hasOwn(operations, message.op)) {
+      return fail({ code: 'BAD_REQUEST', message: 'Unknown operation.' });
+    }
+    if (switching) return fail(switchingMessage);
+    if (!extensionReady) return fail(extensionUnavailable);
+
+    // The extension validates operation arguments and decides whether the request may run.
+    const request = { t: 'req', id: ++nextRequestId, op: message.op, args: message.args } as Request;
+    if (!sendNativeMessage({ ...request, agentKey: agent.agentKey })) return fail(requestTooLarge);
+    pending.set(request.id, { agent, clientId });
+    agent.pending.add(request.id);
   }
-  if (!extensionReady) return;
-  if (message.t === 'ping' && typeof message.n === 'number') {
-    sendNative({ t: 'pong', n: message.n });
-  } else if (message.t === 'res' && typeof message.id === 'number' &&
-      (message.ok === true || (message.ok === false && jsonObject(message.error)))) {
-    const reply = message as Extract<ExtensionToBroker, { t: 'res' }>;
-    const request = pending.get(reply.id);
-    if (!request) return;
-    pending.delete(reply.id);
-    request.agent.pending.delete(reply.id);
-    sendClient(request.agent.socket, reply.ok
-      ? { t: 'res', id: request.clientId, ok: true, result: reply.result }
-      : { t: 'res', id: request.clientId, ok: false, error: reply.error });
-  } else if (message.t === 'evt' && jsonObject(message.event)) {
-    const event = message.event as AgentEvent;
-    if (message.agentKey === null) broadcast(event);
-    if (typeof message.agentKey === 'string') {
-      const agent = agents.get(message.agentKey);
-      if (agent) sendClient(agent.socket, { t: 'evt', event });
+
+  function broadcast(event: AgentEvent) {
+    for (const { socket } of agents.values()) sendClient(socket, { t: 'evt', event });
+  }
+
+  function receiveNative(message: Record<string, unknown>) {
+    for (const handler of nativeHandlers) handler(message);
+    if (message.t === 'ready' && typeof message.extensionVersion === 'string' &&
+        Number.isSafeInteger(message.protocol) && (message.layout === 'dev' || message.layout === 'release')) {
+      extensionInfo = { version: message.extensionVersion, layout: message.layout };
+      sendNativeMessage({
+        t: 'features', focusGuard: focusGuard?.available ?? false,
+        display: process.platform !== 'linux' ? 'other'
+          : process.env.XDG_SESSION_TYPE === 'x11' ? 'x11' : process.env.XDG_SESSION_TYPE === 'wayland' ? 'wayland' : 'other',
+      });
+      for (const agent of agents.values()) announceAgent(agent, true);
+      if (!extensionReady) {
+        extensionReady = true;
+        broadcast({ type: 'extension', connected: true });
+      }
+      updater?.extensionReady();
+      return;
+    }
+    if (!extensionReady) return;
+    if (message.t === 'ping' && typeof message.n === 'number') {
+      sendNativeMessage({ t: 'pong', n: message.n });
+    } else if (message.t === 'quiet' && typeof message.id === 'number' && typeof message.ms === 'number') {
+      // Only the extension link reaches here; Agents have no way to send `quiet`.
+      const id = message.id;
+      const expires = typeof message.expires === 'number' ? message.expires : undefined;
+      void (focusGuard?.quiet({ id, ms: message.ms, expires }) ?? Promise.resolve(false))
+        .then((ok) => sendNativeMessage({ t: 'quietDone', id, ok }), () => sendNativeMessage({ t: 'quietDone', id, ok: false }));
+    } else if (message.t === 'quietRelease' && typeof message.id === 'number') {
+      void focusGuard?.release(message.id);
+    } else if (message.t === 'res' && typeof message.id === 'number' &&
+        (message.ok === true || (message.ok === false && jsonObject(message.error)))) {
+      const reply = message as Extract<ExtensionToBroker, { t: 'res' }>;
+      const request = pending.get(reply.id);
+      if (!request) return;
+      pending.delete(reply.id);
+      request.agent.pending.delete(reply.id);
+      sendClient(request.agent.socket, reply.ok
+        ? { t: 'res', id: request.clientId, ok: true, result: reply.result }
+        : { t: 'res', id: request.clientId, ok: false, error: reply.error });
+    } else if (message.t === 'evt' && jsonObject(message.event)) {
+      const event = message.event as AgentEvent;
+      if (message.agentKey === null) broadcast(event);
+      if (typeof message.agentKey === 'string') {
+        const agent = agents.get(message.agentKey);
+        if (agent) sendClient(agent.socket, { t: 'evt', event });
+      }
     }
   }
-}
 
-const server = createServer((socket) => {
-  if (shutdown.signal.aborted) {
-    socket.destroy();
-    return;
-  }
-  sockets.add(socket);
-  let agent: Agent | undefined;
-  const deadline = setTimeout(() => socket.destroy(), 5_000);
-  socket.on('error', () => socket.destroy());
-  socket.once('close', () => {
-    clearTimeout(deadline);
-    sockets.delete(socket);
-    if (!agent) return;
-    agents.delete(agent.agentKey);
-    for (const id of agent.pending) pending.delete(id);
-    if (extensionReady) announceAgent(agent, false);
+  const server = createServer((socket) => {
+    if (shutdown.signal.aborted) {
+      socket.destroy();
+      return;
+    }
+    sockets.add(socket);
+    let agent: Agent | undefined;
+    const deadline = setTimeout(() => socket.destroy(), 5_000);
+    socket.on('error', () => socket.destroy());
+    socket.once('close', () => {
+      clearTimeout(deadline);
+      sockets.delete(socket);
+      if (!agent) return;
+      agents.delete(agent.agentKey);
+      for (const id of agent.pending) pending.delete(id);
+      if (extensionReady) announceAgent(agent, false);
+    });
+    readClientLines(socket, (line) => {
+      const oversized = line.length > MAX_LINE_BYTES;
+      if (agent) handleRequest(agent, parseMessage(line), oversized);
+      else if (oversized) rejectHello(socket, requestTooLarge);
+      else {
+        agent = authenticate(socket, parseMessage(line));
+        if (agent) clearTimeout(deadline);
+      }
+    });
   });
-  readClientLines(socket, (line) => {
-    const oversized = line.length > MAX_LINE_BYTES;
-    if (agent) handleRequest(agent, parseMessage(line), oversized);
-    else if (oversized) rejectHello(socket, requestTooLarge);
-    else {
-      agent = authenticate(socket, parseMessage(line));
-      if (agent) clearTimeout(deadline);
+
+  function stop(): Promise<void> {
+    if (closed) return closed;
+    shutdown.abort();
+    extensionReady = false;
+    clearInterval(ticker);
+    unsubscribe();
+    broadcast({ type: 'extension', connected: false });
+    if (options.native === undefined) {
+      process.stdin.destroy();
+      process.stdout.destroy();
     }
-  });
-});
+    const finished = new Promise<void>((resolve) => {
+      if (server.listening) server.close(() => resolve());
+      else resolve();
+    });
+    for (const socket of sockets) socket.destroySoon();
+    setTimeout(() => {
+      for (const socket of sockets) socket.destroy();
+    }, 500).unref();
+    closed = Promise.all([finished, focusGuard?.close()]).then(() => {});
+    return closed;
+  }
 
-function stop() {
-  if (shutdown.signal.aborted) return;
-  shutdown.abort();
-  extensionReady = false;
-  broadcast({ type: 'extension', connected: false });
-  process.stdin.destroy();
-  process.stdout.destroy();
-  if (server.listening) server.close();
-  for (const socket of sockets) socket.destroySoon();
-  setTimeout(() => {
-    for (const socket of sockets) socket.destroy();
-  }, 500).unref();
-}
+  function fail(error: unknown) {
+    if (shutdown.signal.aborted) return;
+    if (options.standalone) process.exitCode = 1;
+    log(error instanceof Error ? error.message : 'The Broker failed.');
+    void stop();
+  }
 
-function fail(error: unknown) {
-  if (shutdown.signal.aborted) return;
-  process.exitCode = 1;
-  log(error instanceof Error ? error.message : 'The Broker failed.');
-  stop();
-}
-
-async function start() {
   process.umask(0o077);
-  const paths = brokerPaths();
+  const paths = brokerPaths(options.home);
   token = loadToken(paths.home);
   tokenBytes = Buffer.from(token);
+  minimum = minimumProtocol(paths.home);
+  await focusGuard?.repair();
   const serving = await listenPrivately(server, paths, shutdown.signal);
   if (shutdown.signal.aborted) {
     if (server.listening) server.close();
-    return;
+    return { close: stop };
   }
   if (!serving) {
     log('Another browser owns the Broker socket.');
-    process.stdin.resume();
-    return;
+    if (options.native === undefined) process.stdin.resume();
+    return { close: stop };
   }
   server.on('error', fail);
-  readNative(receiveNative, () => fail(new Error('Invalid native message frame.')));
+  unsubscribe = native.subscribe(receiveNative, () => fail(new Error('Invalid native message frame.')));
+  if (updater) {
+    const detach = updater.attach({
+      send: (message) => sendNativeMessage(message as BrokerToExtension),
+      extension: () => extensionReady ? extensionInfo : undefined,
+      busy: () => pending.size > 0,
+      setSwitching(on) { switching = on; },
+      onNative(handler) {
+        nativeHandlers.add(handler);
+        return () => nativeHandlers.delete(handler);
+      },
+    });
+    const release = unsubscribe;
+    unsubscribe = () => { detach(); release(); };
+    if (options.tickMs) {
+      ticker = setInterval(() => void updater.tick(), options.tickMs);
+      ticker.unref();
+    }
+  }
   log('Broker ready');
+  return { close: stop };
 }
 
-process.stdin.once('end', stop);
-process.stdin.on('error', stop);
-process.stdout.on('error', stop);
-process.once('SIGINT', stop);
-process.once('SIGTERM', stop);
-await start().catch(fail);
+function productionUpdater(home: string) {
+  return createUpdater({
+    home, version: VERSION, nodeVersion: process.versions.node, now: Date.now,
+    policy: releasePolicy, fetch, verifyBundle: verifyBundleWithTrustRoot, log: (message) => process.stderr.write(message + '\n'),
+    startWatchdog: () => startWatchdogProcess({ home, brokerPath: join(home, 'versions', VERSION, 'broker.mjs') }),
+  });
+}
+
+async function main() {
+  const home = resolveStateFolder(homedir(), process.env);
+  if (process.argv.includes('--watchdog')) {
+    await runUpdateWatchdog({
+      home, now: Date.now, sleep: realSleep, ready: () => process.stdout.write('watchdog ready\n'),
+    });
+    return;
+  }
+  const broker = await startBroker({
+    home,
+    standalone: true,
+    updater: productionUpdater(home),
+    tickMs: 5_000,
+    focusGuard: createFocusGuard({
+      home, platform: process.platform, env: process.env, now: Date.now, run: runCommand,
+      enabled: (() => {
+        try {
+          return JSON.parse(readFileSync(join(home, 'settings.json'), 'utf8')).gnomeFocusGuard !== false;
+        } catch {
+          return true;
+        }
+      })(),
+    }),
+  });
+  const stop = () => void broker.close();
+  process.stdin.once('end', stop);
+  process.stdin.on('error', stop);
+  process.stdout.on('error', stop);
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+}
+
+if (import.meta.main) {
+  await main().catch((error: unknown) => {
+    process.exitCode = 1;
+    process.stderr.write((error instanceof Error ? error.message : 'The Broker failed.') + '\n');
+  });
+}

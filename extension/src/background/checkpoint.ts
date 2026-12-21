@@ -77,6 +77,12 @@ export class Checkpoint {
     if (this.ready && !this.writing) void this.flush().catch((error) => console.warn('Space checkpoint write failed', error));
   }
 
+  /** Writes the current Spaces now, even when nothing changed since the last write. */
+  async saveNow() {
+    this.dirty = true;
+    await this.flush();
+  }
+
   async flush() {
     if (!this.dirty) return this.writing;
     if (!this.ready || !this.epoch) throw failure('INTERNAL', 'The Space checkpoint is unavailable.');

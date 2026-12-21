@@ -8,6 +8,7 @@ import { failure } from './failure.ts';
 import { toFramePoint } from './frame-input-routing.ts';
 import type { OverlayChannel } from './overlay-channel.ts';
 import type { Agent, SpaceRegistry, SpaceTab } from './spaces.ts';
+import { focusClient } from './focus-client.ts';
 
 interface Point { x: number; y: number }
 interface Destination { frameId: number; point: Point; chain: Box[]; interactive: boolean; path: number[] }
@@ -189,6 +190,7 @@ export class InputGate {
               throw failure('TIMEOUT', 'The input permit expired before the step was sent.');
             }
             progress.dispatched += 1;
+            if (step.method === 'Input.dispatchMouseEvent' && step.params.type === 'mousePressed') await focusClient.activateBeforePress(space.windowId);
             const sent = command(step.method, step.params, step.sessionId);
             await Promise.race([sent, dialogOpened.promise]);
           } finally {

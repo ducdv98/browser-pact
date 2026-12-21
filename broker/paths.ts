@@ -21,8 +21,7 @@ function privateDirectory(path: string) {
   chmodSync(path, 0o700);
 }
 
-export function brokerPaths() {
-  const home = resolveStateFolder(homedir(), process.env);
+export function brokerPaths(home = resolveStateFolder(homedir(), process.env)) {
   const run = join(home, 'run');
   privateDirectory(home);
   privateDirectory(run);

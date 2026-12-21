@@ -1,0 +1,115 @@
+import { execFile } from 'node:child_process';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const SCHEMA = 'org.gnome.desktop.wm.preferences';
+const KEY = 'focus-new-windows';
+const MAX_LEASE_MS = 3_000;
+const WAIT_MS = 1_500;
+const SHUTDOWN_MS = 800;
+
+export interface FocusGuardOptions {
+  home: string;
+  platform: string;
+  env: NodeJS.ProcessEnv;
+  enabled: boolean;
+  now: () => number;
+  run: (command: string, args: string[]) => Promise<string>;
+}
+
+export const runCommand = (command: string, args: string[]) => new Promise<string>((resolve, reject) => {
+  execFile(command, args, { timeout: 2_000 }, (error, stdout) => error ? reject(error) : resolve(stdout));
+});
+
+const unquote = (output: string) => output.trim().replace(/^'(.*)'$/, '$1');
+
+// Lets a Space window open without taking the Person's focus on GNOME Wayland. The only command
+// ever run is gsettings with fixed arguments; nothing from a request reaches the command line.
+export function createFocusGuard(options: FocusGuardOptions) {
+  const record = join(options.home, 'run/focus-guard.json');
+  const available = options.enabled && options.platform === 'linux' &&
+    options.env.XDG_SESSION_TYPE === 'wayland' && /GNOME/i.test(options.env.XDG_CURRENT_DESKTOP ?? '');
+  const read = async () => unquote(await options.run('gsettings', ['get', SCHEMA, KEY]));
+  const write = (value: string) => options.run('gsettings', ['set', SCHEMA, KEY, value]);
+
+  let lease: { id: number; original?: string; timer: ReturnType<typeof setTimeout> } | undefined;
+  let ending: Promise<void> | undefined;
+  let acquiring = false;
+  const waiters = new Set<() => void>();
+
+  // Restores the Person's value only while the setting is still `strict`.
+  async function restore(original: string | undefined) {
+    try {
+      if (original !== undefined && await read() === 'strict') await write(original);
+    } finally {
+      rmSync(record, { force: true });
+    }
+  }
+
+  function end(): Promise<void> {
+    const current = lease;
+    if (!current) return ending ?? Promise.resolve();
+    clearTimeout(current.timer);
+    lease = undefined;
+    ending = restore(current.original).catch(() => {}).finally(() => {
+      ending = undefined;
+      for (const wake of [...waiters]) wake();
+    });
+    return ending;
+  }
+
+  async function acquire(id: number, ms: number) {
+    const original = await read();
+    let changed: string | undefined;
+    if (original !== 'strict') {
+      writeFileSync(record, JSON.stringify({ original }), { mode: 0o600 });
+      await write('strict');
+      changed = original;
+    }
+    lease = { id, original: changed, timer: setTimeout(() => void end(), Math.min(ms, MAX_LEASE_MS)) };
+    return true;
+  }
+
+  return {
+    available,
+    async quiet(request: { id: number; ms: number; expires?: number }) {
+      if (!available) return false;
+      if (request.expires !== undefined && request.expires <= options.now()) return false;
+      if (!(request.ms > 0)) return false;
+      if (lease || ending || acquiring) {
+        const woke = await new Promise<boolean>((resolve) => {
+          const timer = setTimeout(() => { waiters.delete(wake); resolve(false); }, WAIT_MS);
+          const wake = () => { clearTimeout(timer); waiters.delete(wake); resolve(true); };
+          waiters.add(wake);
+        });
+        if (!woke || lease || acquiring) return false;
+      }
+      acquiring = true;
+      try {
+        return await acquire(request.id, request.ms);
+      } catch {
+        return false;
+      } finally {
+        acquiring = false;
+      }
+    },
+    async release(id: number) {
+      if (lease?.id === id) await end();
+    },
+    // Undoes a change a crashed Broker left behind.
+    async repair() {
+      if (!available) return;
+      try {
+        const { original } = JSON.parse(readFileSync(record, 'utf8')) as { original?: unknown };
+        await restore(typeof original === 'string' ? original : undefined);
+      } catch {
+        rmSync(record, { force: true });
+      }
+    },
+    async close() {
+      const finished = end();
+      await Promise.race([finished, new Promise<void>((resolve) => setTimeout(resolve, SHUTDOWN_MS))]);
+    },
+  };
+}
+export type FocusGuard = ReturnType<typeof createFocusGuard>;
