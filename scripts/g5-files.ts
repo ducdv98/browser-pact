@@ -32,10 +32,12 @@ export const g5UnitFiles = new Map<string, readonly string[]>([
   ['tests/unit/update-download.test.ts', ['broker/update-download.ts']],
   ['tests/unit/update-verify.test.ts', ['broker/update-verify.ts', 'scripts/verify-release.ts']],
   ['tests/unit/update-switch.test.ts', ['broker/updater.ts', 'broker/update-switch.ts']],
+  ['tests/unit/update-trust-root.test.ts', ['broker/update-verify.ts']],
   ['tests/unit/tar.test.ts', ['shared/tar.ts']],
   ['tests/unit/prepare.test.ts', ['extension/src/background/update-prepare.ts']],
   ['tests/unit/release-workflow.test.ts', ['shared/version.ts', 'scripts/build-release.ts', 'shared/tar.ts']],
   ['tests/unit/focus-guard.test.ts', ['broker/focus-guard.ts']],
+  ['tests/unit/isolated-chrome.test.ts', ['scripts/isolated-chrome.ts']],
 ]);
 
 export const g5E2eModules = new Map<string, readonly string[]>([

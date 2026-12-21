@@ -91,8 +91,10 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }): Promise<Call
       return toolError({ code: 'INTERNAL', message: 'Not implemented in this build.' });
     }
     const result = await run(input);
-    if (result instanceof Blocks) return { content: result.blocks, ...(result.isError ? { isError: true } : {}) };
-    return { content: [{ type: 'text', text: JSON.stringify(result, null, 1) }] };
+    const notice = broker.updateNotice();
+    const extra: CallToolResult['content'] = notice ? [{ type: 'text', text: notice }] : [];
+    if (result instanceof Blocks) return { content: [...result.blocks, ...extra], ...(result.isError ? { isError: true } : {}) };
+    return { content: [{ type: 'text', text: JSON.stringify(result, null, 1) }, ...extra] };
   } catch (error) {
     if (!(error instanceof ProtocolFailure)) console.error(error);
     return toolError(protocolError(error));

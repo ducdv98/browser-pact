@@ -129,6 +129,7 @@ export interface Welcome {
   browser: BrowserIdentity;
   version: string;
   protocol?: number;
+  brokerProtocol?: number;
   update?: UpdateStatus;
 }
 

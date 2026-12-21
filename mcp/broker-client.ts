@@ -54,6 +54,16 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
     return this.connection?.welcome?.browser ?? { key: 'unknown' as const };
   }
 
+  private noticeShown = false;
+
+  /** Said once when the Broker was updated past this server's protocol; the server keeps working. */
+  updateNotice(): string | undefined {
+    const newest = this.connection?.welcome?.brokerProtocol;
+    if (this.noticeShown || newest === undefined || newest <= PROTOCOL_VERSION) return undefined;
+    this.noticeShown = true;
+    return 'browser-pact was updated. This session still works; restart your agent client to use the new version.';
+  }
+
   inRun<T>(context: RunContext, call: () => T): T {
     return this.run.run(context, call);
   }

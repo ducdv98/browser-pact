@@ -203,7 +203,7 @@ export async function startBroker(options: BrokerOptions = {}): Promise<{ close(
     agents.set(agentKey, agent);
     sendClient(socket, {
       t: 'welcome', agentKey, extensionReady, extensionVersion: extensionInfo?.version ?? null, browser, version,
-      protocol: message.protocol, update: updater?.status(),
+      protocol: message.protocol, brokerProtocol: PROTOCOL_VERSION, update: updater?.status(),
     });
     if (extensionReady) announceAgent(agent, true);
     return agent;
@@ -241,6 +241,9 @@ export async function startBroker(options: BrokerOptions = {}): Promise<{ close(
     if (message.t === 'ready' && typeof message.extensionVersion === 'string' &&
         Number.isSafeInteger(message.protocol) && (message.layout === 'dev' || message.layout === 'release')) {
       extensionInfo = { version: message.extensionVersion, layout: message.layout };
+      log(`Extension ready ${JSON.stringify({
+        t: 'ready', extensionVersion: message.extensionVersion, protocol: message.protocol, layout: message.layout,
+      })}`);
       sendNativeMessage({
         t: 'features', focusGuard: focusGuard?.available ?? false,
         display: process.platform !== 'linux' ? 'other'

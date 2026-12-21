@@ -41,6 +41,7 @@ interface Options {
   hostDir: string;
   dev: boolean;
   uninstall: boolean;
+  mcpConfig: boolean;
 }
 
 function parseOptions(argv: string[], context: InstallContext): Options {
@@ -51,6 +52,7 @@ function parseOptions(argv: string[], context: InstallContext): Options {
       options: {
         home: { type: 'string' }, browser: { type: 'string' }, 'host-dir': { type: 'string' },
         'user-data-dir': { type: 'string' }, dev: { type: 'boolean' }, uninstall: { type: 'boolean' },
+        'no-mcp-config': { type: 'boolean' },
       },
       strict: true,
     }));
@@ -69,7 +71,7 @@ function parseOptions(argv: string[], context: InstallContext): Options {
       : nativeHostDirectory({ browser, platform: context.platform, userHome: context.userHome, env: context.env });
   return {
     home: resolve((values.home as string | undefined) ?? resolveStateFolder(context.userHome, context.env)),
-    browser, hostDir, dev: values.dev === true, uninstall: values.uninstall === true,
+    browser, hostDir, dev: values.dev === true, uninstall: values.uninstall === true, mcpConfig: values['no-mcp-config'] !== true,
   };
 }
 
@@ -229,7 +231,7 @@ async function install(options: Options, context: InstallContext): Promise<Comma
     await chmod(launcher, 0o700);
     await registerHost(options, launcher);
     const serverPath = options.dev ? join(context.checkout, 'mcp/server.ts') : join(home, 'current/mcp/server.mjs');
-    await writeMcpConfig(context.checkout, options, serverPath, execPath);
+    if (options.mcpConfig) await writeMcpConfig(context.checkout, options, serverPath, execPath);
 
     const others = otherRegistrations(options, context);
     if (others.length) {
@@ -247,7 +249,7 @@ async function install(options: Options, context: InstallContext): Promise<Comma
     const stdout = [
       `Installed browser-pact${version ? ` ${version}` : ' (development)'} in ${home}.`,
       `Registered the Broker for ${browserLabel[options.browser]} in ${options.hostDir}.`,
-      `Wrote ${join(context.checkout, '.mcp.json')}.`,
+      ...options.mcpConfig ? [`Wrote ${join(context.checkout, '.mcp.json')}.`] : [],
       '',
       'One manual step: open chrome://extensions, turn on Developer mode, choose Load unpacked',
       `and pick this folder:\n  ${extensionFolder}`,
@@ -286,7 +288,7 @@ async function uninstall(options: Options, context: InstallContext): Promise<Com
     await remove(join(home, 'update.lock'));
   }
   const mcp = join(context.checkout, '.mcp.json');
-  if (existsSync(mcp)) {
+  if (options.mcpConfig && existsSync(mcp)) {
     try {
       const config = JSON.parse(readFileSync(mcp, 'utf8')) as { mcpServers?: Record<string, unknown> };
       if (config.mcpServers && MCP_SERVER_NAME in config.mcpServers) {
