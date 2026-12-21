@@ -4,7 +4,7 @@
 
 **Blocked by:** 07, 10
 
-**Status:** ready-for-agent
+**Status:** done
 
 - [ ] 0.0.1 to 0.0.2 update completed on a real install
 - [ ] Forced rollback observed and the previous version restored

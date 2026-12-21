@@ -6,7 +6,7 @@ Source: Roadmap, Phase 5 (exit gate G5). Builds on the PRD (FR-10), the Architec
 
 ## Phase dates
 
-- Started 2026-12-21; tickets 01 to 13 implemented and green locally the same day; ticket 14 (real rehearsal) is open (see G5 status below).
+- Started 2026-12-21; tickets 01 to 13 implemented and green locally the same day; ticket 14 (real rehearsal) done 2026-12-21 (see G5 status below).
 - Carried-over verification debt: the hosted CI matrix has not run G2, G3 or G4. Phase 5 adds the first workflow that cannot be tested locally end to end (release attestation), so a real run on the origin repository is part of G5.
 
 ## G5 status
@@ -227,3 +227,12 @@ G5 holds when the unit files `install*`, `updater`, `update-*`, `tar`, `prepare`
 - Order of work inside the phase: write all G5 tests first and make them fail only for missing features; then tar reader, release build and verification (they unblock the workflow and the updater); then installer and doctor; then the updater and prepare protocol; the focus guard and isolated Chrome are independent and can run in parallel with those.
 - The updater only offers a release 6 hours after publication, so cut the throwaway releases early in the phase.
 - Before this phase closes, check the hosted CI matrix for G2 to G4; this phase's release workflow can only be proven on the origin repository.
+
+### Rehearsal results (2026-12-21)
+
+- Release v0.0.1 and v0.0.2 built, attested and verified by the real workflow; the real v0.0.1 tarball verified against the pinned roots and installed.
+- Update: with v0.0.2 six hours old, the 0.0.1 Broker downloaded, verified and unpacked it, switched `current` and `extension/`, the extension reloaded, reconnected as 0.0.2 and the Broker confirmed it (`badVersions` empty, switch record cleared).
+- Rollback (no faulty release published): a hand-built 0.0.3 with a broken extension was switched in with the real watchdog. About 60 s later the watchdog restored 0.0.2 on `current` and `extension/` with `badVersions["0.0.3"] = 1`; a restarted browser reconnected as 0.0.2.
+- Finding: Chrome disables an unpacked extension on reload when developer mode is off, which shows up as a rollback. The rehearsal profile needed developer mode on (as every real unpacked install does).
+- Still open: hosted CI for G2 to G5, GNOME Wayland focus guard, Brave on macOS.
+
