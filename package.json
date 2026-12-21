@@ -31,7 +31,10 @@
     "check:g5": "node scripts/check-g0.ts --g5 --retry-e2e",
     "check:tool-schemas": "node scripts/check-tool-schemas.ts",
     "generate:cdp-known-methods": "node scripts/cdp-protocol-diff.mjs --history",
-    "check:cdp-known-methods": "node scripts/cdp-protocol-diff.mjs --check"
+    "check:cdp-known-methods": "node scripts/cdp-protocol-diff.mjs --check",
+    "build:release": "node scripts/build-release.mjs v$npm_package_version",
+    "install:host": "node scripts/install.mjs",
+    "doctor": "node scripts/doctor.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",

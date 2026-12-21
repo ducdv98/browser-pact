@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -7,7 +7,9 @@ import { ProtocolFailure } from '../shared/protocol-error.ts';
 import { readEvaluationFile } from './evaluation-file.ts';
 
 const MAX_MESSAGE_BYTES = 64 * 1024 * 1024;
-const childSource = readFileSync(new URL('./run-child.ts', import.meta.url), 'utf8');
+// A release ships the child as a bundled script; a checkout runs the TypeScript source.
+const bundledChild = existsSync(new URL('./run-worker.mjs', import.meta.url));
+const childSource = readFileSync(new URL(bundledChild ? './run-worker.mjs' : './run-child.ts', import.meta.url), 'utf8');
 const supervisor = fileURLToPath(new URL('./run-child.sh', import.meta.url));
 const stopCodes = new Set(['USER_IN_CONTROL', 'STOPPED', 'SPACE_CLOSED', 'EXTENSION_NOT_CONNECTED', 'TAB_CLOSED', 'TAB_NOT_IN_SPACE']);
 export const isRunStop = (code: string) => stopCodes.has(code);
@@ -129,7 +131,7 @@ export async function runScript(options: RunOptions): Promise<RunResult> {
 
   const child = spawn('/bin/sh', [supervisor, process.execPath, '--permission', '--no-experimental-sqlite',
     '--trace-event-file-pattern=/dev/null', '--freeze-flags-after-init', '--max-old-space-size=256',
-    '--input-type=module-typescript', '-e', childSource], {
+    bundledChild ? '--input-type=module' : '--input-type=module-typescript', '-e', childSource], {
     env: {}, stdio: ['pipe', 'pipe', 'ignore', 'pipe'],
   });
   const stdin = child.stdin!;

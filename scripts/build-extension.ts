@@ -1,42 +1,15 @@
-import { cp, writeFile } from 'node:fs/promises';
+import { cp, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import pkg from '../package.json' with { type: 'json' };
-import { EXTENSION_PUBLIC_KEY, PRODUCT_NAME } from '../shared/identity.ts';
+import { EXTENSION_PUBLIC_KEY } from '../shared/identity.ts';
+
+const readJson = async (url: URL) => JSON.parse(await readFile(url, 'utf8')) as Record<string, unknown>;
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const dist = new URL('../dist/extension/', import.meta.url);
 const manifest = {
-  manifest_version: 3,
-  name: PRODUCT_NAME,
-  version: pkg.version,
-  minimum_chrome_version: '125',
+  ...(await readJson(new URL('../extension/manifest.json', import.meta.url))),
   key: EXTENSION_PUBLIC_KEY,
-  permissions: [
-    'debugger', 'tabs', 'tabGroups', 'storage', 'nativeMessaging', 'scripting',
-    'webNavigation', 'alarms', 'downloads', 'sidePanel', 'clipboardWrite',
-  ],
-  optional_permissions: ['notifications'],
-  host_permissions: ['<all_urls>'],
-  background: { service_worker: 'background.js', type: 'module' },
-  content_scripts: [{
-    js: ['overlay.js'],
-    matches: ['<all_urls>'],
-    run_at: 'document_start',
-    all_frames: true,
-    match_about_blank: true,
-    match_origin_as_fallback: true,
-  }],
-  side_panel: { default_path: 'panel.html' },
-  action: {
-    default_title: 'Open Spaces',
-    default_icon: Object.fromEntries([16, 32, 48, 128].map((size) => [size, `icon-${size}.png`])),
-  },
-  commands: {
-    'toggle-control': { suggested_key: { default: 'Alt+Shift+E' }, description: 'Take over or give back' },
-    'open-overview': { suggested_key: { default: 'Alt+Shift+S' }, description: 'Open Spaces' },
-    'open-panel': { suggested_key: { default: 'Alt+Shift+R' }, description: 'Open the side panel' },
-  },
 };
 
 await build({

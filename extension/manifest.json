@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "browser-pact",
+  "version": "0.0.0",
+  "minimum_chrome_version": "125",
+  "permissions": [
+    "debugger", "tabs", "tabGroups", "storage", "nativeMessaging", "scripting",
+    "webNavigation", "alarms", "downloads", "sidePanel", "clipboardWrite"
+  ],
+  "optional_permissions": ["notifications"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "content_scripts": [{
+    "js": ["overlay.js"],
+    "matches": ["<all_urls>"],
+    "run_at": "document_start",
+    "all_frames": true,
+    "match_about_blank": true,
+    "match_origin_as_fallback": true
+  }],
+  "side_panel": { "default_path": "panel.html" },
+  "action": {
+    "default_title": "Open Spaces",
+    "default_icon": { "16": "icon-16.png", "32": "icon-32.png", "48": "icon-48.png", "128": "icon-128.png" }
+  },
+  "commands": {
+    "toggle-control": { "suggested_key": { "default": "Alt+Shift+E" }, "description": "Take over or give back" },
+    "open-overview": { "suggested_key": { "default": "Alt+Shift+S" }, "description": "Open Spaces" },
+    "open-panel": { "suggested_key": { "default": "Alt+Shift+R" }, "description": "Open the side panel" }
+  }
+}
