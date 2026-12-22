@@ -198,6 +198,40 @@ test('the input gate stays open after a wheel until the pages it can move have d
   });
 });
 
+test('a frame that stops answering after a wheel does not keep the input gate open', async () => {
+  await withHarness({}, async (harness) => {
+    const frame = `${harness.urls.localhost}/frame.html?name=busy-child`;
+    const { action, call, tabId } = await openPage(harness, 'Busy wheel',
+      `${harness.urls.main}/waits.html?${new URLSearchParams({ frame })}`);
+    const worker = await extensionWorker(harness);
+    await worker.evaluate(`{
+      const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+      chrome.debugger.sendCommand = async (target, method, params) => {
+        if (globalThis.wheelAt && !globalThis.closedAt && method === 'Input.setIgnoreInputEvents' && params.ignore) {
+          globalThis.closedAt = Date.now();
+        }
+        const result = await send(target, method, params);
+        if (target.tabId === ${tabId} && params?.type === 'mouseWheel') globalThis.wheelAt = Date.now();
+        return result;
+      };
+    }`);
+    await action('scroll', { target: '#busy-child-choice', dy: 1 });
+    await worker.evaluate('void (globalThis.wheelAt = globalThis.closedAt = undefined)');
+    const child = await harness.person.connectFrame(frame);
+    // The frame answers the wheel first, and is busy from then on.
+    await child.evaluate(`void addEventListener('wheel', () => setTimeout(() => {
+      const end = Date.now() + 5000;
+      while (Date.now() < end);
+    }), { passive: true })`);
+    const scroll = call('scroll', { target: '#busy-child-choice', dy: 30 });
+    const open = await waitFor(() => worker.evaluate<number | null>('globalThis.closedAt ? closedAt - wheelAt : null'),
+      (value) => value !== null, 'The gate should close');
+    await scroll;
+    // At most 0.9 s for the frame and 0.9 s for the page around it.
+    assert.ok(open !== null && open < 2_200, `The gate stayed open for ${open} ms`);
+  });
+});
+
 test('console and raw event logs preserve order, exception stacks and sequence filtering', async () => {
   await withHarness({}, async (harness) => {
     const { action, call } = await openPage(harness, 'Console and events', `${harness.urls.extra}/console.html`);

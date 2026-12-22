@@ -62,7 +62,7 @@ Agent events: `cdp`, `control`, `space-closed`, `tab-closed`, `debugger-detached
 2. The engine takes the Space mutex, resolves the target (ref, selector, text, xpath, coordinates) across frames, scrolls it into view and checks it is the top hit.
 3. The engine sends one `input.batch` with mouse steps and a `label`.
 4. The service worker queues it on the Space’s FIFO executor. At the head, `gate()` checks owner and control state.
-5. For each step: hit-test in the destination document, get a short-lived permit (1.5 s) acknowledged by that frame, open Chrome’s native gate (`Input.setIgnoreInputEvents(false)`), dispatch, close the gate, revoke the permit and ask what the page saw.
+5. For each step: hit-test in the destination document, get a short-lived permit (1.5 s) acknowledged by that frame, open Chrome’s native gate (`Input.setIgnoreInputEvents(false)`), dispatch, close the gate, revoke the permit and ask what the page saw. For a wheel the permit goes first, and the gate closes once the pages it can scroll have drawn.
 6. The worker restores the shield and relays cursor coordinates to the overlay.
 7. Back in `act()`: wait for requests the click caused (up to 1 s), detect late navigation and opened modals, then settle and snapshot if asked.
 

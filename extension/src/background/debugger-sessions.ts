@@ -624,19 +624,18 @@ export class DebuggerSessions {
 
   /** Internal commands of the input gate; the CDP policy does not apply because only the extension sends them. */
   async gate<T = unknown>(tab: SpaceTab, method: string, params: JsonObject, signal: AbortSignal, sessionId?: string) {
-    const session = await this.attach(tab, signal);
+    const session = await interruptible(this.attach(tab, signal), signal);
     try {
       signal.throwIfAborted();
-      const result = await this.send<T>(session, method, params, sessionId);
-      signal.throwIfAborted();
-      return result;
+      // Chrome answers an input only after the page took it, which a page that hangs never does.
+      return await interruptible(this.send<T>(session, method, params, sessionId), signal);
     } catch (error) {
       signal.throwIfAborted();
       this.rethrow(session, error);
     }
   }
 
-  /** Undoes a gate change after an action. A detach has already undone it, so this never attaches again. */
+  /** Undoes a gate change after an action. A detach undoes it too, so this never attaches again. */
   async undoGate(tab: SpaceTab, method: string, params: JsonObject, signal: AbortSignal) {
     const session = this.sessions.get(tab.tabId);
     if (!session || session.tab !== tab) return;

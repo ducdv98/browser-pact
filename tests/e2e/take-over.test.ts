@@ -2,11 +2,15 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createSpace, expectToolError, toolResult, waitFor } from './g1-tools.ts';
-import { center, openPage } from './g2-tools.ts';
+import { brokerError, brokerResult, center, openBrokerPage, openPage } from './g2-tools.ts';
 import { extensionWorker, focusWindow, spaces } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 
 import { dockOn } from './person.ts';
+
+/** The shortcut, which takes over or gives back without a click on the page. */
+const toggleControl = (worker: Awaited<ReturnType<typeof extensionWorker>>, tabId: number) => worker.evaluate(
+  `chrome.tabs.get(${tabId}).then((tab) => chrome.commands.onCommand.dispatch('toggle-control', tab))`);
 
 test('the Shield blocks page input and the Dock accepts only trusted actions', async () => {
   await withHarness({}, async (harness) => {
@@ -174,7 +178,7 @@ test('Take over in the middle of an action leaves no debugger behind', async () 
     const typing = call('type', { target: '#editor', text: 'abcdefghijklmnopqrstuvwxyz'.repeat(4), slowly: true });
     await waitFor(() => page.evaluate<number>('observed.keys.length'), (count) => count > 6, 'The Agent should be typing');
     // The shortcut takes over without moving the focus off the field, as a click on the Dock would.
-    await worker.evaluate(`chrome.tabs.get(${tabId}).then((tab) => chrome.commands.onCommand.dispatch('toggle-control', tab))`);
+    await toggleControl(worker, tabId);
     expectToolError(await typing, 'USER_IN_CONTROL');
     await waitFor(() => worker.evaluate<boolean>('globalThis.attached'), (attached) => !attached, 'Take over should detach the debugger');
     await delay(500);
@@ -188,10 +192,15 @@ test('a click on the Dock while the Agent types gives USER_IN_CONTROL', async ()
   await withHarness({}, async (harness) => {
     const { page, call, windowId } = await openPage(harness, 'Dock click', `${harness.urls.main}/input.html`);
     await focusWindow(harness, windowId);
+    await page.evaluate(`{
+      window.dockFocused = false;
+      addEventListener('focusin', ({ target }) => { dockFocused ||= target.localName === 'browser-pact-overlay'; }, true);
+    }`);
     const button = await dockOn(page).center(await dockOn(page).button('Take over'));
     const typing = call('type', { target: '#editor', text: 'abcdefghijklmnopqrstuvwxyz'.repeat(8), slowly: true });
     let done = false;
-    void typing.finally(() => { done = true; });
+    const settled = () => { done = true; };
+    void typing.then(settled, settled);
     await waitFor(() => page.evaluate<number>('observed.keys.length'), (count) => count > 6, 'The Agent should be typing');
     // Chrome drops the Person's input between two steps, so press until one press and its release get through.
     for (let attempt = 0; attempt < 100 && !done; attempt++) {
@@ -200,5 +209,77 @@ test('a click on the Dock while the Agent types gives USER_IN_CONTROL', async ()
       await page.releaseMouse(button);
     }
     expectToolError(await typing, 'USER_IN_CONTROL');
+    assert.equal(await page.evaluate('window.dockFocused'), false, 'The Dock should not take the focus');
+  });
+});
+
+test('cleanup after Take over does not open the input gate of the next action', async () => {
+  await withHarness({}, async (harness) => {
+    const frame = `${harness.urls.localhost}/frame.html?name=slow-child`;
+    const { page, tabId, batch } = await openBrokerPage(harness, 'Next action',
+      `${harness.urls.main}/waits.html?${new URLSearchParams({ frame })}`);
+    const worker = await extensionWorker(harness);
+    await worker.evaluate(`{
+      globalThis.gate = [];
+      const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+      chrome.debugger.sendCommand = (target, method, params) => {
+        if (method === 'Input.setIgnoreInputEvents') globalThis.gate.push(params.ignore);
+        return send(target, method, params);
+      };
+    }`);
+    const moves = (point: { x: number; y: number }, count: number) => Array.from({ length: count }, () => (
+      { method: 'Input.dispatchMouseEvent' as const, params: { type: 'mouseMoved', ...point } }));
+    const child = await harness.person.connectFrame(frame);
+    await focusWindow(harness, await worker.evaluate<number>(`chrome.tabs.get(${tabId}).then(({ windowId }) => windowId)`));
+    const first = batch(moves(await center(page, 'iframe'), 400));
+    await waitFor(() => worker.evaluate<number>('gate.length'), (count) => count > 10, 'The first action should be running');
+    // A frame that does not answer keeps the cleanup of the first action waiting for a second.
+    await child.evaluate('void setTimeout(() => { const end = Date.now() + 2500; while (Date.now() < end); })');
+    await toggleControl(worker, tabId);
+    assert.equal((await first).ok, false);
+    await toggleControl(worker, tabId);
+    await worker.evaluate('void (globalThis.gate = [])');
+    // The reply can take longer than the test's wire waits, so the gate itself shows when the action is done.
+    void batch(moves({ x: 2, y: 2 }, 40)).catch(() => undefined);
+    const gate = await waitFor(() => worker.evaluate<boolean[]>('gate'), (entries) => entries.length >= 82,
+      'The next action should finish');
+    // Closed, then opened and closed for each step, and opened at the end.
+    assert.deepEqual(gate, Array.from({ length: 82 }, (_, index) => index % 2 === 0));
+  });
+});
+
+test('an action that ended does not hold up the next one', async () => {
+  await withHarness({}, async (harness) => {
+    const { tabId, batch } = await openBrokerPage(harness, 'Ended action', `${harness.urls.main}/input.html`);
+    const worker = await extensionWorker(harness);
+    await focusWindow(harness, await worker.evaluate<number>(`chrome.tabs.get(${tabId}).then(({ windowId }) => windowId)`));
+    const move = { method: 'Input.dispatchMouseEvent' as const, params: { type: 'mouseMoved', x: 2, y: 2 } };
+    const waiting = batch([move, { ...move, delayMs: 6_000 }]);
+    await delay(300);
+    await toggleControl(worker, tabId);
+    brokerError(await waiting, 'USER_IN_CONTROL');
+    await toggleControl(worker, tabId);
+    // The test's wire waits 2 s for a reply.
+    brokerResult(await batch([move]));
+  });
+});
+
+test('input that Chrome never answers does not hold up the next action', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, call } = await openPage(harness, 'Lost answer', `${harness.urls.main}/input.html`);
+    const worker = await extensionWorker(harness);
+    await worker.evaluate(`{
+      const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+      let lost = false;
+      chrome.debugger.sendCommand = (target, method, params) => {
+        if (lost || params?.type !== 'mousePressed') return send(target, method, params);
+        lost = true;
+        return new Promise(() => {});
+      };
+    }`);
+    const first = await call('click', { target: '#human' });
+    assert.equal(typeof first, 'string', `The first click should fail: ${JSON.stringify(first)}`);
+    toolResult(await call('click', { target: '#human' }));
+    assert.equal(await page.evaluate("observed.mouse.filter(({ type, id }) => type === 'click' && id === 'human').length"), 1);
   });
 });

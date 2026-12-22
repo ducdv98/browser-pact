@@ -7,6 +7,7 @@ import type { DebuggerSessions } from './debugger-sessions.ts';
 import { failure } from './failure.ts';
 import { toFramePoint } from './frame-input-routing.ts';
 import type { OverlayChannel } from './overlay-channel.ts';
+import { interruptible } from './space-queue.ts';
 import type { Agent, SpaceRegistry, SpaceTab } from './spaces.ts';
 import { focusClient } from './focus-client.ts';
 
@@ -37,6 +38,8 @@ export class InputGate {
   private readonly registry: SpaceRegistry;
   private readonly sessions: DebuggerSessions;
   private readonly channel: OverlayChannel;
+  /** The last burst of each tab. It is done only after its cleanup, which outlives an action that was ended. */
+  private readonly bursts = new Map<number, Promise<unknown>>();
 
   constructor(registry: SpaceRegistry, sessions: DebuggerSessions, channel: OverlayChannel) {
     this.registry = registry;
@@ -44,7 +47,17 @@ export class InputGate {
     this.channel = channel;
   }
 
+  /** Runs one burst. The Space's queue goes on as soon as an action is ended, so wait for the cleanup of the last one. */
   async batch(agent: Agent, tab: SpaceTab, args: OperationArgs['input.batch'], signal: AbortSignal) {
+    const previous = this.bursts.get(tab.tabId) ?? Promise.resolve();
+    const burst = interruptible(previous, signal).then(() => this.burst(agent, tab, args, signal));
+    const done = Promise.allSettled([previous, burst]);
+    this.bursts.set(tab.tabId, done);
+    void done.then(() => { if (this.bursts.get(tab.tabId) === done) this.bursts.delete(tab.tabId); });
+    return burst;
+  }
+
+  private async burst(agent: Agent, tab: SpaceTab, args: OperationArgs['input.batch'], signal: AbortSignal) {
     const { tabId } = tab;
     const { space } = tab;
     const steps = args.steps;
@@ -135,8 +148,9 @@ export class InputGate {
     };
 
     try {
-      await command('Input.setIgnoreInputEvents', { ignore: true });
+      // Set first: Chrome can still carry out a command whose answer the action did not wait for.
       gateClosed = true;
+      await command('Input.setIgnoreInputEvents', { ignore: true });
       if (dragging) await command('Input.setInterceptDrags', { enabled: true });
       await arm(0);
       requireControl();
@@ -161,7 +175,7 @@ export class InputGate {
             }
           } else { progress.total -= 1; continue; }
         }
-        if (step.delayMs) await new Promise((resolve) => setTimeout(resolve, Math.min(step.delayMs!, Math.max(0, deadline.remainingMs()))));
+        if (step.delayMs) await interruptible(new Promise((resolve) => setTimeout(resolve, Math.min(step.delayMs!, Math.max(0, deadline.remainingMs())))), signal);
         if (deadline.expired) break;
         const destination = await destinationFor(step);
         // Frames between the top document and the destination must not cover it; only the destination gets a permit.
@@ -187,9 +201,9 @@ export class InputGate {
             throw failure('TIMEOUT', 'The input permit expired before the step was sent.');
           }
           requireControl();
-          await command('Input.setIgnoreInputEvents', { ignore: false });
           nativeOpen = true;
           try {
+            await command('Input.setIgnoreInputEvents', { ignore: false });
             requireControl();
             if (deadline.expired) break;
             if (!permitHasTime(installedAt + permit.lifetimeMs, performance.now())) {
@@ -204,7 +218,8 @@ export class InputGate {
             // Closing the gate before that drops the scroll, so wait until each document it can reach has drawn.
             if (step.params.type === 'mouseWheel' && !dialogOpen) {
               // The scroll needs only the native gate. Without a permit the page takes no wheel from the Person.
-              await ask(destination.frameId, { type: 'gate-revoke' }).catch(() => undefined);
+              // The frame handles its messages in order, so its answer below comes after this one.
+              void this.channel.request(tabId, destination.frameId, { type: 'gate-revoke' }, 900, signal).catch(() => undefined);
               for (const frameId of [...destination.path].reverse()) {
                 if (dialogOpen || navigated || signal.aborted) break;
                 await Promise.race([dialogOpened.promise, this.channel.request(tabId, frameId, { type: 'gate-arm', inert: true, paint: true }, 900, signal).catch(() => undefined)]);
