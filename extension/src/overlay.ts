@@ -36,6 +36,8 @@ let shield = false;
 let connection: chrome.runtime.Port | undefined;
 let leaseUntil = 0;
 let expiry: number | undefined;
+/** What had the focus in this frame when Tab led to the Dock. Chrome clears it when another frame takes the focus. */
+let frameFocus: Element | null = null;
 let heartbeat: number | undefined;
 
 const inputEvents = [
@@ -70,7 +72,8 @@ function targetsDock(event: Event) {
   let target: Node = host;
   for (let root = target.getRootNode(); root instanceof ShadowRoot; root = target.getRootNode()) target = root.host;
   if (event.target !== target) return false;
-  const point = event instanceof MouseEvent ? event
+  // Enter and Space click a button without a pointer, so the click has no place on the page.
+  const point = event instanceof MouseEvent ? event.type === 'click' && event.detail === 0 ? undefined : event
     : event instanceof TouchEvent ? event.changedTouches[0] : undefined;
   return dock.element.contains(point ? shadow.elementFromPoint(point.clientX, point.clientY) : shadow.activeElement);
 }
@@ -87,6 +90,11 @@ function filterInput(event: Event) {
     if (event.type !== 'pointerdown') event.preventDefault();
     return;
   }
+  if (overDock && event instanceof KeyboardEvent) {
+    // The page must not act on keys meant for the Dock, and a held key must not press a button twice.
+    event.stopImmediatePropagation();
+    if (event.repeat && event.key !== 'Tab') event.preventDefault();
+  }
   if (!shield) return;
   if (performance.now() >= leaseUntil) {
     // A busy page can starve the heartbeat; only a dead runtime or port means the worker is gone.
@@ -97,6 +105,18 @@ function filterInput(event: Event) {
       return;
     }
   }
+  if (event instanceof KeyboardEvent && event.type === 'keydown' && event.key === 'Tab'
+    && !event.ctrlKey && !event.altKey && !event.metaKey && !gate.armed && !gate.isAgentInput(event)) {
+    // The shield keeps Tab from the page, so it leads to the Dock instead.
+    event.stopImmediatePropagation();
+    event.preventDefault();
+    if (dock) dock.moveFocus(event.shiftKey);
+    else {
+      frameFocus = document.activeElement;
+      send({ type: 'dock-focus', backward: event.shiftKey });
+    }
+    return;
+  }
   if (dock?.dragging(event) || overDock) return;
   if (gate.admits(event)) return;
   event.stopImmediatePropagation();
@@ -104,6 +124,13 @@ function filterInput(event: Event) {
   if (event.type !== 'pointerdown') event.preventDefault();
 }
 
+function returnFocus() {
+  dock?.returnFocus();
+  if (frameFocus instanceof HTMLElement && frameFocus.isConnected) frameFocus.focus({ preventScroll: true });
+  frameFocus = null;
+}
+
+if (!topFrame) window.addEventListener('focus', (event) => { if (event.target === window) returnFocus(); }, true);
 for (const type of inputEvents) window.addEventListener(type, filterInput, { capture: true, passive: false });
 
 function raiseInto(parent: Element) {
@@ -302,6 +329,10 @@ function connect() {
       dock?.setPosition(message.position);
       return;
     }
+    if (message.type === 'dock-focus') {
+      if (shield && !gate.armed) dock?.moveFocus(message.backward);
+      return;
+    }
     if (message.type === 'record-mode') {
       recordingMode = message.mode;
       syncVisualVisibility();
@@ -328,6 +359,7 @@ function connect() {
     }
     if (message.type !== 'state') {
       if (message.type === 'gate-arm' && message.inert) dock?.cancelDrag();
+      if (message.type === 'gate-focus') returnFocus();
       return gate.handle(message);
     }
     clearTimeout(expiry);

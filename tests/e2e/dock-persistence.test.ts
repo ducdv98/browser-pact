@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { toolResult, waitFor } from './g1-tools.ts';
 import { openPage } from './g2-tools.ts';
-import { focusWindow, inspectOverlay, overlayHook, overlayNode } from './g3-tools.ts';
+import { focusWindow, inspectOverlay, overlayHook, overlayNode, spaces } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 import { dockOn } from './person.ts';
 import { missingFeature } from './placeholder.ts';
@@ -69,5 +69,76 @@ test('the Dock keeps its position across reload and navigation, clamps on resize
     await page.drag(handoffGrip, { x: 1, y: handoffGrip.y });
     await dock.button('Give back');
     assert.equal(await visibleTab(), null);
+  });
+});
+
+test('the Person reaches and uses the Dock by keyboard while the Agent drives', async () => {
+  await withHarness({}, async (harness) => {
+    const frame = `${harness.urls.localhost}/input.html`;
+    const { page, call, windowId, spaceId } = await openPage(harness, 'Keyboard Dock', `${harness.urls.main}/input.html`);
+    await focusWindow(harness, windowId);
+    const dock = dockOn(page);
+    await dock.button('Take over');
+    const focused = async () => {
+      const { nodeId } = await overlayNode(page, 'dock');
+      return inspectOverlay<string | null>(page, nodeId, `function () {
+        const active = this.getRootNode().activeElement;
+        return active?.matches(':focus-visible') ? active.textContent : null;
+      }`);
+    };
+    const focusIs = (label: string | null) => waitFor(focused, (value) => value === label, `The Dock's focus should be on ${label}`);
+    const keys = {
+      Tab: { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 },
+      BackTab: { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers: 8 },
+      Enter: { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' },
+      Space: { key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' ' },
+    };
+    const press = async (key: keyof typeof keys, label: string | null) => {
+      await page.keys(keys[key]);
+      await focusIs(label);
+    };
+    const pageKeys = () => page.evaluate<number>('observed.keys.length');
+    const activeId = () => page.evaluate<string>('document.activeElement.id');
+    const control = async () => (await spaces(harness)).find((space) => space.spaceId === spaceId)?.control;
+    toolResult(await call('click', { target: '#editor' }));
+
+    for (const label of ['Take over', 'Pause', 'Stop', 'Side panel', null]) await press('Tab', label);
+    assert.equal(await activeId(), 'editor', 'Tab past the last button should return to the page');
+    await press('BackTab', 'Side panel');
+    // The Agent's next key still belongs to its field.
+    toolResult(await call('press', { keys: 'a' }));
+    assert.equal(await page.evaluate("document.querySelector('#editor').value"), 'a');
+    assert.equal(await focused(), null);
+    const agentKeys = await pageKeys();
+
+    await press('Tab', 'Take over');
+    await press('Tab', 'Pause');
+    await press('Enter', 'Resume');
+    assert.equal(await control(), 'AGENT_PAUSED');
+    await press('Space', 'Take over');
+    assert.equal(await control(), 'AGENT_CONTROL');
+    await press('Enter', 'Give back');
+    assert.equal(await control(), 'USER_CONTROL');
+    await press('Enter', 'Take over');
+    assert.equal(await control(), 'AGENT_CONTROL');
+    assert.equal(await pageKeys(), agentKeys, 'The page should not see keys meant for the Dock');
+
+    const grip = await dock.center(await overlayNode(page, 'dock-grip'));
+    await page.drag(grip, { x: 1, y: grip.y });
+    await press('BackTab', null);
+    await press('Tab', 'Controls');
+    await press('Enter', 'Take over');
+
+    // Focus inside a cross-site frame, which has no Dock of its own.
+    await page.evaluate(`document.body.insertAdjacentHTML('beforeend', '<iframe src="${frame}" width="400" height="300"></iframe>')`);
+    const child = await waitFor(() => harness.person.connectFrame(frame).catch(() => undefined), Boolean, 'The frame should load');
+    assert.ok(child);
+    await waitFor(() => child.evaluate('Boolean(window.observed)'), Boolean, 'The frame document should load');
+    await child.evaluate("document.querySelector('#editor').focus()");
+    await waitFor(() => page.evaluate('document.activeElement.localName'), (name) => name === 'iframe', 'The frame should have the focus');
+    await child.keys(keys.Tab);
+    await focusIs('Take over');
+    toolResult(await call('press', { keys: 'b' }));
+    assert.equal(await child.evaluate("document.querySelector('#editor').value"), 'b');
   });
 });

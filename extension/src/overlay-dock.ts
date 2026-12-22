@@ -50,7 +50,24 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
   let handoff = false;
   let revealTimer: number | undefined;
   let position = defaultDockPosition;
+  /** Where the page's focus was when the Person moved it into the Dock with Tab. */
+  let pageFocus: Element | null = null;
   let drag: { id: number; offsetX: number; offsetY: number; original: DockPosition; moved: boolean } | undefined;
+
+  const focused = () => {
+    const active = (element.getRootNode() as ShadowRoot).activeElement;
+    return active instanceof HTMLElement && element.contains(active) ? active : null;
+  };
+  const buttons = () => (tab.hidden ? [...controls.children] as HTMLElement[] : [tab]);
+  const focusButton = (control: HTMLElement | undefined) => control?.focus({ preventScroll: true, focusVisible: true });
+
+  /** Puts the focus back on the page, where the Agent's next key belongs. */
+  function returnFocus() {
+    const active = focused();
+    if (!active) return;
+    if (pageFocus?.isConnected && pageFocus instanceof HTMLElement) pageFocus.focus({ preventScroll: true });
+    if (focused()) active.blur();
+  }
 
   function place() {
     const tucked = tuckFor(position, view?.canTuck ?? false);
@@ -92,8 +109,10 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
 
   tab.addEventListener('click', (event) => {
     if (!event.isTrusted || isAgentInput(event)) return;
+    const hadFocus = focused() !== null;
     position = { ...position, tucked: null };
     place();
+    if (hadFocus) focusButton(buttons()[0]);
     save();
   });
 
@@ -164,6 +183,17 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
       }, dockRevealMs);
       if (wasHidden) updateVisibility();
     },
+    returnFocus,
+    /** Tab moves through the Dock's buttons, then back to the page. */
+    moveFocus(backward: boolean) {
+      if (element.hidden) return;
+      const all = buttons();
+      const active = focused();
+      if (!active) pageFocus = document.activeElement;
+      const next = active ? all.indexOf(active) + (backward ? -1 : 1) : backward ? all.length - 1 : 0;
+      if (all[next]) focusButton(all[next]);
+      else returnFocus();
+    },
     dragging(event: Event) {
       return event instanceof PointerEvent && drag?.id === event.pointerId;
     },
@@ -185,6 +215,7 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
       line1.textContent = next.line1;
       line2.textContent = next.line2;
       if (buttonsChanged) {
+        const hadFocus = focused() !== null;
         controls.replaceChildren(...next.buttons.map((action) => {
           const control = button(action);
           control.addEventListener('click', (event) => {
@@ -192,6 +223,7 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
           });
           return control;
         }));
+        if (hadFocus) focusButton(buttons()[0]);
       }
       place();
       if (swap && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
