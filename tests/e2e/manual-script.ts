@@ -1,0 +1,185 @@
+/**
+ * Runs a manual script: it sets up a scene, says what to look for, and asks the Person for a verdict on
+ * each point. Start one with `npm run manual -- NAME`.
+ *
+ * To add one, write tests/e2e/NAME.manual.ts that exports a ManualScript as its default. Its item is
+ * manual-NAME, a check in scripts/g6-checks.ts. Use withManualHarness() for a browser with the extension.
+ */
+import { globSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { codeChanged, currentPlatform, recordEvidence } from '../../scripts/evidence.ts';
+import { evidenceChecks } from '../../scripts/g6-checks.ts';
+import { withHarness } from './harness.ts';
+
+export interface Operator {
+  /** Asks for the verdict on a point. The scene, if given, repeats until the Person answers. */
+  check(point: string, scene?: () => Promise<unknown>): Promise<void>;
+  /** The version goes into the evidence. withManualHarness() sets it. */
+  setBrowserVersion(version: string): void;
+  print(line: string): void;
+}
+
+export interface ManualScript {
+  /** The check in scripts/g6-checks.ts that the evidence is for. */
+  item: string;
+  title: string;
+  /** What the Person should see or feel, by the name of each point. Every point needs a verdict. */
+  points: Record<string, string>;
+  run(operator: Operator): Promise<void>;
+}
+
+class Stopped extends Error {}
+
+/** Writes the evidence when every point has a verdict. Any other end leaves no evidence at all. */
+export async function runManualScript(script: ManualScript, name: string, {
+  ask, print = console.log, directory = join(process.cwd(), 'evidence'), repeatMs = 1_500,
+}: {
+  /** Undefined means that the Person stopped. The signal ends a question whose scene broke. */
+  ask(question: string, signal: AbortSignal): Promise<string | undefined>;
+  print?(line: string): void;
+  directory?: string;
+  /** The pause between two plays of a scene. */
+  repeatMs?: number;
+}) {
+  // An earlier pass must not outlive a run that stops half way.
+  rmSync(join(directory, `${script.item}.json`), { force: true });
+  const names = Object.keys(script.points);
+  const verdicts: Record<string, 'pass' | 'fail'> = {};
+  let browserVersion = '';
+
+  async function answer(signal: AbortSignal) {
+    while (true) {
+      const text = (await ask('  Is it so? [y]es, [n]o, [q]uit: ', signal))?.trim().toLowerCase();
+      if (text === undefined || text === 'q' || text === 'quit') throw new Stopped();
+      if (text === 'y' || text === 'yes') return 'pass';
+      if (text === 'n' || text === 'no') return 'fail';
+    }
+  }
+
+  async function check(point: string, scene?: () => Promise<unknown>) {
+    const expectation = script.points[point];
+    if (!expectation) throw new Error(`${name} has no point ${point}`);
+    print(`\n${names.indexOf(point) + 1}/${names.length} ${point}\n  ${expectation}`);
+    const question = new AbortController();
+    const answered = new AbortController();
+    const playing = (async () => {
+      while (scene && !answered.signal.aborted) {
+        await scene();
+        await delay(repeatMs, undefined, { signal: answered.signal }).catch(() => undefined);
+      }
+    })();
+    try {
+      verdicts[point] = await Promise.race([
+        answer(question.signal), playing.then(() => new Promise<never>(() => {})),
+      ]);
+    } finally {
+      answered.abort();
+      question.abort();
+      await playing;
+    }
+  }
+
+  print(`${script.title}: ${names.length} points`);
+  try {
+    await script.run({ check, print, setBrowserVersion: (version) => { browserVersion = version; } });
+  } catch (error) {
+    if (!(error instanceof Stopped)) throw error;
+    print('\nStopped. Nothing is recorded.');
+    return 'stopped';
+  }
+  const missing = names.filter((point) => !verdicts[point]);
+  if (missing.length) throw new Error(`${missing.join(', ')} has no verdict`);
+  const verdict = Object.values(verdicts).includes('fail') ? 'fail' : 'pass';
+  const file = recordEvidence({
+    item: script.item, verdict, browserVersion, measurements: verdicts, source: `npm run manual -- ${name}`,
+  }, { directory });
+  print(`\n${verdict === 'pass' ? 'Passed' : 'Failed'}: ${file}`);
+  return verdict;
+}
+
+/** The e2e harness with a browser the Person can see. */
+export async function withManualHarness(
+  operator: Operator, options: Parameters<typeof withHarness>[0], run: Parameters<typeof withHarness<void>>[1],
+) {
+  // The harness keeps logs of a run that throws. A Person who stops is no failure.
+  let stopped: Stopped | undefined;
+  await withHarness(options, async (harness) => {
+    operator.setBrowserVersion((await harness.browser.send<{ product: string }>('Browser.getVersion')).product);
+    try {
+      await run(harness);
+    } catch (error) {
+      if (!(error instanceof Stopped)) throw error;
+      stopped = error;
+    }
+  });
+  if (stopped) throw stopped;
+}
+
+export async function loadManualScripts() {
+  const directory = fileURLToPath(new URL('.', import.meta.url));
+  const scripts = new Map<string, ManualScript>();
+  for (const file of globSync('*.manual.ts', { cwd: directory }).sort()) {
+    const { default: script } = await import(new URL(file, import.meta.url).href) as { default: ManualScript };
+    scripts.set(file.replace(/\.manual\.ts$/, ''), script);
+  }
+  return scripts;
+}
+
+async function main() {
+  const { values, positionals: [name] } = parseArgs({
+    allowPositionals: true, options: { evidence: { type: 'string' } },
+  });
+  const scripts = await loadManualScripts();
+  const script = scripts.get(name);
+  if (!script) {
+    console.error(`Usage: npm run manual -- NAME [--evidence FOLDER]\nNames: ${[...scripts.keys()].join(', ')}`);
+    return 2;
+  }
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    console.error('A manual script needs a Person at a terminal.');
+    return 2;
+  }
+  // The harness and its helpers read this. A Person cannot judge a headless browser.
+  process.env.E2E_HEADLESS = '0';
+  const { os } = currentPlatform();
+  const wanted = evidenceChecks.get(script.item)?.os;
+  if (wanted && !os.startsWith(wanted)) console.log(`Note: the gate accepts this only from ${wanted}, not ${os}.`);
+  if (codeChanged('HEAD')) console.log('Note: the code differs from the last commit, so the gate will not accept this.');
+
+  const terminal = createInterface({ input: process.stdin, output: process.stdout });
+  const closed = new AbortController();
+  terminal.on('SIGINT', () => {
+    console.log('\nStopping…');
+    terminal.close();
+  });
+  terminal.on('close', () => closed.abort());
+  try {
+    const verdict = await runManualScript(script, name, {
+      directory: values.evidence,
+      ask: async (question, signal) => {
+        if (closed.signal.aborted) return undefined;
+        try {
+          return await terminal.question(question, { signal: AbortSignal.any([signal, closed.signal]) });
+        } catch (error) {
+          if (closed.signal.aborted || signal.aborted) return undefined;
+          throw error;
+        }
+      },
+    });
+    return verdict === 'pass' ? 0 : 1;
+  } finally {
+    terminal.close();
+  }
+}
+
+// The scripts import this module, so it must have loaded before main() loads them.
+if (import.meta.main) {
+  void main().then((status) => { process.exitCode = status; }, (error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}
