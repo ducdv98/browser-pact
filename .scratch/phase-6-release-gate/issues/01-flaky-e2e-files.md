@@ -22,6 +22,8 @@
 - [ ] Each file has a known cause and a fix, or an explicit decision by the owner
 - [ ] No file needs a retry in three full CI runs in a row
 
+**Runs after the last fixes:** Run 51067270211 (13, on 3cabe02) had no failure and no retry, but does not count: two macOS jobs and macOS Brave got no machine, and one Linux job passed its 20-minute limit because the Ubuntu mirror sent its packages at 65 kB/s (16 minutes, where 1 s is normal). The workflow now ends a download after 90 s and tries another mirror.
+
 **Also seen:**
 
 - The overlay only removes an iframe whose `src` names another extension. A frame that goes there later stays, and Chrome then refuses the debugger until it leaves.
