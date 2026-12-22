@@ -1109,7 +1109,7 @@ A release is published by pushing tag `vX.Y.Z` equal to the version in `package.
 | verify | `contents: read` | `verify-release.mjs` checks both exactly as the updater will; `smoke-release.mjs` unpacks, registers its broker for a throwaway profile, loads its extension in headless Chrome and waits until the extension reports ready |
 | publish | `contents: write` | `gh release create` with both files |
 
-Tarball `manifest.json`: `{"name": "browser-pact", "version": "X.Y.Z", "protocol": {"min": N, "max": N}, "files": {"<path>": "<sha256 hex>", ...}}`, listing every other file. Required: `broker.mjs`, `mcp/server.mjs`, `mcp/run-worker.mjs`, `extension/manifest.json` (same version).
+Tarball `manifest.json`: `{"name": "browser-pact", "version": "X.Y.Z", "protocol": {"min": N, "max": N}, "files": {"<path>": "<sha256 hex>", ...}}`, listing every other file. Required: `broker.mjs`, `mcp/server.mjs`, `mcp/run-worker.mjs`, `extension/manifest.json` (same version). The tarball also holds the `LICENSE` file.
 
 ## Build, testing and acceptance
 
