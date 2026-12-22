@@ -191,6 +191,8 @@ G6 holds when `check:g6` passes for the release candidate's commit: every item o
 - **Fixed: take-over hotkey on Wayland (product defect).** `chrome.windows.getLastFocused` can name an older window after a new one takes the focus, so the hotkey did nothing in a Space the Person had just opened. It now looks for the focused window in the full list.
 - **Fixed: Brave.** Every Brave test timed out at start because the harness registered the Broker in the profile. Brave looks in per-user folders, as the installer already knows.
 - **Fixed: macOS harness.** Downloads went to the runner's real Downloads folder, the runner asks for reduced motion, `/tmp` is a link to `/private/tmp`, and the preview test sampled a pixel under the Agent's edge light.
-- **Fixed: `browser_scroll` (product defect).** It could return before the page had moved when frames came slowly. It now reads the position after a frame and gives the scroll time to start.
+- **Partly fixed: `browser_scroll` (product defect).** It could return before the page had moved when frames came slowly. It now reads the position after a frame and gives the scroll time to start. It still happened once on macOS Brave afterwards (ticket 01).
+- **Fixed: Brave test defaults.** Brave changes the colours a web page reads from a canvas, and asks before it closes a window with several tabs. The screenshots were correct.
+- **Run 50984609824 (80aeebe):** 20 of 21 jobs passed, including macOS, macOS Brave and all Wayland jobs. Linux Brave failed on the canvas colours.
 - **Fixed: agent field (product defect).** The field could stay on the page after Take over when a covered window stopped its fade.
 - **Flaky files** are listed in ticket 01.

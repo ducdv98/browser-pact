@@ -16,7 +16,7 @@ test('screenshot settles through an in-flight request and a later DOM update', a
     const capturedBy = Date.now();
     const { bytes, mimeType } = imageBlock(replyImage);
     assert.equal(mimeType, 'image/png');
-    assert.deepEqual(await imagePixels(page, bytes, mimeType, [[20, 20]]), [[13, 171, 97, 255]]);
+    assert.deepEqual(await imagePixels(harness, bytes, mimeType, [[20, 20]]), [[13, 171, 97, 255]]);
     const size = pngSize(bytes);
     const meta = screenshotMeta(replyImage);
     assert.deepEqual(size, await page.evaluate('({width: innerWidth, height: innerHeight})'));
@@ -38,8 +38,8 @@ test('capture excludes the Dock for one image, supports clips and full pages, an
     const samples: [number, number][] = [[x, y], [x - 7, y], [x + 7, y], [x, y - 4], [x, y + 4]];
     const clean = imageBlock(await reply('screenshot', { format: 'png' }));
     const visible = imageBlock(await reply('screenshot', { format: 'png', includeOverlay: true }));
-    const cleanPixels = await imagePixels(page, clean.bytes, clean.mimeType, samples);
-    assert.notDeepEqual(await imagePixels(page, visible.bytes, visible.mimeType, samples), cleanPixels);
+    const cleanPixels = await imagePixels(harness, clean.bytes, clean.mimeType, samples);
+    assert.notDeepEqual(await imagePixels(harness, visible.bytes, visible.mimeType, samples), cleanPixels);
     await dock.button('Take over');
 
     const clip = await reply('screenshot', { format: 'png', target: '#tile' });

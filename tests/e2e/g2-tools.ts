@@ -99,9 +99,10 @@ export function pngSize(png: Buffer) {
   return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
 }
 
-export function imagePixels(page: PersonTab, bytes: Buffer, mimeType: string, points: readonly [number, number][]) {
+/** Reads on the extension's page: Brave changes the colours a web page reads from a canvas. */
+export function imagePixels(harness: Harness, bytes: Buffer, mimeType: string, points: readonly [number, number][]) {
   const image = JSON.stringify(`data:${mimeType};base64,${bytes.toString('base64')}`);
-  return page.evaluate<number[][]>(`(async () => {
+  return harness.person.extension.evaluate<number[][]>(`(async () => {
     const img = new Image();
     img.src = ${image};
     await img.decode();

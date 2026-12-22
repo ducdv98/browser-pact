@@ -152,7 +152,9 @@ test('Chrome restart leaves Saved Spaces dormant and Restore or Forget acts on t
     assert.ok(!beforeRestore.some(({ id }) => id === space.windowId), 'Restore should open a new window');
     assert.equal(space.name, 'Restore this checkout');
     assert.deepEqual([space.control, space.userReason, space.owner], ['USER_CONTROL', 'released', null]);
-    const liveTabs = await harness.person.tabsInWindow(space.windowId);
+    // A restored tab has no address until its page starts to load.
+    const liveTabs = await waitFor(() => harness.person.tabsInWindow(space.windowId!),
+      (tabs) => tabs.every(({ url }) => url), 'Every restored tab should load its page');
     const summaries = new Map(space.tabs.map((tab) => [tab.tabId, tab]));
     assert.deepEqual(liveTabs.map(({ id, url, active }) => {
       const tab = summaries.get(id!);

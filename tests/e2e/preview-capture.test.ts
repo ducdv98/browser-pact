@@ -23,7 +23,7 @@ test('the Space preview is a small image of the live active tab and leaves the S
       const viewport = await page.evaluate<{ width: number; height: number }>('({ width: innerWidth, height: innerHeight })');
       assert.ok(width > 0 && width < viewport.width && height > 0 && height < viewport.height,
         `Preview should be smaller than the viewport, received ${width} × ${height}`);
-      return (await imagePixels(page, bytes, mimeType, [[15, 15]]))[0];
+      return (await imagePixels(harness, bytes, mimeType, [[15, 15]]))[0];
     };
 
     const before = await capture();

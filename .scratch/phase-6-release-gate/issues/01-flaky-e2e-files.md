@@ -1,6 +1,6 @@
 # 01: Flaky e2e files on hosted CI
 
-**What to build:** Find and fix why these e2e files fail once and pass on retry, without loosening a test. Seen in hosted runs 50973245542, 50979665362 and 50981972052 on 2026-12-22.
+**What to build:** Find and fix why these e2e files fail once and pass on retry, without loosening a test. Seen in hosted runs 50973245542, 50979665362, 50981972052 and 50984609824 on 2026-12-22.
 
 **Blocked by:** None (can start immediately)
 
@@ -8,13 +8,14 @@
 
 | File | Where | What is known |
 | --- | --- | --- |
-| `results` | macOS, macOS Brave | `browser_scroll` returned before the page moved. Fixed in the product; confirm over several runs |
+| `results` | macOS, macOS Brave | **Open.** After `browser_scroll`, `scrollTop` is still 0. The wait for drawn frames did not fully fix it: it failed again on macOS Brave in run 50984609824. May be a product defect |
 | `run-stop` | macOS | Teardown got `EPERM` for a process group that had exited. Fixed in the harness; confirm |
-| `restore-spaces` | macOS; locally headless under load | Cause unknown |
-| `foreign-extension` | macOS Brave | `DEBUGGER_ATTACH_FAILED: Cannot access a chrome-extension:// URL of different extension`; may be a gap in the attach retry, so a product defect |
+| `restore-spaces` | macOS, macOS Brave; locally headless under load | One cause fixed: the test read tab addresses before the restored tabs started to load. Confirm |
+| `foreign-extension` | macOS, macOS Brave | **Open.** Run 50981972052 showed `DEBUGGER_ATTACH_FAILED: Cannot access a chrome-extension:// URL of different extension`; may be a gap in the attach retry, so a product defect |
 | `harness-smoke` | macOS Brave, Wayland | On Brave the temporary folder was still there after teardown |
-| `overview` | Linux x64 headless, macOS | On macOS the new Overview window was missing from the window list (`type` undefined) |
-| `acceptance` | locally under load | The 120-event typing burst passed its input deadline; it takes about 8.4 s on an idle machine |
+| `overview` | Linux x64 headless, macOS | The test could pick up the old Overview while its window was closing. Fixed in the test; confirm |
+| `acceptance` | macOS Brave; locally under load | macOS Brave: browser start passed the 30 s limit. Locally: the 120-event typing burst passed its input deadline; it takes about 8.4 s on an idle machine |
+| `screenshot-settle` | Brave, Linux and macOS | Brave changes the colours a web page reads from a canvas. The test now reads them on the extension page. Confirm |
 
 - [ ] Each file has a known cause and a fix, or an explicit decision by the owner
 - [ ] No file needs a retry in three full CI runs in a row

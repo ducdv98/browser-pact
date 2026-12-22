@@ -79,10 +79,10 @@ export async function makeEnvironment(directory: string) {
     mkdir(path, { recursive: true })
   )));
   if (brave) {
-    // Brave asks where to save each download; use Chrome's default.
+    // Brave asks where to save each download and before it closes a window with several tabs; Chrome does not.
     await mkdir(join(profile, 'Default'), { recursive: true });
     await writeFile(join(profile, 'Default/Preferences'), JSON.stringify({
-      download: { prompt_for_download: false },
+      download: { prompt_for_download: false }, brave: { enable_window_closing_confirm: false },
     }));
   }
   return { profile, hostDir, env };

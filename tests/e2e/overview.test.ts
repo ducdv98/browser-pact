@@ -169,6 +169,8 @@ test('the toolbar and Overview shortcut open or reuse an Overview outside Space 
     for (const { id } of await browserWindows()) {
       if (id !== windowId) await worker.evaluate(`chrome.windows.remove(${id})`);
     }
+    // Chrome can answer before the windows, and the old Overview in them, are gone.
+    await waitFor(browserWindows, (items) => items.every(({ id }) => id === windowId), 'Close every window but the Space');
     await worker.evaluate(`chrome.tabs.get(${tabId}).then(tab => chrome.action.onClicked.dispatch(tab))`);
     const [newOverview] = await waitFor(overviewTabs, (tabs) => tabs.length === 1, 'Create a window when every window is a Space');
     assert.notEqual(newOverview.windowId, windowId);
