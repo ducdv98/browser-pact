@@ -182,7 +182,7 @@ for (const { detached, database, description } of [
   { detached: false, description: 'a helper in its process group' },
   { detached: true, description: 'a helper outside its process group' },
   { detached: true, database: '', description: 'a detached crash handler' },
-  // macOS resolves /tmp to /private/tmp.
+  // macOS resolves /tmp to /private/tmp, and process.cwd() already answers with that.
   { detached: true, database: '/private', description: 'a detached crash handler with a resolved path' },
 ]) test(`Chrome teardown ends ${description} before removing the directory`, async (t) => {
   const fixture = await mkdtemp('/tmp/harness-smoke-');
@@ -218,8 +218,9 @@ for (const { detached, database, description } of [
       `} else {`,
       `  writeFileSync(${JSON.stringify(directoryFile)}, directory);`,
       `  const helperOption = ${database !== undefined
-        ? `'--database=${database}' + directory + '/home/Library/Application Support/Crashpad'`
-        : `process.argv.find((arg) => arg.startsWith('--user-data-dir='))`};`,
+        ? `'--database=${database}' + directory.replace(/^\\/private/, '') + '/home/Library/Application Support/Crashpad'`
+        // Only its group identifies the helper that stays in it.
+        : detached ? `process.argv.find((arg) => arg.startsWith('--user-data-dir='))` : `'--type=utility'`};`,
       `  fork(__filename, ['helper', helperOption, '--monitor-self'], { detached: ${detached}, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] })`,
       `    .once('message', () => process.exit(0));`,
       `}`,

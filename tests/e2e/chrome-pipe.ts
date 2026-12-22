@@ -8,6 +8,17 @@ const profileOption = '--user-data-dir=';
 /** macOS links /tmp and /var into /private, and a process can name either path. */
 const unresolved = (path: string) => path.replace(/^\/private(?=\/(tmp|var)\/)/, '');
 
+/** Signals a process, or a group when the id is negative. */
+function signalIfPresent(id: number, signal: NodeJS.Signals) {
+  try {
+    process.kill(id, signal);
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    // macOS answers EPERM for processes that have exited but are not reaped yet. stop() reports one that stays.
+    if (code !== 'ESRCH' && !(code === 'EPERM' && process.platform === 'darwin')) throw error;
+  }
+}
+
 interface Message {
   id?: number;
   result?: unknown;
@@ -160,13 +171,7 @@ export class ChromePipe {
       const survivors = await this.survivors();
       if (!survivors.length) return;
       for (const pid of survivors) {
-        try {
-          process.kill(pid, 'SIGKILL');
-        } catch (error) {
-          const { code } = error as NodeJS.ErrnoException;
-          // macOS answers EPERM for a process that is exiting. One that stays is reported below.
-          if (code !== 'ESRCH' && !(code === 'EPERM' && process.platform === 'darwin')) throw error;
-        }
+        signalIfPresent(pid, 'SIGKILL');
       }
       await delay(25);
     }
@@ -198,12 +203,6 @@ export class ChromePipe {
   }
 
   private signalGroup(signal: NodeJS.Signals) {
-    try {
-      process.kill(-this.pid, signal);
-    } catch (error) {
-      const { code } = error as NodeJS.ErrnoException;
-      // macOS answers EPERM for a group whose last members have exited but are not reaped yet.
-      if (code !== 'ESRCH' && !(code === 'EPERM' && process.platform === 'darwin')) throw error;
-    }
+    signalIfPresent(-this.pid, signal);
   }
 }
