@@ -145,7 +145,7 @@ test('Chrome startup times out, stops the process and retains its logs', async (
   }
 });
 
-test('Chrome teardown waits for a helper before removing the directory', async (t) => {
+for (const detached of [false, true]) test(`Chrome teardown ends a helper ${detached ? 'outside' : 'in'} its process group before removing the directory`, async (t) => {
   const fixture = await mkdtemp('/tmp/harness-smoke-');
   const chrome = join(fixture, 'chrome');
   const helperSocket = join(fixture, 'helper.sock');
@@ -175,21 +175,21 @@ test('Chrome teardown waits for a helper before removing the directory', async (
       `  socket.once('connect', () => process.send('ready'));`,
       `} else {`,
       `  writeFileSync(${JSON.stringify(directoryFile)}, directory);`,
-      `  fork(__filename, ['helper'], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] })`,
+      `  fork(__filename, ['helper', '--user-data-dir=' + directory], { detached: ${detached}, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] })`,
       `    .once('message', () => process.exit(0));`,
       `}`,
     ].join('\n'), { mode: 0o700 });
 
     // Hold the signal until teardown checks for survivors so the race is repeatable.
     t.mock.method(process, 'kill', (pid: number, signal?: NodeJS.Signals | number) => {
-      if (pid < 0 && signal === 'SIGKILL' && group === undefined) {
+      if (!detached && pid < 0 && signal === 'SIGKILL' && group === undefined) {
         group = pid;
         held = true;
         return true;
       }
-      if (pid === group && signal === 0 && held) {
+      if (group !== undefined && pid > 0 && signal === 'SIGKILL' && held) {
         held = false;
-        kill(pid, 'SIGKILL');
+        kill(group, 'SIGKILL');
       }
       return kill(pid, signal);
     });

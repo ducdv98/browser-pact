@@ -41,6 +41,10 @@ test('the Agent keeps its debugger when Chrome refuses it near the other extensi
   await withHarness({ fixtureExtensions: [fixture] }, async (harness) => {
     const { person, urls } = harness;
     const url = `${urls.main}/foreign-extension.html`;
+    // Before there is a Space, because Chrome opens a tab in the focused window and a Space removes the iframe.
+    const ordinaryTab = await person.open(url);
+    const source = await waitFor(() => ordinaryTab.evaluate<string | undefined>('document.querySelector("#extension-frame")?.src'),
+      Boolean, 'The other extension should insert its iframe in the ordinary tab');
     const { page, tabId } = await openPage(harness, 'Refused debugger', url);
     const evaluate = async () => toolResult<{ result: { value: number } }>(await harness.callTool(0, 'browser_cdp', {
       tabId, method: 'Runtime.evaluate', params: { expression: '6 * 7', returnByValue: true },
@@ -62,9 +66,6 @@ test('the Agent keeps its debugger when Chrome refuses it near the other extensi
 
     // An iframe that goes to the other extension later is not removed, so the page decides when it leaves.
     await drop();
-    const ordinaryTab = await person.open(url);
-    const source = await waitFor(() => ordinaryTab.evaluate<string | undefined>('document.querySelector("#extension-frame")?.src'),
-      Boolean, 'The other extension should insert its iframe in the ordinary tab');
     await page.evaluate(`(() => {
       const frame = document.body.appendChild(document.createElement('iframe'));
       frame.id = 'late-frame';

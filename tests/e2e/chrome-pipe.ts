@@ -20,6 +20,8 @@ export class ChromePipe {
   readonly pid: number;
   private readonly exited: Promise<void>;
   private readonly input: Writable;
+  /** Chrome's working folder, which holds its profile. */
+  private readonly directory: string;
   private readonly pending = new Map<number, Pending>();
   private nextId = 0;
   private failure?: Error;
@@ -28,6 +30,7 @@ export class ChromePipe {
     const child = spawn(binary, args, {
       cwd, env, detached: true, stdio: ['ignore', logFd, logFd, 'pipe', 'pipe'],
     });
+    this.directory = cwd;
     // A failed spawn has no PID and is reported by the error event.
     this.pid = child.pid ?? 0;
     this.exited = new Promise((resolve) => { child.once('close', () => resolve()); });
@@ -145,32 +148,44 @@ export class ChromePipe {
         await this.exited;
       }
     }
-    // Wait for any helpers that were still alive when Chrome closed its pipes.
-    if (!this.signalGroup('SIGKILL')) return;
+    // Helpers can outlive Chrome, and some leave its process group. Any of them could write to the folder again.
+    this.signalGroup('SIGKILL');
     for (let attempt = 0; attempt < 40; attempt++) {
-      if (!this.signalGroup(0)) return;
-      // A zombie still has a PID but cannot write to the profile.
-      const { stdout } = await execFileAsync('/bin/ps', ['-A', '-o', 'pgid=', '-o', 'stat='], { timeout: 1_000 });
-      const hasLiveMember = stdout.split('\n').some((line) => {
-        const [group, state] = line.trim().split(/\s+/);
-        return Number(group) === this.pid && !state?.startsWith('Z');
-      });
-      if (!hasLiveMember) return;
+      const survivors = await this.survivors();
+      if (!survivors.length) return;
+      for (const pid of survivors) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch (error) {
+          const { code } = error as NodeJS.ErrnoException;
+          // macOS answers EPERM for a process that is exiting. One that stays is reported below.
+          if (code !== 'ESRCH' && !(code === 'EPERM' && process.platform === 'darwin')) throw error;
+        }
+      }
       await delay(25);
     }
-    throw new Error(`Chrome process group ${this.pid} is still present after teardown`);
+    throw new Error(`Processes of Chrome ${this.pid} are still present after teardown: ${(await this.survivors()).join(', ')}`);
   }
 
-  private signalGroup(signal: NodeJS.Signals | 0) {
+  /** Live processes in Chrome's group, or with Chrome's temporary folder in their command line. */
+  private async survivors() {
+    const { stdout } = await execFileAsync('/bin/ps', ['-A', '-ww', '-o', 'pid=,pgid=,stat=,command='],
+      { timeout: 1_000, maxBuffer: 16 * 1024 * 1024 });
+    return stdout.split('\n').flatMap((line) => {
+      const [, pid, group, state, command] = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line) ?? [];
+      // A zombie still has a PID but cannot write to the folder.
+      if (!pid || state.startsWith('Z') || Number(pid) === process.pid) return [];
+      return Number(group) === this.pid || command.includes(this.directory) ? [Number(pid)] : [];
+    });
+  }
+
+  private signalGroup(signal: NodeJS.Signals) {
     try {
       process.kill(-this.pid, signal);
-      return true;
     } catch (error) {
       const { code } = error as NodeJS.ErrnoException;
-      if (code === 'ESRCH') return false;
       // macOS answers EPERM for a group whose last members have exited but are not reaped yet.
-      if (code === 'EPERM' && process.platform === 'darwin') return true;
-      throw error;
+      if (code !== 'ESRCH' && !(code === 'EPERM' && process.platform === 'darwin')) throw error;
     }
   }
 }
