@@ -299,7 +299,10 @@ export function createAgentField() {
       if (next && wasActive && visible() && !reduceMotion && renderer) {
         const animation = canvas.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 180, fill: 'forwards' });
         fade = animation;
-        animation.onfinish = () => { if (fade === animation) clear(); };
+        const finish = () => { if (fade === animation) clear(); };
+        animation.onfinish = finish;
+        // An animation does not finish while Chrome is not drawing a covered window.
+        setTimeout(finish, 500);
       } else {
         clear();
       }
