@@ -153,7 +153,7 @@ If the file already has other settings, add `"autoUpdate": false` to them. To up
 2. Remove browser-pact at `chrome://extensions`.
 3. If you connected Claude Code for all folders, run `claude mcp remove --scope user browser-pact`. If you connected another agent, remove browser-pact from its MCP settings.
 
-Your logs, reports, recordings, captures and settings stay in `~/.browser-pact`. Delete that folder if you do not want them. A separate profile that you started for sites you do not trust is in the folder that its command printed; delete that too. Uninstalling does not touch your browser profile.
+Your logs, reports, recordings, captures and settings stay in `~/.browser-pact`, and so do the separate profiles that you started for sites you do not trust (in `isolated`). Delete that folder if you do not want them. Uninstalling does not touch your browser profile.
 
 ## Known limitations
 

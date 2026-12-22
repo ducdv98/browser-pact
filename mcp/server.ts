@@ -1,14 +1,15 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import type { CallToolRequest, CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import pkg from '../package.json' with { type: 'json' };
-import { MCP_SERVER_NAME } from '../shared/identity.ts';
+import { MCP_SERVER_NAME, cleanAgentName } from '../shared/identity.ts';
 import { ProtocolFailure, protocolError } from '../shared/protocol-error.ts';
 import type { ProtocolError } from '../shared/protocol.ts';
 import { BrokerClient } from './broker-client.ts';
 import { Blocks } from './blocks.ts';
+import { createCallLog } from './call-log.ts';
 import { Engine } from './engine.ts';
 import { registerPhaseOne } from './phase-one-tools.ts';
 import { registerAdvanced } from './advanced-tools.ts';
@@ -19,6 +20,7 @@ import { browserRun, createRunHandler } from './run-tool.ts';
 import { agentInstructions, tools } from './tool-schemas.ts';
 
 const broker = new BrokerClient();
+const logCall = createCallLog(broker.home, cleanAgentName(broker.agentName));
 const server = new Server(
   { name: MCP_SERVER_NAME, version: pkg.version },
   { instructions: agentInstructions, capabilities: { tools: { listChanged: true } } },
@@ -79,7 +81,14 @@ server.setRequestHandler(ListToolsRequestSchema, () => ({
   })),
 }));
 
-server.setRequestHandler(CallToolRequestSchema, async ({ params }): Promise<CallToolResult> => {
+// Every error reply starts with its code: `CODE: message`.
+function outcome({ isError, content }: CallToolResult) {
+  if (!isError) return 'ok';
+  const [first] = content;
+  return (first?.type === 'text' && /^[A-Z_]+(?=: )/.exec(first.text)?.[0]) || 'ERROR';
+}
+
+async function callTool(params: CallToolRequest['params']): Promise<CallToolResult> {
   const definition = definitions.get(params.name);
   if (!definition) return toolError({ code: 'BAD_REQUEST', message: `Tool ${params.name} not found.` });
 
@@ -99,6 +108,14 @@ server.setRequestHandler(CallToolRequestSchema, async ({ params }): Promise<Call
     if (!(error instanceof ProtocolFailure)) console.error(error);
     return toolError(protocolError(error));
   }
+}
+
+server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+  const started = performance.now();
+  const result = await callTool(params);
+  // An unknown name is free text from the Agent, so it stays out of the log.
+  logCall(definitions.has(params.name) ? params.name : 'unknown', performance.now() - started, outcome(result));
+  return result;
 });
 
 await server.connect(new StdioServerTransport());

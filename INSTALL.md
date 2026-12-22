@@ -46,4 +46,4 @@ Ask the Person to restart their agent client so the new MCP server loads. Setup 
 
 ## Removing it
 
-`npm run install:host -- --uninstall --browser <browser>` removes what the installer made and the native host registration. It keeps logs, reports, recordings, captures and settings, and never touches the browser profile.
+`npm run install:host -- --uninstall --browser <browser>` removes what the installer made and the native host registration. It keeps logs, reports, recordings, captures, settings and isolated profiles, and never touches the browser profile.

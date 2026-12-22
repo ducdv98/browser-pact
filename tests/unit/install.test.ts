@@ -165,6 +165,20 @@ test('uninstall removes managed files and keeps other native hosts and profile f
   assert.equal(readFileSync(profile, 'utf8'), '{"profile":"preserve"}');
 });
 
+test('installing again and uninstalling keep the isolated profiles and say so', async (t) => {
+  const { run, home } = await fixture(t);
+  assert.equal((await run()).exitCode, 0);
+  const cookies = join(home, 'isolated/demo/profile/Cookies');
+  mkdirSync(join(home, 'isolated/demo/profile'), { recursive: true });
+  writeFileSync(cookies, 'signed in');
+  assert.equal((await run()).exitCode, 0);
+  assert.equal(readFileSync(cookies, 'utf8'), 'signed in');
+  const result = await run('--uninstall');
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(readFileSync(cookies, 'utf8'), 'signed in');
+  assert.match(result.stdout, /Kept your data in .*isolated/);
+});
+
 test('warns when several browsers share the Broker and when Chromium is a Snap', async (t) => {
   const { run, context, home } = await fixture(t);
   const { runInstall } = await loadInstaller();

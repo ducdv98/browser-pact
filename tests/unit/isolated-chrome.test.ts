@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { installFolders } from './g5-fixtures.ts';
@@ -30,4 +30,41 @@ test('refuses isolated Brave on macOS and invalid names', async (t) => {
   const { userHome, checkout } = installFolders(t);
   assert.throws(() => planIsolated(['demo', '--browser', 'brave'], { platform: 'darwin', userHome, env: {}, checkout }), /Keychain/);
   assert.throws(() => planIsolated(['../escape'], { platform: 'linux', userHome, env: {}, checkout }), /name/);
+});
+
+function chromeOnly(directory: string) {
+  const chrome = join(directory, 'chrome');
+  writeFileSync(chrome, '#!/bin/sh\n');
+  chmodSync(chrome, 0o700);
+  return { CHROME_PATH: chrome };
+}
+
+test('keeps isolated profiles under the state folder', async (t) => {
+  const { planIsolated } = await load();
+  const { userHome, checkout, directory } = installFolders(t);
+  const env = chromeOnly(directory);
+  const plan = planIsolated(['demo'], { platform: 'linux', userHome, env, checkout });
+  assert.equal(plan.profile, join(userHome, '.browser-pact/isolated/demo/profile'));
+  assert.equal(plan.state, join(userHome, '.browser-pact/isolated/demo/state'));
+  const moved = planIsolated(['demo'], { platform: 'linux', userHome, env: { ...env, BROWSER_PACT_HOME: join(directory, 'state') }, checkout });
+  assert.equal(moved.profile, join(directory, 'state/isolated/demo/profile'));
+});
+
+test('names a profile left in the earlier folder instead of starting an empty one', async (t) => {
+  const { planIsolated } = await load();
+  const { userHome, checkout, directory } = installFolders(t);
+  const env = chromeOnly(directory);
+  const context = { platform: 'linux', userHome, env, checkout };
+  const earlier = join(userHome, '.browser-pact-isolated');
+  mkdirSync(join(earlier, 'demo/profile'), { recursive: true });
+  assert.throws(() => planIsolated(['demo'], context), (error: Error) => {
+    assert.ok(error.message.includes(join(earlier, 'demo')), error.message);
+    assert.ok(error.message.includes(`mv ${join(earlier, 'demo')} ${join(userHome, '.browser-pact/isolated/demo')}`), error.message);
+    return true;
+  });
+  // Another name, a moved profile and a folder chosen by hand all start.
+  planIsolated(['other'], context);
+  assert.equal(planIsolated(['demo'], { ...context, env: { ...env, BROWSER_PACT_ISOLATED_HOME: earlier } }).profile, join(earlier, 'demo/profile'));
+  mkdirSync(join(userHome, '.browser-pact/isolated/demo/profile'), { recursive: true });
+  planIsolated(['demo'], context);
 });
