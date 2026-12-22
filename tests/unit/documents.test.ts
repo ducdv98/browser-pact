@@ -14,25 +14,28 @@ const required: Record<string, { sections: string[]; phrases?: RegExp[] }> = {
       'How control works', 'Install', 'Platforms and browsers', 'What an Agent can and cannot do',
       'Privacy', 'Updates', 'Uninstall', 'Known limitations', 'Documents', 'Licence',
     ],
-    phrases: [/developer mode/i, /!\[[^\]]+\]\([^)]+\)/, /\bMIT\b/],
+    phrases: [/developer mode must stay on/i, /!\[[^\]]+\]\([^)]+\)/, /\]\(docs\/Technical%20specification\.md\)/, /\bMIT\b/],
   },
   'INSTALL.md': {
-    sections: ['Rules', '1. Check the requirements', '3. Install', '6. Wait for doctor', 'Removing it'],
+    sections: [
+      'Rules', '1. Check the requirements', '3. Install', '4. Ask the Person for the one manual step',
+      '6. Wait for doctor', 'Removing it',
+    ],
     phrases: [/developer mode must stay on/i],
   },
 };
 const documents = globSync(['*.md', 'docs/**/*.md'], { cwd: repo }).map((path) => path.replaceAll('\\', '/')).sort();
 
 const scripts: Record<string, string> = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')).scripts;
-const npmBuiltIns = new Set(['ci', 'install', 'uninstall', 'ls', 'audit', 'version']);
+const npmBuiltIns = new Set(['ci', 'install', 'uninstall', 'exec', 'ls', 'audit', 'version']);
 const scriptShortcuts = new Set(['test', 'start', 'stop', 'restart']);
 
-const fence = /^ {0,3}(`{3,}|~{3,})[^\n]*\n([\s\S]*?)^ {0,3}\1[^\n]*$/gm;
+const fence = /^ *(`{3,}|~{3,})[^\n]*\n([\s\S]*?)^ *\1[`~]* *$/gm;
 const withoutFences = (text: string) => text.replace(fence, '');
 const withoutCode = (text: string) => withoutFences(text).replace(/(`+)[^`]+\1/g, 'code');
 
 function headings(text: string) {
-  return [...withoutFences(text).matchAll(/^#{1,6} +(.+?) *$/gm)].map((match) => match[1]);
+  return [...withoutFences(text).matchAll(/^#{1,6} +(.+?)(?: +#+)? *$/gm)].map((match) => match[1]);
 }
 
 // The ids GitHub gives to headings.
@@ -49,9 +52,10 @@ function anchors(text: string) {
 function links(text: string) {
   const prose = withoutCode(text);
   return [
-    ...prose.matchAll(/\]\(\s*<?([^\s)>]+)>?(?:\s+"[^"]*")?\s*\)/g),
+    ...prose.matchAll(/\]\(\s*<([^>\n]+)>/g),
+    ...prose.matchAll(/\]\(\s*([^\s)<]+)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)/g),
     ...prose.matchAll(/^ {0,3}\[[^\]]+\]:\s*<?([^\s>]+)>?/gm),
-    ...prose.matchAll(/\b(?:href|src|srcset)="([^"\s]+)[^"]*"/g),
+    ...prose.matchAll(/\b(?:href|src)=["']([^"']+)["']/g),
   ].map((match) => match[1]);
 }
 
@@ -59,7 +63,9 @@ function links(text: string) {
 function brokenLinks(path: string, text: string) {
   return links(text).filter((link) => {
     if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(link)) return false;
-    const [file, anchor] = link.split('#').map(decodeURIComponent);
+    if (!URL.canParse(link, 'https://example.com') || /%(?![\da-f]{2})/i.test(link)) return true;
+    const [address, anchor] = link.split('#').map(decodeURIComponent);
+    const file = address.split('?')[0];
     const target = file ? posix.join(dirname(path), file) : path;
     if (link.startsWith('/') || target.startsWith('../') || !existsSync(join(repo, target))) return true;
     if (!anchor || !target.endsWith('.md')) return false;
@@ -72,8 +78,9 @@ function brokenCommands(text: string) {
   const code = [
     ...[...text.matchAll(fence)].map((match) => match[2]),
     ...[...withoutFences(text).matchAll(/(`+)([^`]+)\1/g)].map((match) => match[2]),
-  ].join('\n');
-  const npm = [...code.matchAll(/\bnpm +(?:(run|run-script) +)?([\w:.-]+)/g)].filter(([, run, name]) => (
+  ].join('\n').replace(/\\\n/g, ' ');
+  const npmCommand = /\bnpm\s+(?:--?[\w-]+\s+)*(?:(run|run-script)\s+)?(?:--?[\w-]+\s+)*([\w:][\w:.-]*)/g;
+  const npm = [...code.matchAll(npmCommand)].filter(([, run, name]) => (
     run || scriptShortcuts.has(name) ? !Object.hasOwn(scripts, name) : !npmBuiltIns.has(name)
   ));
   const node = [...code.matchAll(/\bnode +((?:[\w.-]+\/)+[\w.-]+\.[cm]?[jt]s)\b/g)]
@@ -93,8 +100,7 @@ for (const [path, { sections, phrases = [] }] of Object.entries(required)) {
 for (const path of documents) {
   test(`${path} has working links and commands`, () => {
     const text = readFileSync(join(repo, path), 'utf8');
-    assert.deepEqual(brokenLinks(path, text), [], 'Broken links');
-    assert.deepEqual(brokenCommands(text), [], 'Unknown commands');
+    assert.deepEqual({ links: brokenLinks(path, text), commands: brokenCommands(text) }, { links: [], commands: [] });
   });
 }
 
@@ -104,10 +110,12 @@ test('the link check finds missing files and headings and ignores code and other
     '[ok](INSTALL.md) [ok](docs/Technical%20specification.md#security) [ok](#one-thing) [ok](#same-1)',
     '[site](https://example.com/none.md) `[code](none.md)`', '```md', '[fenced](none.md)', '# Not a heading', '```',
     '[bad](none.md) ![bad](docs/none.png "Title") [bad](#not-a-heading) [bad](INSTALL.md#none) [bad](../outside.md)',
-    '<img src="none.png" alt="">', '[ref]: missing.md',
+    '<img src="none.png" alt="">', '[ref]: missing.md', "[bad](titled.md 'Title') [bad](<two words.md>) [bad](bad%ZZ.md)",
+    '````md', '```md', '[fenced](none.md)', '```', '````', '[ok](INSTALL.md?plain=1#rules)',
   ].join('\n');
   assert.deepEqual(brokenLinks('README.md', text), [
-    'none.md', 'docs/none.png', '#not-a-heading', 'INSTALL.md#none', '../outside.md', 'missing.md', 'none.png',
+    'two words.md', 'none.md', 'docs/none.png', '#not-a-heading', 'INSTALL.md#none', '../outside.md', 'titled.md', 'bad%ZZ.md',
+    'missing.md', 'none.png',
   ]);
   assert.deepEqual(brokenLinks('docs/PRD.md', '[ok](../README.md) [bad](README.md)'), ['README.md']);
 });
@@ -115,7 +123,11 @@ test('the link check finds missing files and headings and ignores code and other
 test('the command check finds unknown npm scripts and script files, only in code', () => {
   const text = [
     'Any npm command works. Run `npm ci`, `npm test`, `npm run doctor -- --browser brave` or `node scripts/doctor.mjs`.',
-    'Not `npm run nothing`, `npm start`, `npm instal` or `node scripts/none.mjs`.', '```sh', 'npm run build', 'npm run gone', '```',
+    'Not `npm run nothing`, `npm start`, `npm instal` or `node scripts/none.mjs`.',
+    '```sh', 'npm run --if-present build', 'npm --silent run typecheck',
+    'npm run gone', 'npm \\', '  run split', '```',
   ].join('\n');
-  assert.deepEqual(brokenCommands(text), ['npm run gone', 'npm run nothing', 'npm start', 'npm instal', 'node scripts/none.mjs']);
+  assert.deepEqual(brokenCommands(text), [
+    'npm run gone', 'npm    run split', 'npm run nothing', 'npm start', 'npm instal', 'node scripts/none.mjs',
+  ]);
 });

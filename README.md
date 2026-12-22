@@ -15,9 +15,10 @@ browser-pact has not reached version 1.0 yet. Expect rough edges.
 The Agent works in a **Space**: a separate browser window that belongs to one Agent. It opens behind your window where your system allows it, so you can go on working.
 
 - **While the Agent drives**, your clicks and keys on that page are blocked, so that you do not disturb each other. The address bar, the tabs and the toolbar still work.
-- **Take over** gives you the page at once and cancels what the Agent had waiting. The Agent cannot take the page back. It goes on only when you press **Give back**, or assign the Space to an Agent.
-- **Pause** makes the Agent wait until you press **Resume**. **Stop** ends its task in that Space.
-- **The Agent can ask for you**, for example to sign in or solve a CAPTCHA. The bar then says "Your turn".
+- **Take over** gives you the page at once and cancels what the Agent had waiting. The Agent cannot take the page back. It goes on only when you press **Give back**, or assign the Space to an Agent in the overview.
+- **Pause** makes the Agent wait until you press **Resume**. After two minutes the waiting step fails, and the Agent has to try it again.
+- **Stop** cancels what the Agent is doing and gives you the page. Your agent program keeps running, and it can return to that Space. It is told to do so only if you ask.
+- **The Agent can ask for you**, for example to sign in or solve a CAPTCHA. The bar then says "Your turn". Press **Give back** when you are done. The Agent can also go on by itself when it thinks you are done; to prevent that, press **Stop** in the side panel.
 
 The buttons are in the Dock, the small bar on each page of a Space. There are also shortcuts, which you can change at `chrome://extensions/shortcuts`:
 
@@ -56,9 +57,9 @@ cd browser-pact
 
 2. Load the extension. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**, and pick the folder that the installer printed, normally `~/.browser-pact/extension`. The folder is hidden: paste its path with Cmd+Shift+G on macOS or Ctrl+L on Linux.
 
-3. Connect your agent. In this folder, Claude Code finds browser-pact through the `.mcp.json` file that the installer wrote. To use it from any folder, run the `claude mcp add` command that the installer printed. For another agent, add an MCP server with the command and the setting shown in `.mcp.json`.
+3. Connect your agent. In this folder, Claude Code finds browser-pact through the `.mcp.json` file that the installer wrote. To use it from any folder, run the `claude mcp add` command that the installer printed. For another agent, add an MCP server with the `command`, `args` and `env` values from `.mcp.json`.
 
-4. Check the result, using the same browser name. Every line should say `ok`; a line that says `fail` tells you what to do.
+4. Check the result, using the same browser name. Every line should say `ok`; a line that says `fail` tells you what to do. The `Serving browser` line should name your browser.
 
    ```sh
    npm run doctor -- --browser chrome
@@ -66,19 +67,20 @@ cd browser-pact
 
 5. Restart your agent and ask for something small: "Open example.com in a Space and tell me what it says."
 
-**Why by hand, and why developer mode must stay on.** browser-pact is not in the Chrome Web Store, and the browser lets only you load an extension from a folder. The browser accepts such an extension only in developer mode. If you turn developer mode off, it can disable browser-pact, also after an update.
+**Why by hand, and why developer mode must stay on.** browser-pact is not in the Chrome Web Store, so you load it into your browser yourself, from a folder. The browser accepts such an extension only in developer mode. If you turn developer mode off, it can disable browser-pact, also after an update.
 
 ## Platforms and browsers
 
 "Tested" means that our automated tests run there. "Untested" means that it should work, but nobody checks it for each change.
 
-| | Tested | Untested |
-| --- | --- | --- |
-| **macOS** | macOS 15 on Apple silicon | Other versions, Intel Macs |
-| **Linux** | Ubuntu 24.04 on x86_64 (X11 and GNOME Wayland) and on arm64 (without a visible desktop) | Other distributions and desktops |
-| **Browsers** | Google Chrome, Brave | Edge, Chromium |
+| | Google Chrome | Brave | Edge, Chromium |
+| --- | --- | --- | --- |
+| **macOS 15, Apple silicon** | Tested | Tested | Untested |
+| **Ubuntu 24.04, x86_64** | Tested: X11, GNOME Wayland, no visible window | Tested: no visible window only | Untested |
+| **Ubuntu 24.04, arm64** | Tested: no visible window only | Untested | Untested |
+| **Other macOS versions, Intel Macs, other Linux systems** | Untested | Untested | Untested |
 
-The tests use recent browser versions, not every version back to 125. Brave is not tested on arm64 Linux or on Wayland. Chromium installed as a Snap package usually cannot connect.
+The tests use recent browser versions, not every version back to 125. Chromium installed as a Snap package usually cannot connect.
 
 Windows, Firefox and Safari are not supported.
 
@@ -88,7 +90,7 @@ Windows, Firefox and Safari are not supported.
 
 An Agent can:
 
-- open any website in its Space, read what you could read there, and click, type, send and buy as you
+- open websites in its Space, read what you could read there, and click, type, send and buy as you
 - run scripts in those pages, and read the page's network traffic and console
 - see the names of the other Spaces, and the titles and addresses of their tabs
 - save downloads, screenshots and reports to your disk, and upload files from it
@@ -99,16 +101,16 @@ An Agent cannot:
 - take back a page after you took over
 - close a tab that you opened, or operate it before it has adopted it into its work
 - open local files (`file:` addresses) in the browser
-- use the browser-pact file tools on hidden folders in your home folder, such as `~/.ssh`, or on most of `~/Library`, unless you allow a folder yourself
+- use the browser-pact file tools on hidden folders in your home folder, such as `~/.ssh`, or on most of `~/Library`; you can allow a folder in the settings of the MCP server
 - get past a certificate warning; you decide on it
 
-browser-pact hides passwords, tokens and cookies in the network data it gives to the Agent. It does not hide what a page itself shows or what a script reads from it.
+browser-pact hides the passwords, tokens and cookies that it recognises in the network data it gives to the Agent. It can miss some, and it does not hide what a page shows or what a script reads from it.
 
 **The main risk** is a web page that contains text written to mislead the Agent. These limits reduce the damage; they do not make the Agent's judgement safe. So:
 
 - Give narrow tasks, and watch any Space that touches money, email or admin rights.
 - Sign in yourself when the Agent asks, instead of giving it your password.
-- For sites you do not trust, use a separate browser profile without your logins. These commands start one and print how to connect your agent to it (not for Brave on macOS):
+- For sites you do not trust, use a separate browser profile without your logins. These commands start one in Chrome and print how to connect your agent to it. For another browser, add `--browser` and its name (Brave works here only on Linux).
 
   ```sh
   npm run build
@@ -119,18 +121,18 @@ The limits apply to browser-pact's own tools. They do not limit other tools that
 
 ## Privacy
 
-browser-pact has no telemetry, no account and no server of its own. After you install it, it makes one kind of request itself: it asks GitHub for new releases and downloads them. That request holds no token and nothing about you, and you can turn it off (see [Updates](#updates)).
+browser-pact has no telemetry, no account and no server of its own. After you install it, it makes one kind of request itself: it asks GitHub for new releases and downloads them. The request holds no token and nothing about you, though GitHub sees your IP address as any website does. You can turn it off (see [Updates](#updates)).
 
 Two other things do leave your machine, as they would without browser-pact:
 
 - The websites that the Agent opens see normal visits from your browser.
 - **Your agent sends what it reads to its AI model.** Page text and screenshots from a Space can go to the company that runs the model. Its privacy terms apply.
 
-The parts of browser-pact talk to each other only inside your computer, and open no network port. Reports, recordings, captures and logs stay in `~/.browser-pact`, readable only by your user account. The log of Agent actions holds the tool, time and result code, not page content.
+The parts of browser-pact talk to each other only inside your computer, and open no network port. Reports, recordings, captures and logs are kept in `~/.browser-pact`, readable only by your user account, unless you or your agent choose another folder.
 
 ## Updates
 
-browser-pact looks for a new release once a day and installs it when no Agent holds a Space. It first checks that the release was built from this repository, and goes back to the old version if the new one does not start.
+While your browser runs, browser-pact looks for a new release about once a day and installs it when no Agent holds a Space. It first checks that the release was built from this repository, and goes back to the old version if the new one does not start.
 
 To turn updates off, put this in `~/.browser-pact/settings.json`:
 
@@ -142,24 +144,24 @@ If the file already has other settings, add `"autoUpdate": false` to them. To up
 
 ## Uninstall
 
-1. In the browser-pact folder, run this with your browser's name:
+1. In the browser-pact folder, run this with your browser's name, once for each browser you installed it for:
 
    ```sh
    npm run install:host -- --uninstall --browser chrome
    ```
 
 2. Remove browser-pact at `chrome://extensions`.
-3. If you connected your agent for all folders, disconnect it: `claude mcp remove --scope user browser-pact`.
+3. If you connected Claude Code for all folders, run `claude mcp remove --scope user browser-pact`. If you connected another agent, remove browser-pact from its MCP settings.
 
-Your logs, reports, recordings, captures and settings stay in `~/.browser-pact`. Delete that folder if you do not want them. Uninstalling does not touch your browser profile.
+Your logs, reports, recordings, captures and settings stay in `~/.browser-pact`. Delete that folder if you do not want them. A separate profile that you started for sites you do not trust is in the folder that its command printed; delete that too. Uninstalling does not touch your browser profile.
 
 ## Known limitations
 
 - While the Agent drives, only the page is blocked for you. You can still use the address bar, the tabs and the browser's developer tools.
 - Websites can detect that the browser is automated.
 - browser-pact removes the parts of other extensions that show inside a Space page, such as password manager menus, because Chrome does not allow debugging next to them.
-- After the browser restarts, a Space comes back only when you restore it or its Agent reconnects. History and half-filled forms are lost, and a Space that you do not reopen is forgotten after 7 days.
-- Some embedded pages are out of reach: a frame from one site inside a frame from another, and frames shown in 3D.
+- After the browser restarts, a Space comes back only when you restore it or the same Agent session reconnects. Reports and recordings in progress end. History and half-filled forms are lost, and a Space that you do not reopen is forgotten after 7 days.
+- Some embedded pages are out of reach: a frame from another site inside a frame that is itself from another site, and clicks in frames shown in 3D. Some drags between a page and a frame from another site do not work.
 - On Wayland, a recording of a Space hidden behind another window has few frames.
 - Saving a recording as MP4 or GIF needs ffmpeg. The HTML format does not.
 - One browser at a time can serve Agents: the first one you started.
