@@ -117,6 +117,8 @@ test('waits require every condition across frames and end when the Person takes 
     await child.evaluate("void (document.body.style.minHeight = '900px')");
     const inside = await action<typeof scrolled>('scroll', { target: '#wait-child-choice', dy: 30 });
     assert.deepEqual([inside.scrolled, inside.moved], [true, [{ element: 'frame', dx: 0, dy: 30 }]]);
+    // On a small screen the frame is under the viewport centre. With room of its own it would take the next wheel.
+    await child.evaluate("void (document.body.style.minHeight = '')");
     await page.evaluate('scrollTo(0, 0)');
     const whole = await action<typeof scrolled>('scroll', { dy: 100 });
     assert.deepEqual([whole.scrolled, whole.moved], [true, [{ element: 'page', dx: 0, dy: 100 }]]);
