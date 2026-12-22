@@ -349,6 +349,19 @@ export class DebuggerSessions {
     }
   }
 
+  /** Tries again for a short time while another extension's frame makes Chrome refuse. */
+  private async detachDebugger(tabId: number) {
+    const deadline = performance.now() + 2_000;
+    for (;;) {
+      try {
+        return await chrome.debugger.detach(target(tabId));
+      } catch (error) {
+        if (performance.now() > deadline || !foreignFrameRefusal(error)) return;
+        await new Promise<void>((resolve) => setTimeout(resolve, 50));
+      }
+    }
+  }
+
   private async initialize(session: Session) {
     const { tabId } = session.tab;
     try {
@@ -408,7 +421,7 @@ export class DebuggerSessions {
         ...session.localDenials,
         interruptible(Promise.all(session.captures), AbortSignal.timeout(5_000)).catch(() => undefined),
       ]);
-      if (session.attached) await chrome.debugger.detach(target(tabId)).catch(() => undefined);
+      if (session.attached) await this.detachDebugger(tabId);
     }).finally(() => {
       this.detaching.delete(tabId);
       if (session.owner && reason.code !== 'LOCAL_FILE' && !session.tab.local &&

@@ -135,6 +135,18 @@ test('Overview focuses, renames, assigns, creates, stops and confirms closing Sp
     await waitFor(() => textAt(page, part(other.spaceId, 'space-state')), (value) => value === 'Agent driving', 'Show the claim');
     assert.deepEqual(await itemsAt(), before);
     await clickAt(page, part(other.spaceId, 'space-menu'));
+    // Opened while an Agent owns the Space, the same menu must offer Assign once the Agent releases it.
+    await clickAt(page, part(other.spaceId, 'space-menu'));
+    const ownedBefore = await waitFor(itemsAt, (tops) => tops.every(Boolean), 'The menu should open again');
+    const canAssign = () => page.evaluate<boolean>(`(() => {
+      const assign = document.querySelector(${JSON.stringify(hook('space-assign'))});
+      return assign.checkVisibility() && !assign.disabled;
+    })()`);
+    assert.equal(await canAssign(), false);
+    toolResult(await harness.callTool(1, 'space_release', { spaceId: other.spaceId }));
+    await waitFor(canAssign, Boolean, 'The open menu should offer Assign after a release');
+    assert.deepEqual(await itemsAt(), ownedBefore);
+    await clickAt(page, part(other.spaceId, 'space-menu'));
 
     const { you } = toolResult<{ you: string }>(await harness.callTool(1, 'spaces_list'));
     await menu(unclaimed.spaceId, 'space-assign');

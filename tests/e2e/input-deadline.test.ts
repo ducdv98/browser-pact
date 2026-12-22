@@ -35,27 +35,31 @@ test('an expired deadline before the first dispatch is a retryable timeout and s
   });
 });
 
+/** Makes the step in `globalThis.late` late: a busy page handles it after its permit ended, a busy browser takes it after that. */
+function makeStepsLate(worker: Awaited<ReturnType<typeof extensionWorker>>, tabId: number) {
+  return worker.evaluate(`{
+    const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+    chrome.debugger.sendCommand = async (target, method, params) => {
+      const late = globalThis.late;
+      if (target.tabId === ${tabId} && late?.step === (params?.type ?? method)) {
+        globalThis.late = undefined;
+        if (late.busy === 'page') {
+          void send(target, 'Runtime.evaluate', {
+            expression: '{ const end = performance.now() + 2000; while (performance.now() < end); }',
+          });
+        }
+        await new Promise((resolve) => setTimeout(resolve, late.busy === 'page' ? 50 : 1600));
+      }
+      return send(target, method, params);
+    };
+  }`);
+}
+
 test('a step that a busy page or browser takes late reaches the page once, or the Agent hears that it did not', async () => {
   await withHarness({}, async (harness) => {
     const { page, action, call, tabId } = await openPage(harness, 'Late input', `${harness.urls.main}/input.html`);
     const worker = await extensionWorker(harness);
-    // Make one step late: a busy page handles it after its permit ended, a busy browser takes it after that.
-    await worker.evaluate(`{
-      const send = chrome.debugger.sendCommand.bind(chrome.debugger);
-      chrome.debugger.sendCommand = async (target, method, params) => {
-        const late = globalThis.late;
-        if (target.tabId === ${tabId} && late?.step === (params?.type ?? method)) {
-          globalThis.late = undefined;
-          if (late.busy === 'page') {
-            void send(target, 'Runtime.evaluate', {
-              expression: '{ const end = performance.now() + 2000; while (performance.now() < end); }',
-            });
-          }
-          await new Promise((resolve) => setTimeout(resolve, late.busy === 'page' ? 50 : 1600));
-        }
-        return send(target, method, params);
-      };
-    }`);
+    await makeStepsLate(worker, tabId);
     const prepare = async (busy: string, step: string) => {
       await page.evaluate(`{
         observed.keys.length = 0; observed.mouse.length = 0;
@@ -89,8 +93,29 @@ test('a step that a busy page or browser takes late reaches the page once, or th
     await prepare('browser', 'mousePressed');
     expectToolError(await call('click', { target: '#agent' }), 'INPUT_INTERRUPTED');
     assert.ok(!(await page.evaluate<string[]>('observed.mouse.map(({ type }) => type)')).includes('mousedown'));
+    await prepare('browser', 'mouseReleased');
+    expectToolError(await call('drag', { from: '#agent', to: '#human' }), 'INPUT_INTERRUPTED');
+    assert.ok(!(await page.evaluate<string[]>('observed.mouse.map(({ type }) => type)')).includes('mouseup'));
+    // A move changes no button, so it can go again.
+    await page.evaluate(`document.querySelector('#agent').addEventListener('mousemove', () => { window.hovered = true; })`);
+    await prepare('browser', 'mouseMoved');
+    await action('hover', { target: '#agent' });
+    assert.equal(await page.evaluate('window.hovered'), true);
     await prepare('none', 'none');
     await action('click', { target: '#agent' });
     assert.deepEqual(await page.evaluate('observed.mouse.map(({ type }) => type)'), click);
+  });
+});
+
+test('a late step that the deadline leaves no time to send again still counts as dispatched', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, batch, tabId } = await openBrokerPage(harness, 'Late at the deadline', `${harness.urls.main}/input.html`);
+    const worker = await extensionWorker(harness);
+    await makeStepsLate(worker, tabId);
+    await page.evaluate('document.querySelector("#editor").focus()');
+    await worker.evaluate("globalThis.late = { busy: 'browser', step: 'keyDown' }");
+    const error = brokerError(await batch([keyStep('keyDown', 'z'), keyStep('keyUp', 'z')], 1_500), 'INPUT_INTERRUPTED');
+    assert.equal(error.data?.dispatched, 1);
+    assert.deepEqual(await page.evaluate('[document.querySelector("#editor").value, observed.keys]'), ['', []]);
   });
 });

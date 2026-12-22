@@ -184,7 +184,7 @@ export const tools = [
     dx: z.number().default(0),
     dy: z.number().default(600),
     label: z.string().optional(),
-  }, 'Send real wheel input at the target or viewport centre and return when scrolling stops. moved lists what scrolled; scrolled is false if the target did not, even if something else moved.'),
+  }, 'Send real wheel input at the target or viewport centre and return when scrolling stops. moved lists what scrolled; scrolled is false if what the wheel should have scrolled stayed still, even if something else moved.'),
   tool('browser_drag', {
     tabId,
     from: z.string(),

@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import { withHarness } from './harness.ts';
 import { createSpace, expectToolError, toolResult, waitFor } from './g1-tools.ts';
 import { openPage } from './g2-tools.ts';
+import { extensionWorker } from './g3-tools.ts';
+import { dockOn } from './person.ts';
 
 const fixture = fileURLToPath(new URL('../fixtures/foreign-frame/', import.meta.url));
 
@@ -74,5 +76,22 @@ test('the Agent keeps its debugger when Chrome refuses it near the other extensi
     await waitFor(probe, (answer) => /different extension/.test(answer), 'Chrome should refuse the debugger');
     await page.evaluate(`void setTimeout(() => document.querySelector('#late-frame').remove(), 500)`);
     assert.equal(await evaluate(), 42);
+
+    // Take over ends the debugger too, even if Chrome refuses the first detach.
+    const worker = await extensionWorker(harness);
+    await worker.evaluate(`{
+      const detach = chrome.debugger.detach.bind(chrome.debugger);
+      globalThis.refusals = 0;
+      chrome.debugger.detach = async (target) => {
+        if (target.tabId === ${tabId} && refusals++ < 3) {
+          throw new Error('Cannot access a chrome-extension:// URL of different extension');
+        }
+        return detach(target);
+      };
+    }`);
+    await dockOn(page).click('Take over');
+    await waitFor(() => worker.evaluate<number>('refusals'), (count) => count > 0, 'Take over should detach the debugger');
+    // Attaching works only when the extension's own attachment is gone.
+    await waitFor(probe, (answer) => answer === 'allowed', 'Take over should try the refused detach again');
   });
 });

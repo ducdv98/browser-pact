@@ -371,17 +371,17 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     const mouse = (type: string, at: { x: number; y: number }, wheel?: object) => engine.inputBatch(tabId, [{
       method: 'Input.dispatchMouseEvent', params: { type, x: at.x, y: at.y, ...wheel, button: 'none', buttons: 0 },
     }], text, undefined, wheel !== undefined);
-    const place = (item: Resolved, frames: number) =>
+    const boundsAfter = (item: Resolved, frames: number) =>
       engine.callOn<string>(tabId, item.objectId!, declaration(placeAfterFrames), [frames], item.sessionId);
     let point: { x: number; y: number };
     let resolved: Resolved | undefined;
     // Like a real mouse, be over the target before the wheel turns.
     if (target !== undefined) {
       resolved = await engine.resolve(tabId, target, { force: true });
-      const before = await place(resolved, 0);
+      const before = resolved.objectId && await boundsAfter(resolved, 0);
       await mouse('mouseMoved', resolved.point);
       // Hover effects can move the target.
-      if (await place(resolved, 2) !== before) resolved = await engine.resolve(tabId, target, { force: true });
+      if (before && await boundsAfter(resolved, 2) !== before) resolved = await engine.resolve(tabId, target, { force: true });
       point = resolved.point;
     } else {
       const metrics = await engine.cdp<any>(tabId, 'Page.getLayoutMetrics');
@@ -389,12 +389,12 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       await mouse('mouseMoved', point);
     }
     const trackers: { objectId: string; sessionId?: string }[] = [];
-    if (resolved) {
-      const { objectId } = await engine.callOn<{ objectId: string }>(tabId, resolved.objectId!, declaration(trackScroll), [dx, dy], resolved.sessionId, false);
+    if (resolved?.objectId) {
+      const { objectId } = await engine.callOn<{ objectId: string }>(tabId, resolved.objectId, declaration(trackScroll), [dx, dy], resolved.sessionId, false);
       trackers.push({ objectId, sessionId: resolved.sessionId });
     }
     // The wheel moves the page around an iframe that has no room left.
-    if (!resolved || resolved.inFrame) {
+    if (!resolved?.objectId || resolved.inFrame) {
       trackers.push(await engine.evaluate<{ objectId: string }>(tabId,
         `(${declaration(trackScroll)}).call(document, ${[dx, dy, point.x, point.y].join(', ')})`, { byValue: false }));
     }

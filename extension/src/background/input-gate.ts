@@ -30,6 +30,12 @@ function printable(step: InputStep) {
     && (modifiers & ~8) === 0 && (step.params.type === 'keyDown' || step.params.type === 'rawKeyDown');
 }
 
+/** Whether a step that the page never got can go again. Chrome has already counted a press or a release. */
+function canSendAgain({ method, params }: InputStep) {
+  return method === 'Input.dispatchKeyEvent' || method === 'Input.insertText'
+    || (method === 'Input.dispatchMouseEvent' && params.type === 'mouseMoved');
+}
+
 export class InputGate {
   private readonly registry: SpaceRegistry;
   private readonly sessions: DebuggerSessions;
@@ -64,6 +70,7 @@ export class InputGate {
     chrome.debugger.onEvent.addListener(onDebugger);
     const results: JsonObject[] = [];
     let nativeOpen = false;
+    let sendingAgain = false;
     let failureError: unknown;
     let gateClosed = false;
     let navigated = false;
@@ -189,7 +196,8 @@ export class InputGate {
             if (!permitHasTime(installedAt + permit.lifetimeMs, performance.now())) {
               throw failure('TIMEOUT', 'The input permit expired before the step was sent.');
             }
-            progress.dispatched += 1;
+            if (!sendingAgain) progress.dispatched += 1;
+            sendingAgain = false;
             if (step.method === 'Input.dispatchMouseEvent' && step.params.type === 'mousePressed') await focusClient.activateBeforePress(space.windowId);
             const sent = command(step.method, step.params, step.sessionId);
             await Promise.race([sent, dialogOpened.promise]);
@@ -210,9 +218,9 @@ export class InputGate {
           progress.confirmed = progress.dispatched;
           break;
         }
-        if (report?.refusedLate && (step.method === 'Input.dispatchKeyEvent' || step.method === 'Input.insertText')) {
+        if (report?.refusedLate && canSendAgain(step)) {
           // The page never got it, so it is safe to send again under a new permit, until the deadline.
-          progress.dispatched -= 1;
+          sendingAgain = true;
           index -= 1;
           continue;
         }
@@ -231,7 +239,7 @@ export class InputGate {
           state.pressed = undefined;
         }
         if (step.method === 'Input.dispatchMouseEvent') state.last = { x: Number(step.params.x), y: Number(step.params.y) };
-        if (report && !step.drag) await this.judge(tab, step, destination, report, progress, ask, command);
+        if (report && (!step.drag || report.refusedLate)) await this.judge(tab, step, destination, report, progress, ask, command);
         if (step.drag === 'pointer') await new Promise((resolve) => setTimeout(resolve, 15));
         if (step.focus?.mark) await ask(destination.frameId, { type: 'gate-mark' }).catch(() => undefined);
         progress.confirmed += 1;

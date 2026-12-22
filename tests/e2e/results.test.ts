@@ -121,6 +121,26 @@ test('waits require every condition across frames and end when the Person takes 
     assert.deepEqual([whole.scrolled, whole.moved], [true, [{ element: 'page', dx: 0, dy: 100 }]]);
     await page.evaluate('scrollTo(0, 0)');
 
+    // Coordinates and the viewport centre reach the box under them, not only the page.
+    const middle = await page.evaluate<string>(`(() => {
+      const scroller = document.querySelector('#scroll');
+      Object.assign(scroller.style, { position: 'fixed', left: 'calc(50% - 110px)', top: 'calc(50% - 45px)' });
+      scroller.firstElementChild.style.width = '900px';
+      scroller.scrollTo(0, 0);
+      return [innerWidth / 2, innerHeight / 2].map(Math.round).join();
+    })()`);
+    for (const target of [middle, undefined]) {
+      const under = await action<typeof scrolled>('scroll', { target, dy: 50 });
+      assert.deepEqual([under.scrolled, under.moved], [true, [{ element: 'div#scroll', dx: 0, dy: 50 }]], `Target: ${target}`);
+    }
+    // The page turns the wheel into a sideways scroll, which is not what the Agent asked for.
+    await page.evaluate(`document.querySelector('#scroll').addEventListener('wheel', (event) => {
+      event.preventDefault();
+      event.currentTarget.scrollBy(40, 0);
+    }, { passive: false, once: true })`);
+    const sideways = await action<typeof scrolled>('scroll', { target: '#scroll', dy: 50 });
+    assert.deepEqual([sideways.scrolled, sideways.moved], [false, [{ element: 'div#scroll', dx: 40, dy: 0 }]]);
+
     const dock = dockOn(page);
     const waiting = call('wait', {
       function: '(window.waitStarted = true, false)', text: 'Never present', timeoutMs: 30_000,

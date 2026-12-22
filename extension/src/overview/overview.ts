@@ -182,7 +182,7 @@ function createCard(initial: OverviewSpace) {
 
   function updateAssign() {
     const assign = menuItems.querySelector<HTMLButtonElement>('[data-testid="space-assign"]');
-    // Hiding it in an open menu would move "Stop and close Space" to where the Person is about to click.
+    // Hiding it, or showing it again, in an open menu would move "Stop and close Space" to where the Person is about to click.
     if (assign) assign.disabled = space.owner !== null;
   }
 
@@ -233,7 +233,6 @@ function createCard(initial: OverviewSpace) {
     menuItems.replaceChildren();
     if (!menu.open) return;
     menuItems.append(element<HTMLTemplateElement>('space-menu-template').content.cloneNode(true));
-    hook(menuItems, 'space-assign').hidden = space.owner !== null;
     updateAssign();
     for (const action of ['rename', 'close', 'details', 'panel', 'stop', 'assign'] as const) {
       trustedClick(hook(menuItems, `space-${action}`), () => {
