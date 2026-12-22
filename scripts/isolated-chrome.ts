@@ -85,7 +85,7 @@ export async function runIsolated(argv: string[], context: IsolatedContext) {
 
   const args = [
     `--user-data-dir=${plan.profile}`, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
-    '--silent-debugger-extension-api', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+    '--silent-debugger-extension-api', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-brave-update',
     '--password-store=basic', '--use-mock-keychain', ...plan.headless ? ['--headless'] : [],
     ...context.env.E2E_CHROME_NO_SANDBOX === '1' ? ['--no-sandbox'] : [], plan.url ?? 'about:blank',
   ];

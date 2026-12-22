@@ -40,7 +40,7 @@ export async function smokeRelease(options: SmokeOptions) {
   const signal = AbortSignal.timeout(options.timeoutMs);
   const browser = await options.launchBrowser([
     `--user-data-dir=${options.profile}`, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
-    '--silent-debugger-extension-api', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+    '--silent-debugger-extension-api', '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-brave-update',
     '--password-store=basic', '--use-mock-keychain', '--disable-breakpad', '--disable-dev-shm-usage',
     '--window-size=1280,900', ...options.headless ? ['--headless'] : [], 'about:blank',
   ], options.env);

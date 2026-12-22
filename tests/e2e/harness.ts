@@ -205,6 +205,8 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
     const headless = settings.E2E_HEADLESS ?? (process.platform === 'linux' ? '1' : '0');
     const ozonePlatform = settings.E2E_OZONE_PLATFORM;
     const args = [
+      // Brave on macOS downloads an update to itself in the background. Chrome ignores this switch.
+      '--disable-brave-update',
       `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging', '--silent-debugger-extension-api',
       '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
       '--password-store=basic', '--use-mock-keychain', '--disable-breakpad',
