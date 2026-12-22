@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { expectToolError, waitFor } from './g1-tools.ts';
 import { openPage, textBlock } from './g2-tools.ts';
+import { extensionWorker } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 import { dockOn } from './person.ts';
 
@@ -161,6 +162,37 @@ test('waits require every condition across frames and end when the Person takes 
     const taken = performance.now();
     expectToolError(await waiting, 'USER_IN_CONTROL');
     assert.ok(performance.now() - taken < 3_000, 'Take over should end the wait promptly');
+  });
+});
+
+test('the input gate stays open after a wheel until the pages it can move have drawn', async () => {
+  await withHarness({}, async (harness) => {
+    const frame = `${harness.urls.localhost}/frame.html?name=wheel-child`;
+    const { page, action, tabId } = await openPage(harness, 'Wheel gate',
+      `${harness.urls.main}/waits.html?${new URLSearchParams({ frame })}`);
+    const worker = await extensionWorker(harness);
+    // Chrome passes a wheel that an iframe did not use up to the page only after it has answered the step.
+    await worker.evaluate(`{
+      const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+      chrome.debugger.sendCommand = async (target, method, params) => {
+        if (globalThis.wheelAt && !globalThis.closedAt && method === 'Input.setIgnoreInputEvents' && params.ignore) {
+          globalThis.closedAt = Date.now();
+        }
+        const result = await send(target, method, params);
+        if (target.tabId === ${tabId} && params?.type === 'mouseWheel') globalThis.wheelAt = Date.now();
+        return result;
+      };
+    }`);
+    await page.evaluate(`{
+      window.drawnAt = [];
+      const next = () => { drawnAt.push(Date.now()); requestAnimationFrame(next); };
+      requestAnimationFrame(next);
+    }`);
+    const { scrolled } = await action<{ scrolled: boolean }>('scroll', { target: '#wheel-child-choice', dy: 30 });
+    assert.equal(scrolled, true);
+    const [wheelAt, closedAt] = await worker.evaluate<number[]>('[globalThis.wheelAt, globalThis.closedAt]');
+    const drawn = (await page.evaluate<number[]>('drawnAt')).filter((at) => at > wheelAt && at <= closedAt);
+    assert.ok(drawn.length >= 2, `The gate closed after ${closedAt - wheelAt} ms and ${drawn.length} drawn frame(s)`);
   });
 });
 

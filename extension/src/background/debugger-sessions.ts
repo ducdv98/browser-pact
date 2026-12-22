@@ -636,6 +636,14 @@ export class DebuggerSessions {
     }
   }
 
+  /** Undoes a gate change after an action. A detach has already undone it, so this never attaches again. */
+  async undoGate(tab: SpaceTab, method: string, params: JsonObject, signal: AbortSignal) {
+    const session = this.sessions.get(tab.tabId);
+    if (!session || session.tab !== tab) return;
+    await interruptible(session.ready, signal);
+    await interruptible(this.send(session, method, params), signal);
+  }
+
   private async continuePaused(session: Session, sessionId: string | undefined, requestId: string, stage: 'request' | 'response' | 'auth') {
     if (session.controller.signal.aborted) return;
     const method = stage === 'auth' ? 'Fetch.continueWithAuth'

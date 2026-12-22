@@ -76,8 +76,10 @@ export class InputGate {
     };
     chrome.webNavigation.onCommitted.addListener(onCommitted);
 
-    const command = (method: string, params: JsonObject, sessionId?: string, own = signal) =>
-      this.sessions.gate(tab, method, params, own, sessionId);
+    const command = (method: string, params: JsonObject, sessionId?: string) =>
+      this.sessions.gate(tab, method, params, signal, sessionId);
+    // Cleanup also runs after Take over, which has ended the action's own signal and its debugger.
+    const undo = (method: string, params: JsonObject, own: AbortSignal) => this.sessions.undoGate(tab, method, params, own);
     // An unanswered request is asked again every 400 ms, for about 3 s and never past the deadline.
     const ask = async <T>(frameId: number, message: Parameters<OverlayChannel['request']>[2], timeout = PERMIT_REASK_MS): Promise<T> => {
       const started = performance.now();
@@ -129,7 +131,7 @@ export class InputGate {
     const closeNative = async () => {
       if (!nativeOpen) return;
       nativeOpen = false;
-      await bounded(command('Input.setIgnoreInputEvents', { ignore: true }, undefined, AbortSignal.timeout(2_000)), dialogOpen ? 100 : 2_000);
+      await bounded(undo('Input.setIgnoreInputEvents', { ignore: true }, AbortSignal.timeout(2_000)), dialogOpen ? 100 : 2_000);
     };
 
     try {
@@ -198,6 +200,16 @@ export class InputGate {
             if (step.method === 'Input.dispatchMouseEvent' && step.params.type === 'mousePressed') await focusClient.activateBeforePress(space.windowId);
             const sent = command(step.method, step.params, step.sessionId);
             await Promise.race([sent, dialogOpened.promise]);
+            // Chrome passes a wheel on, from an iframe with no room to the page around it, only after it has answered.
+            // Closing the gate before that drops the scroll, so wait until each document it can reach has drawn.
+            if (step.params.type === 'mouseWheel' && !dialogOpen) {
+              // The scroll needs only the native gate. Without a permit the page takes no wheel from the Person.
+              await ask(destination.frameId, { type: 'gate-revoke' }).catch(() => undefined);
+              for (const frameId of [...destination.path].reverse()) {
+                if (dialogOpen || navigated || signal.aborted) break;
+                await Promise.race([dialogOpened.promise, this.channel.request(tabId, frameId, { type: 'gate-arm', inert: true, paint: true }, 900, signal).catch(() => undefined)]);
+              }
+            }
           } finally {
             await closeNative();
           }
@@ -254,12 +266,12 @@ export class InputGate {
       chrome.debugger.onEvent.removeListener(onDebugger);
       if (dragging && state.dragData && !state.dropped && state.last) {
         const cancel = AbortSignal.timeout(2_000);
-        await command('Input.setIgnoreInputEvents', { ignore: false }, undefined, cancel).catch(() => undefined);
-        await command('Input.dispatchDragEvent', { type: 'dragCancel', x: state.last.x, y: state.last.y, data: state.dragData }, undefined, cancel).catch(() => undefined);
-        await command('Input.dispatchMouseEvent', { type: 'mouseReleased', x: state.last.x, y: state.last.y, button: 'left', buttons: 0, clickCount: 1 }, undefined, cancel).catch(() => undefined);
-        await command('Input.setIgnoreInputEvents', { ignore: true }, undefined, cancel).catch(() => undefined);
+        await undo('Input.setIgnoreInputEvents', { ignore: false }, cancel).catch(() => undefined);
+        await undo('Input.dispatchDragEvent', { type: 'dragCancel', x: state.last.x, y: state.last.y, data: state.dragData }, cancel).catch(() => undefined);
+        await undo('Input.dispatchMouseEvent', { type: 'mouseReleased', x: state.last.x, y: state.last.y, button: 'left', buttons: 0, clickCount: 1 }, cancel).catch(() => undefined);
+        await undo('Input.setIgnoreInputEvents', { ignore: true }, cancel).catch(() => undefined);
       }
-      if (dragging) await bounded(command('Input.setInterceptDrags', { enabled: false }, undefined, AbortSignal.timeout(2_000)), dialogOpen ? 100 : 2_000);
+      if (dragging) await bounded(undo('Input.setInterceptDrags', { enabled: false }, AbortSignal.timeout(2_000)), dialogOpen ? 100 : 2_000);
       await closeNative();
       // Restore the shield in every document that was opened, then reopen native input.
       const restore = AbortSignal.timeout(3_000);
@@ -269,7 +281,7 @@ export class InputGate {
         await Promise.all([...touched].map((frameId) =>
           this.channel.request(tabId, frameId, { type: 'gate-arm', inert: false }, 1_000, restore).catch(() => undefined)));
       }
-      if (gateClosed) await bounded(command('Input.setIgnoreInputEvents', { ignore: false }, undefined, restore), dialogOpen ? 100 : 3_000);
+      if (gateClosed) await bounded(undo('Input.setIgnoreInputEvents', { ignore: false }, restore), dialogOpen ? 100 : 3_000);
     }
 
     progress.expired = deadline.expired;

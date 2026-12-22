@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createSpace, expectToolError, toolResult, waitFor } from './g1-tools.ts';
+import { center, openPage } from './g2-tools.ts';
 import { extensionWorker, focusWindow, spaces } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 
@@ -146,5 +148,38 @@ test('the toolbar badge follows control and the shortcut acts on the focused Spa
     await shortcut();
     await waitFor(badge, (text) => text === '2', 'Giving back a hand-off should restore the driving count');
     assert.deepEqual(await controls(), bothDriving);
+  });
+});
+
+test('Take over in the middle of an action leaves no debugger behind', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, call, tabId, windowId } = await openPage(harness, 'Interrupted action', `${harness.urls.main}/input.html`);
+    const worker = await extensionWorker(harness);
+    // Count what the extension itself holds; the test has its own connection to the tab.
+    await worker.evaluate(`{
+      globalThis.attached = true;
+      globalThis.attachedAgain = 0;
+      const attach = chrome.debugger.attach.bind(chrome.debugger);
+      const detach = chrome.debugger.detach.bind(chrome.debugger);
+      chrome.debugger.attach = async (target, version) => {
+        await attach(target, version);
+        if (target.tabId === ${tabId}) { globalThis.attached = true; globalThis.attachedAgain++; }
+      };
+      chrome.debugger.detach = async (target) => {
+        await detach(target);
+        if (target.tabId === ${tabId}) globalThis.attached = false;
+      };
+    }`);
+    await focusWindow(harness, windowId);
+    const typing = call('type', { target: '#editor', text: 'abcdefghijklmnopqrstuvwxyz'.repeat(4), slowly: true });
+    await waitFor(() => page.evaluate<number>('observed.keys.length'), (count) => count > 6, 'The Agent should be typing');
+    // The shortcut takes over without moving the focus off the field, as a click on the Dock would.
+    await worker.evaluate(`chrome.tabs.get(${tabId}).then((tab) => chrome.commands.onCommand.dispatch('toggle-control', tab))`);
+    expectToolError(await typing, 'USER_IN_CONTROL');
+    await waitFor(() => worker.evaluate<boolean>('globalThis.attached'), (attached) => !attached, 'Take over should detach the debugger');
+    await delay(500);
+    assert.deepEqual(await worker.evaluate('[globalThis.attached, globalThis.attachedAgain]'), [false, 0]);
+    await page.click(await center(page, '#human'));
+    assert.equal(await page.evaluate("observed.mouse.filter(({ type, id }) => type === 'click' && id === 'human').length"), 1);
   });
 });

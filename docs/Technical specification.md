@@ -649,7 +649,7 @@ The engine sends an `input.batch`. The service worker, at the head of the Space�
    1. **Find the destination document.** Pointer: the content script hit-tests its document (shadow roots included) and translates viewport coordinates through each iframe’s content box (2D transforms supported). Keyboard and text: follow focus through the frame tree. A captured pointer release or an ongoing touch stays with its original document.
    2. **Identify the frame.** CDP finds the `<iframe>` owner element in the extension’s isolated world; the destination content script reports Chrome’s document id; the mapping is cached for the burst and execution context.
    3. **Permit.** Only the destination document installs a short-lived permit for the step’s event types and local coordinates or key, and acknowledges. All other documents keep filtering.
-   4. **Dispatch.** Re-check Space control; open the native gate, send the step, close it; revoke the permit.
+   4. **Dispatch.** Re-check Space control; open the native gate, send the step, close it; revoke the permit. After a wheel, the native gate stays open until each document on the way has drawn (at most 0.9 s each): Chrome passes the unused scroll of an iframe up to the page only after it answered, and drops it if the gate is closed.
 3. At the end restore the top blocker and reopen native input to the shield’s control.
 
 **Timing rules.**
