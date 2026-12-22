@@ -29,3 +29,9 @@
 - **An earlier profile is not moved automatically.** If `~/.browser-pact-isolated/<name>` exists and the new folder does not, the command stops and prints the commands to move it. Alternative: move it, or start an empty profile with a warning. Why: its browser may still run, and an Agent may be connected to the old path. Undo: remove the check in `profileFolder`.
 - **`BROWSER_PACT_ISOLATED_HOME` still chooses another folder**, though no document names it. `BROWSER_PACT_HOME` moves the default folder with the state folder.
 - **Deleting `~/.browser-pact` now deletes the isolated profiles too.** This follows from the specified folder. The README says so, and the uninstaller lists `isolated` among the things it kept.
+
+## Review findings not taken
+
+- The write is synchronous: 0.03 ms per call, and no line is lost when the server is killed right after a call.
+- A request that the MCP SDK rejects before it reaches a tool (for example `arguments: null`) is not a tool call and is not logged.
+- A named pipe in the place of the log, a disk that fills in the middle of a line, a write in the same moment as the removal of an 8-day-old log, and a state folder set inside an old isolated profile: too unlikely in a folder that only the user can write to, and the cost is a log line or a command to correct by hand.

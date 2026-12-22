@@ -29,8 +29,10 @@ export function createCallLog(home: string, agent: string) {
     const line = JSON.stringify({ time: new Date().toISOString(), agent, tool, ms: Math.round(ms * 10) / 10, outcome });
     try {
       mkdirSync(folder, { recursive: true, mode: 0o700 });
-      if (!pruned) removeOldLogs(folder);
-      pruned = true;
+      if (!pruned) {
+        pruned = true;
+        removeOldLogs(folder);
+      }
       const file = openSync(path, 'a', 0o600);
       try {
         // An earlier process with the same id may have left the file with other permissions.
