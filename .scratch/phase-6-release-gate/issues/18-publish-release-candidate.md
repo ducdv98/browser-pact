@@ -1,0 +1,15 @@
+# 18: Publish release candidate v0.9.0
+
+**What to build:** The release candidate is built, attested, verified and published by the same workflow that will publish 1.0.
+
+**Blocked by:** 01 (Flaky e2e files on hosted CI), 02 (Hosted CI matrix green), 03 (Phase 2 follow-ups: permits, deadlines, routing and races), 04 (Phase 2 follow-ups: focus, blocked input, `waitForText` and capture), 06 (Map tested areas to test files), 08 (Benchmark on the fixed CI machine), 09 (Real-Agent benchmark), 11 (Manual scripts: control, side panel and recording), 14 (SECURITY, CONTRIBUTING and licence in the release), 15 (Product site and its manual script), 16 (Focus guard in a real GNOME Wayland session), 17 (Fresh-machine install trial)
+
+**Status:** ready-for-human
+
+- [ ] The owner approves the publication before the tag is pushed
+- [ ] The version is 0.9.0 everywhere, as a normal release and not a prerelease, so that it can update to 1.0.0
+- [ ] The full CI matrix passes on the exact commit that is tagged
+- [ ] All four workflow jobs pass, and the published file verifies against the pinned roots
+- [ ] If the candidate has to be fixed, the next one is v0.9.1; a published tag is never moved
+
+**Note:** Pushing the tag publishes a public release.
