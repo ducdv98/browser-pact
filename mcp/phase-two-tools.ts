@@ -375,20 +375,26 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       const metrics = await engine.cdp<any>(tabId, 'Page.getLayoutMetrics');
       point = { x: metrics.cssVisualViewport.clientWidth / 2, y: metrics.cssVisualViewport.clientHeight / 2 };
     }
-    const signature = () => engine.evaluate<string>(tabId, `(() => {
+    // Read after a frame: a slowly drawn page can still be waiting to apply the wheel.
+    const signature = () => engine.evaluate<string>(tabId, `new Promise((resolve) => {
+      setTimeout(resolve, 500);
+      requestAnimationFrame(() => requestAnimationFrame(resolve));
+    }).then(() => {
       let element = document.elementFromPoint(${point.x}, ${point.y});
       let sum = String(scrollX) + ':' + String(scrollY);
       for (; element; element = element.parentElement) sum += '|' + element.scrollTop + ':' + element.scrollLeft;
       return sum;
-    })()`);
+    })`, { awaitPromise: true });
     const before = await signature();
     await engine.inputBatch(tabId, [{
       method: 'Input.dispatchMouseEvent', params: { type: 'mouseWheel', x: point.x, y: point.y, deltaX: dx, deltaY: dy, button: 'none', buttons: 0 },
     }], labelFor(label, 'Scrolling'));
     let last = before;
     let stable = 0;
-    const deadline = performance.now() + 3_000;
-    while (performance.now() < deadline && stable < 2) {
+    const sent = performance.now();
+    const deadline = sent + 3_000;
+    // Without any movement yet, give the scroll time to start.
+    while (performance.now() < deadline && (stable < 2 || (last === before && performance.now() - sent < 300))) {
       await sleep(40);
       const now = await signature();
       stable = now === last ? stable + 1 : 0;
