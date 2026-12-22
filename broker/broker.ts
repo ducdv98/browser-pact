@@ -3,7 +3,7 @@ import { createServer } from 'node:net';
 import type { Socket } from 'node:net';
 import { homedir } from 'node:os';
 import packageInfo from '../package.json' with { type: 'json' };
-import { resolveStateFolder } from '../shared/identity.ts';
+import { cleanAgentName, resolveStateFolder } from '../shared/identity.ts';
 import { PROTOCOL_VERSION } from '../shared/protocol.ts';
 import type {
   AgentEvent, BrokerToExtension, ExtensionToBroker, Operation, ProtocolError, Request,
@@ -185,11 +185,9 @@ export async function startBroker(options: BrokerOptions = {}): Promise<{ close(
       rejectHello(socket, { code: 'UNAUTHORIZED', message: 'This agentKey is already connected.' });
       return;
     }
-    const agentName = typeof message.agentName === 'string'
-      ? message.agentName.replace(/[^\w .:@#()-]/g, '').slice(0, 64)
-      : '';
+    const agentName = cleanAgentName(typeof message.agentName === 'string' ? message.agentName : '');
     const agent: Agent = {
-      socket, agentKey, agentName: agentName || 'agent',
+      socket, agentKey, agentName,
       reconnectProof: reconnectProof(message.reconnectSecret), pending: new Set(),
     };
     agents.set(agentKey, agent);

@@ -12,6 +12,11 @@ export function resolveStateFolder(
   return env[STATE_FOLDER_ENV] ?? `${homeDirectory.replace(/\/+$/, '')}/.browser-pact`;
 }
 
+/** The Agent name as the Person sees it. */
+export function cleanAgentName(name: string): string {
+  return name.replace(/[^\w .:@#()-]/g, '').slice(0, 64) || 'agent';
+}
+
 export const EXTENSION_PUBLIC_KEY =
   'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtGOLRz8NunhJKIuDG3J9ktx1Ky8O+QqV6C9JqbpY4sPATbUylbN9' +
   'tD3ctiImnCUMRN5Wi8VjKrTWcIcDUpKSL1hTcGE05/3Jb5k8sRqfrEmgpsc6QKq8hxfVTN9geGPr+l9O42Zv84AyeiKWV+' +
