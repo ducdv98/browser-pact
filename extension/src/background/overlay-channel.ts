@@ -6,13 +6,19 @@ interface Pending {
   resolve: (value: unknown) => void;
   reject: (reason: unknown) => void;
 }
+/** The overlay's port, which lives as long as its document. */
+export type FrameDocument = chrome.runtime.Port;
+export interface Frame { frameId: number; document?: FrameDocument }
+/** A claim nobody took by then belongs to a request that has ended. */
+const CLAIM_LIFETIME_MS = 5_000;
 type Without<T, K extends string> = T extends unknown ? Omit<T, K> : never;
 
 /** Request and reply messages between the service worker and the overlay of each frame. */
 export class OverlayChannel {
   private readonly frames = new Map<number, Map<number, chrome.runtime.Port>>();
   private readonly pending = new Map<number, Pending>();
-  private readonly claims = new Map<string, number>();
+  private readonly claims = new Map<string, Frame>();
+  private readonly humanButtons = new Set<number>();
   private readonly recordingMode: (tabId: number) => RecordingMode;
   private nextId = 0;
 
@@ -43,20 +49,34 @@ export class OverlayChannel {
     return [...(this.frames.get(tabId)?.keys() ?? [])];
   }
 
+  frame(tabId: number, frameId: number): Frame {
+    return { frameId, document: this.frames.get(tabId)?.get(frameId) };
+  }
+
+  /** Whether a Person used a mouse button while the Agent held one, since the last call. */
+  takeHumanButton(tabId: number) {
+    return this.humanButtons.delete(tabId);
+  }
+
   handle(tabId: number, frameId: number, port: chrome.runtime.Port, message: OverlayRequest) {
     if (this.frames.get(tabId)?.get(frameId) !== port) return;
     if (message.type === 'gate-reply') {
       const request = this.pending.get(message.id);
       if (request?.port === port) request.resolve(message.result);
     } else if (message.type === 'claimed') {
-      this.claims.set(`${tabId}:${message.nonce}`, frameId);
+      const key = `${tabId}:${message.nonce}`;
+      this.claims.set(key, { frameId, document: port });
+      setTimeout(() => this.claims.delete(key), CLAIM_LIFETIME_MS);
+    } else if (message.type === 'human-button') {
+      this.humanButtons.add(tabId);
     }
   }
 
-  request<T = unknown>(tabId: number, frameId: number, message: Without<OverlayQuery, 'id'>, timeoutMs: number, signal?: AbortSignal): Promise<T> {
+  /** Asks one frame. With `document`, a document that has replaced it since is not asked. */
+  request<T = unknown>(tabId: number, frameId: number, message: Without<OverlayQuery, 'id'>, timeoutMs: number, signal?: AbortSignal, document?: FrameDocument): Promise<T> {
     if (signal?.aborted) return Promise.reject(signal.reason);
     const port = this.frames.get(tabId)?.get(frameId);
-    if (!port) return Promise.reject(failure('PAGE_NAVIGATED', 'The frame has no overlay; it may have navigated.'));
+    if (!port || (document && port !== document)) return Promise.reject(failure('PAGE_NAVIGATED', 'The frame has no overlay; it may have navigated.'));
     const id = ++this.nextId;
     return new Promise<T>((resolve, reject) => {
       const cleanup = () => {
@@ -88,7 +108,7 @@ export class OverlayChannel {
     }
   }
 
-  async claim(tabId: number, nonce: string, timeoutMs: number, signal?: AbortSignal): Promise<number | undefined> {
+  async claim(tabId: number, nonce: string, timeoutMs: number, signal?: AbortSignal): Promise<Frame | undefined> {
     const key = `${tabId}:${nonce}`;
     const end = performance.now() + timeoutMs;
     while (!this.claims.has(key)) {
@@ -96,8 +116,8 @@ export class OverlayChannel {
       if (performance.now() >= end) return undefined;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    const frameId = this.claims.get(key);
+    const frame = this.claims.get(key);
     this.claims.delete(key);
-    return frameId;
+    return frame;
   }
 }

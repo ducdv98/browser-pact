@@ -1,8 +1,11 @@
 import { isLocalUrl, LOCAL_URL_MESSAGE } from '../../../shared/local-url.ts';
+import { inputOutcome } from '../../../shared/input-deadline.ts';
+import type { InputProgress } from '../../../shared/input-deadline.ts';
+import { ProtocolFailure } from '../../../shared/protocol-error.ts';
 import type { OperationArgs } from '../../../shared/protocol.ts';
 import { DebuggerSessions, protectedPage } from './debugger-sessions.ts';
 import { interruptible } from './space-queue.ts';
-import { failure, integer, string } from './failure.ts';
+import { errorCode, failure, integer, string } from './failure.ts';
 import { localFailure } from './local-file-guard.ts';
 import type { Agent, Space, SpaceRegistry, SpaceTab } from './spaces.ts';
 import type { InputGate } from './input-gate.ts';
@@ -174,12 +177,20 @@ export class TabOperations {
     if (args.label !== undefined) string(args.label, 'input label', 60);
     if (args.deadlineMs !== undefined) integer(args.deadlineMs, 'deadlineMs');
     const deadlineMs = args.deadlineMs ?? 10_000;
+    const progress: InputProgress = { dispatched: 0, confirmed: 0, total: args.steps.length };
     return this.onTab(agent, args.tabId, async (tab, signal) => {
-      const receipt = await this.gate.batch(agent, tab, { ...args, deadlineMs }, signal);
+      const receipt = await this.gate.batch(agent, tab, { ...args, deadlineMs }, signal, progress);
       this.registry.recordActivity(tab.space);
       return receipt;
     },
-      { method: 'input.batch', deadlineMs: deadlineMs + 3_000, queuedSignal });
+      { method: 'input.batch', deadlineMs: deadlineMs + 3_000, queuedSignal }).catch((error: unknown) => {
+      // The queue ends an action that waits for Chrome too long, and does not know what has gone out.
+      if (errorCode(error) === 'TIMEOUT' && !(error instanceof ProtocolFailure) && progress.dispatched > 0) {
+        const outcome = inputOutcome({ ...progress, error: { code: 'TIMEOUT', message: 'Chrome did not answer in time.' } });
+        if (!outcome.ok) throw new ProtocolFailure(outcome.error);
+      }
+      throw error;
+    });
   }
 
   /** A JavaScript dialog blocks its page, so the command that answers it cannot wait behind the command that opened it. */

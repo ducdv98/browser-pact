@@ -27,6 +27,12 @@ export function permitHasTime(expiresAt: number, now: number): boolean {
   return expiresAt - now >= MIN_PERMIT_LEFT_MS;
 }
 
+/** How long to wait for an answer that has been asked for since `askedMs`, or 0 when there is no time to ask. */
+export function askTimeoutMs(askedMs: number, timeoutMs: number, remainingMs: number): number {
+  if (askedMs > 0 && askedMs + timeoutMs > PERMIT_ASK_TOTAL_MS) return 0;
+  return Math.max(0, Math.min(timeoutMs, remainingMs));
+}
+
 export interface InputProgress {
   dispatched: number;
   confirmed: number;

@@ -278,7 +278,8 @@ test('input that Chrome never answers does not hold up the next action', async (
       };
     }`);
     const first = await call('click', { target: '#human' });
-    assert.equal(typeof first, 'string', `The first click should fail: ${JSON.stringify(first)}`);
+    // TIMEOUT would promise the Agent that the page got nothing: the move and the press went out.
+    assert.match(expectToolError(first, 'INPUT_INTERRUPTED'), /2 of 3 input step.*check the page/i);
     toolResult(await call('click', { target: '#human' }));
     assert.equal(await page.evaluate("observed.mouse.filter(({ type, id }) => type === 'click' && id === 'human').length"), 1);
   });

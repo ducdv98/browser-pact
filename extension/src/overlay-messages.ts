@@ -12,8 +12,12 @@ export interface Permit {
   key?: string;
   /** Lifetime in milliseconds from the moment the permit is installed. */
   lifetimeMs: number;
-  /** Step types the permit admits, for mouse permits. */
+  /** What the step does to a button or a key. The permit admits only the events that follow from it. */
   press?: 'down' | 'up' | 'move';
+  /** The `button` of the step's own button events. */
+  button?: number;
+  /** Where the fingers of a touch step are. */
+  touches?: { x: number; y: number }[];
   /** The secret carried by agent drag events. */
   secret?: string;
 }
@@ -22,7 +26,7 @@ export interface Box { width: number; height: number; quad: { x: number; y: numb
 
 export type HitResult =
   | { kind: 'page'; tag: string; interactive: boolean }
-  | { kind: 'frame'; nonce: string; box: Box }
+  | { kind: 'frame'; nonce: string; box: Box; sameOrigin: boolean }
   | { kind: 'none' };
 
 export interface PermitReport {
@@ -70,6 +74,8 @@ export type OverlayRequest =
   | { type: 'position-get' }
   | { type: 'position'; position: DockPosition }
   | { type: 'claimed'; nonce: string }
+  /** A Person pressed or released a button while the Agent held one. */
+  | { type: 'human-button' }
   | GateReply;
 
 export type OverlayUpdate =

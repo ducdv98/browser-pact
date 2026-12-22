@@ -9,7 +9,7 @@ Source: Roadmap, Phase 2 (exit gate G2). Builds on the PRD, the Architecture des
 - Phase 2 starts on the day its first ticket is claimed. Record start and end dates here, so the remaining phases can be estimated after G2.
 - Started 2026-12-20 (ticket 01 claimed). Ended 2026-12-20 (ticket 18).
 - Verification state: `npm run check:g2` passes locally (31 files: the G2 unit and e2e files and the G1 gate) and `npm test` passes, on Linux arm64 with Chromium 161, headless. The hosted CI matrix (Linux x64 Chrome, macOS, Brave) has not run these tests yet, so G2 is not yet confirmed on every platform.
-- Known limits, to settle before G6: iframes that are rotated or skewed are routed by their axis-aligned content box; a drag into a cross-site iframe is refused by the engine before it starts rather than by the extension at the drop; the MCP side does not yet turn "check before retrying" into "retry" for actions of several batches; scrollbars and borders are not excluded from the `INPUT_BLOCKED` judgement; `waitForText` counts text occurrences instead of installing a mutation watcher.
+- Known limits, to settle before G6: the MCP side does not yet turn "check before retrying" into "retry" for actions of several batches; scrollbars and borders are not excluded from the `INPUT_BLOCKED` judgement; `waitForText` counts text occurrences instead of installing a mutation watcher.
 
 ## Problem Statement
 
@@ -251,7 +251,19 @@ Typecheck also passed in the shared worktree. The shared-worktree unit run faile
 ### Follow-up items
 
 - **Capture and Overview (ticket 13).** Reconcile full-page clip sizing with the document content size in the Technical specification. Chrome includes a collapsed top margin in the test page’s document bounds (1621 px), while the existing assertion expects the body height (1600 px). Preserve the established capture dimensions until that discrepancy is resolved. Add the Person-authorized preview entry point for unowned Spaces when wiring the Overview. Check the full emulation lift and reapply sequence across Take over and Give back during capture.
-- **Permit and deadline lifecycle (tickets 04 and 09).** Revoke and restore documents that received a request even if their acknowledgement timed out. Bind cleanup to the original document, burst and debugger attachment. Cap retries at the remaining deadline and report a timeout after partial dispatch as `INPUT_INTERRUPTED`.
-- **Input routing and races (tickets 05, 07 and 12).** Finish document-scoped routing, transformed frame coordinates and ongoing touch routing. Remove the unused frame claim map and expire unconsumed claims. Tighten permit event matching and treat a missing revoke report during a button race as an unconfirmed click. Enforce the cross-site drag rule at the extension’s dispatch boundary.
+- **Permit and deadline lifecycle (tickets 04 and 09).** Verdicts from Phase 6 ticket 03, 2026-12-22:
+  - Revoke and restore documents that received a request even if their acknowledgement timed out: open, now fixed. `input-deadline`: "a page that answers only after the deadline gets its shield back".
+  - Bind cleanup to the original document, burst and debugger attachment: the burst was fixed in Phase 6 ticket 01 (`take-over`: "cleanup after Take over does not open the input gate of the next action"). Document and attachment were open, now fixed. `frame-input-routing`: "a frame claim that nobody takes expires, and a replaced document is not asked"; `iframes`: "keys do not go to a new document in the frame that had the focus". The attachment check has no test of its own: `take-over` "Take over in the middle of an action leaves no debugger behind" covers the detached case only.
+  - Cap retries at the remaining deadline: open, now fixed. `input-deadline` (unit): "an unanswered request is asked again for about 3 s and never waits past the deadline".
+  - Report a timeout after partial dispatch as `INPUT_INTERRUPTED`: fixed before for timeouts inside the burst (`input-deadline`, unit and e2e). Open for the queue's own timeout, now fixed. `take-over`: "input that Chrome never answers does not hold up the next action".
+- **Input routing and races (tickets 05, 07 and 12).** Verdicts from the same ticket:
+  - Document-scoped routing: open, now fixed. `iframes`: "keys do not go to a new document in the frame that had the focus" and "raw touches and held buttons stay with the frame they started in, one command at a time".
+  - Transformed frame coordinates: open, now fixed; the click in a scaled iframe missed too, and the Agent was told it landed. `iframes`: "clicks land where they are aimed in scaled, rotated and skewed iframes"; `frame-input-routing`: "maps points of a skewed frame, whose sides are not at right angles".
+  - Ongoing touch routing: open, now fixed; raw touches never reached a page. `iframes`: "raw touches and held buttons stay with the frame they started in, one command at a time".
+  - Remove the unused frame claim map: open, now removed from `overlay-gate.ts`. Nothing read it, so no test can show it.
+  - Expire unconsumed claims: open, now fixed. `frame-input-routing`: "a frame claim that nobody takes expires, and a replaced document is not asked".
+  - Tighten permit event matching: open, now fixed. `human-input-race`: "a Person event that Chrome took before the permit, or of another kind, stays out of the page".
+  - A missing revoke report during a button race: open, now fixed. `human-input-race`: "a click is unconfirmed when a Person button raced it and the page does not report back".
+  - The cross-site drag rule at the extension's dispatch boundary: open, now fixed. `iframes`: "the extension refuses a drag into or out of a cross-site iframe that reaches it".
 - **Focus and blocked-input judgement (tickets 06 and 08).** Recheck focus before the first text step after clearing, and report interruption if focus moved. Exclude scrollbars and borders from blocked-input judgement, and complete the retry wording across multiple batches.
 - **Action settlement (ticket 10).** Install the action-scoped text watcher so `waitForText` measures new text associated with the action.

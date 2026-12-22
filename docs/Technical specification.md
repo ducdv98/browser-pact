@@ -646,9 +646,9 @@ The engine sends an `input.batch`. The service worker, at the head of the Space�
 
 1. Closes Chrome’s native gate (`Input.setIgnoreInputEvents(true)`) and has the top document acknowledge making its blocker inert. With iframes on the page, the overlay waits for one paint (at most 500 ms) before acknowledging, because Chrome routes input to cross-site frames by the last painted hit-test data.
 2. For each step:
-   1. **Find the destination document.** Pointer: the content script hit-tests its document (shadow roots included) and translates viewport coordinates through each iframe’s content box (2D transforms supported). Keyboard and text: follow focus through the frame tree. A captured pointer release or an ongoing touch stays with its original document.
-   2. **Identify the frame.** CDP finds the `<iframe>` owner element in the extension’s isolated world; the destination content script reports Chrome’s document id; the mapping is cached for the burst and execution context.
-   3. **Permit.** Only the destination document installs a short-lived permit for the step’s event types and local coordinates or key, and acknowledges. All other documents keep filtering.
+   1. **Find the destination document.** Pointer: the content script hit-tests its document (shadow roots included) and translates viewport coordinates through each iframe’s content box (2D transforms supported). Keyboard and text: follow focus through the frame tree. An ongoing touch stays with its original document, also across raw one-step bursts. While a button is held over another document than the one it went down in, both get the permit, because Chrome itself chooses which of the two gets the input.
+   2. **Identify the frame.** The content script posts a one-time nonce into the `<iframe>`, and the document that gets it claims it; an unused claim expires after 5 s. Requests are bound to that document: one that has replaced it gets no permit and no keys, and the step fails with `PAGE_NAVIGATED` (`INPUT_INTERRUPTED` once input went out).
+   3. **Permit.** Only the destination document installs a short-lived permit for the step’s event types, button and local coordinates or key, and acknowledges. A press permit admits no release and the other way round, and each press or release only once. All other documents keep filtering.
    4. **Dispatch.** Re-check Space control; open the native gate, send the step, close it; revoke the permit. After a wheel, the permit is revoked first and the native gate stays open until each document on the way has drawn (at most 0.5 s if Chrome is not drawing it, 0.9 s if it does not answer): Chrome passes the unused scroll of an iframe up to the page only after it answered, and drops it if the gate is closed.
 3. At the end restore the top blocker and reopen native input to the shield’s control. The next burst on the tab starts only after this, also when Take over ended the action.
 
@@ -656,14 +656,14 @@ The engine sends an `input.batch`. The service worker, at the head of the Space�
 
 | Rule | Value |
 | --- | --- |
-| Permit lifetime | 1.5 s (cleanup permit 500 ms), judged by when Chrome took the input, not by when a busy page handles it |
+| Permit lifetime | 1.5 s (cleanup permit 500 ms), judged by when Chrome took the input, not by when a busy page handles it. Input that Chrome took before the permit is refused too |
 | Minimum permit time left right before a step is sent | 100 ms, else the step fails undispatched |
 | Re-ask an unanswered destination | every 400 ms with a fresh lifetime, up to about 3 s total, never past the command deadline |
 | Synthetic gestures (touch scroll, pinch) | permit renewed while running, agent in control and deadline not passed |
 
 Every document asked during a step is revoked at its end, since an unanswered request may still have installed a permit. A burst that no longer owns the tab’s gate asks for no permit and does not re-arm the top document.
 
-**Deadline and results.** The input deadline and its timer share one object: the timer marks it expired before answering, so no step starts after. A step counts as dispatched once its command goes to Chrome.
+**Deadline and results.** The input deadline and its timer share one object: the timer marks it expired before answering, so no step starts after. A step counts as dispatched once its command goes to Chrome. If Chrome never answers it, the Space’s queue ends the action 3 s after the deadline, with the same outcome. An action that ends early after it sent input cancels its native drag and releases a held button or touch, unless Take over has already ended the debugger session; Chrome then forgets the button at the Person’s next mouse move.
 
 | Outcome | Error |
 | --- | --- |
@@ -677,7 +677,7 @@ Every document asked during a step is revoked at its end, since an unanswered re
 While the native gate is open for a step, human input gets as far as the shield’s listeners. Chrome has one mouse per page and pairs button events whoever sent them, so:
 
 - The shield cancels a human `mousedown` but not its `pointerdown` (it only stops propagation): a cancelled `pointerdown` would make Chrome hold back the agent’s `mousedown` too.
-- A human press or release between the agent’s press and release could break or redirect the click. The shield blocks such mouse activations (keyboard clicks with `detail 0` and label-forwarded clicks after the agent’s own are left alone). When the permit is revoked after the release, the document reports what the page saw. Same element and no click event at all → `INPUT_INTERRUPTED` “no click event reached the page”. Different elements, or no answer after a human button event → “the click could not be confirmed”. Each message says the page did get the press and release, to check the page before retrying, and the dispatched count.
+- A human press or release between the agent’s press and release could break or redirect the click. The shield blocks such mouse activations (keyboard clicks with `detail 0` and label-forwarded clicks after the agent’s own are left alone). When the permit is revoked after the release, the document reports what the page saw. Same element and no click event at all → `INPUT_INTERRUPTED` “no click event reached the page”. Different elements, or no answer after a human button event → “the click could not be confirmed”. The document reports such an event at once, since it may be too busy to answer later. Each message says the page did get the press and release, to check the page before retrying, and the dispatched count.
 
 ### Typing focus checks
 
@@ -703,7 +703,7 @@ Chrome drops all input to a tab while one of its own tab-modal dialogs covers it
 - The permit admits `dragstart` at the press origin. If a held-button move crosses into another document, the press document gets a separate `dragstart`-only permit. Both are revoked after dispatch.
 - Native drag events reach the page even while Chrome ignores input, so agent drag events carry an extra `application/x-browser-pact-drag` item holding a fresh secret per burst. The shield admits a `drop` in any frame only while the agent’s drop is dispatched, once, carrying that secret. A human drop during the burst is cancelled.
 - An aborted drag sends `dragCancel` (page gets `dragend`, no drop). A cancelled native drag counts as ended only once Chrome confirmed the cancel. The drag path is frozen after a short wait for a late native drag; a native drag intercepted later is cancelled.
-- Drag events cannot reach a cross-site (out-of-process) iframe. The extension hit-tests the press origin and, right before the drop, the drop point (with the shield inert): a frame element there means a cross-site iframe, and the drag is cancelled with `ELEMENT_NOT_ACTIONABLE`.
+- Drag events cannot reach a cross-site (out-of-process) iframe. The extension hit-tests the press origin before the press and the drop point before each native drag event (with the shield inert): a frame element there means a cross-site iframe, and the drag is cancelled with `ELEMENT_NOT_ACTIONABLE`.
 
 ### Cursor and visible activity
 

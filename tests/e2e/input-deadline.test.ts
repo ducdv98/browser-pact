@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { expectToolError } from './g1-tools.ts';
-import { brokerError, brokerResult, keyStep, openBrokerPage, openPage } from './g2-tools.ts';
+import { buildDragPaths } from '../../shared/drag-paths.ts';
+import { expectToolError, waitFor } from './g1-tools.ts';
+import { brokerError, brokerResult, center, keyStep, openBrokerPage, openPage } from './g2-tools.ts';
 import { extensionWorker } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
+import { dockOn } from './person.ts';
 
 test('a deadline with partial dispatch reports the exact count and prevents the remainder from typing', async () => {
   await withHarness({}, async (harness) => {
@@ -122,5 +124,52 @@ test('a late step that the deadline leaves no time to send again still counts as
     const error = brokerError(await batch([keyStep('keyDown', 'z'), keyStep('keyUp', 'z')], 1_500), 'INPUT_INTERRUPTED');
     assert.equal(error.data?.dispatched, 1);
     assert.deepEqual(await page.evaluate('[document.querySelector("#editor").value, observed.keys]'), ['', []]);
+  });
+});
+
+test('a page that answers only after the deadline gets its shield back', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, batch } = await openBrokerPage(harness, 'Late shield', `${harness.urls.main}/input.html`);
+    const blocker = async () => String((await dockOn(page).find((node) => node.attributes?.includes('blocker') === true))?.attributes);
+    await waitFor(blocker, (attributes) => attributes.includes('blocker'), 'The page should have a shield');
+    // The first action attaches the debugger, which waits for the page too.
+    brokerResult(await batch([keyStep('keyUp', 'a')]));
+    await page.evaluate('void setTimeout(() => { const end = Date.now() + 1200; while (Date.now() < end); })');
+    brokerError(await batch([keyStep('keyDown', 'a'), keyStep('keyUp', 'a')], 500), 'TIMEOUT');
+    await page.evaluate('1');
+    await delay(200);
+    assert.doesNotMatch(await blocker(), /hidden/, 'The shield should be back');
+  });
+});
+
+test('an action that ends right after its native drop does not leave the button held', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, batch, tabId } = await openBrokerPage(harness, 'Held button', `${harness.urls.main}/drag.html`);
+    const worker = await extensionWorker(harness);
+    await worker.evaluate(`{
+      globalThis.sent = [];
+      const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+      let lost = false;
+      chrome.debugger.sendCommand = async (target, method, params) => {
+        if (target.tabId !== ${tabId}) return send(target, method, params);
+        // The answer to the first command after the drop is lost, so the queue ends the action there.
+        if (!lost && sent.at(-1) === 'drop' && method === 'Input.setIgnoreInputEvents' && !params.ignore) {
+          lost = true;
+          return new Promise(() => {});
+        }
+        const result = await send(target, method, params);
+        if (params?.type) sent.push(params.type);
+        return result;
+      };
+    }`);
+    brokerResult(await batch([{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: 1, y: 1 } }]));
+    const { pointer, native } = buildDragPaths(await center(page, '#native'), await center(page, '#drop'));
+    // The queue ends the action 3 s after its deadline, which is longer than the test's wire waits.
+    void batch([...pointer, ...native], 1_500).catch(() => undefined);
+    await waitFor(() => page.evaluate('drags'), (drags) => Array.isArray(drags) && drags.length === 1, 'The card should drop');
+    assert.equal(await page.evaluate("document.querySelector('#native').matches(':active')"), true);
+    await waitFor(() => worker.evaluate<string[]>('sent'), (sent) => sent.at(-1) === 'mouseReleased',
+      'The button should be released');
+    assert.equal(await page.evaluate("document.querySelector('#native').matches(':active')"), false);
   });
 });

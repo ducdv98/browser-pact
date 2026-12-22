@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { expectToolError } from './g1-tools.ts';
 import { center, openPage } from './g2-tools.ts';
+import { extensionWorker } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 import { dockOn } from './person.ts';
 
@@ -60,5 +61,78 @@ test('label forwarding and keyboard activation retain trusted clicks', async () 
     assert.deepEqual(await page.evaluate('observed.mouse.filter(x => x.type === "click").map(x => [x.id, x.detail])'), [
       ['label', 1], ['check', 1], ['check', 0],
     ]);
+  });
+});
+
+/** Runs `before` in the worker just before the Agent's next step of a type goes to Chrome, and `after` just after its answer. */
+function aroundStep(worker: Awaited<ReturnType<typeof extensionWorker>>, tabId: number, type: string, code: { before?: string; after?: string }) {
+  return worker.evaluate(`{
+    globalThis.realSend ??= chrome.debugger.sendCommand.bind(chrome.debugger);
+    let done = false;
+    chrome.debugger.sendCommand = async (target, method, params) => {
+      if (done || target.tabId !== ${tabId} || params?.type !== ${JSON.stringify(type)}) return realSend(target, method, params);
+      done = true;
+      ${code.before ?? ''}
+      const result = await realSend(target, method, params);
+      ${code.after ?? ''}
+      return result;
+    };
+  }`);
+}
+
+test('a Person event that Chrome took before the permit, or of another kind, stays out of the page', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, action, tabId } = await openPage(harness, 'Permit matching', `${harness.urls.main}/input.html`);
+    const worker = await extensionWorker(harness);
+    await page.evaluate(`{
+      window.seen = [];
+      for (const type of ['keydown', 'keyup', 'mousedown', 'mouseup', 'auxclick', 'click']) {
+        addEventListener(type, (event) => seen.push([type, event.code ?? event.button]), true);
+      }
+      document.querySelector('#editor').focus();
+    }`);
+    const at = await center(page, '#agent');
+    const person = (method: string, params: object) => `await realSend(target, 'Input.${method}', ${JSON.stringify(params)});`;
+    const key = { key: 'a', code: 'KeyB' };
+    const old = `{ const timestamp = Date.now() / 1000 - 5; await realSend(target, 'Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyB', text: 'a', timestamp }); }`;
+    const typed = [['keydown', 'KeyA'], ['keyup', 'KeyA']];
+    const clicked = [['mousedown', 0], ['mouseup', 0], ['click', 0]];
+    for (const [name, type, before, tool, args, seen] of [
+      ['a key taken before the permit', 'keyDown', old, 'press', { keys: 'a' }, typed],
+      ['the release of the same key', 'keyDown', person('dispatchKeyEvent', { type: 'keyUp', ...key }), 'press', { keys: 'a' }, typed],
+      ['a press of another button', 'mousePressed', person('dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'right', buttons: 2, clickCount: 1 }),
+        'click', { target: '#agent' }, clicked],
+      ['a press while the Agent moves', 'mouseMoved', person('dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', buttons: 1, clickCount: 1 })
+        + person('dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', buttons: 0, clickCount: 1 }), 'click', { target: '#agent' }, clicked],
+    ] as const) {
+      await page.evaluate('seen.length = 0');
+      await aroundStep(worker, tabId, type, { before });
+      await action(tool, args);
+      assert.deepEqual(await page.evaluate('seen'), seen, name);
+    }
+    assert.equal(await page.evaluate('document.querySelector("#editor").value'), 'aa');
+  });
+});
+
+test('a click is unconfirmed when a Person button raced it and the page does not report back', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, call, action, tabId } = await openPage(harness, 'Missing report', `${harness.urls.main}/input.html`);
+    const worker = await extensionWorker(harness);
+    const busy = `void realSend(target, 'Runtime.evaluate', {
+      expression: '{ const end = performance.now() + 3600; while (performance.now() < end); }',
+    }); await new Promise((resolve) => setTimeout(resolve, 50));`;
+    const human = await center(page, '#human');
+    const race = `await realSend(target, 'Input.dispatchMouseEvent', ${JSON.stringify({
+      type: 'mouseReleased', ...human, button: 'left', buttons: 0, clickCount: 1,
+    })});`;
+    // A page that is only busy after the click got it.
+    await aroundStep(worker, tabId, 'mouseReleased', { after: busy });
+    await action('click', { target: '#agent' });
+    assert.equal(await page.evaluate('document.querySelector("#status").value'), 'Agent target clicked');
+
+    await aroundStep(worker, tabId, 'mouseReleased', { before: race, after: busy });
+    const error = expectToolError(await call('click', { target: '#agent' }), 'INPUT_INTERRUPTED');
+    assert.match(error, /the click could not be confirmed/);
+    assert.match(error, /check.*page.*retry/i);
   });
 });
