@@ -3,6 +3,7 @@ import { existsSync, globSync, readFileSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { PINNED_CHROME_VERSION } from '../../shared/chrome-version.ts';
 
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -14,7 +15,8 @@ const required: Record<string, { sections: string[]; phrases?: RegExp[] }> = {
       'How control works', 'Install', 'Platforms and browsers', 'What an Agent can and cannot do',
       'Privacy', 'Updates', 'Uninstall', 'Known limitations', 'Documents', 'Licence',
     ],
-    phrases: [/developer mode must stay on/i, /!\[[^\]]+\]\([^)]+\)/, /\]\(docs\/Technical%20specification\.md\)/, /\bMIT\b/],
+    phrases: [/developer mode must stay on/i, /!\[[^\]]+\]\([^)]+\)/, /\]\(docs\/Technical%20specification\.md\)/, /\bMIT\b/,
+      /\]\(SECURITY\.md\)/, /\]\(CONTRIBUTING\.md\)/],
   },
   'INSTALL.md': {
     sections: [
@@ -22,6 +24,14 @@ const required: Record<string, { sections: string[]; phrases?: RegExp[] }> = {
       '6. Wait for doctor', 'Removing it',
     ],
     phrases: [/developer mode must stay on/i],
+  },
+  'SECURITY.md': {
+    sections: ['Report a vulnerability', 'Supported versions', 'Threat model', 'Out of scope', 'Verify a release'],
+    phrases: [/\/security\/advisories\/new\)/, /gh attestation verify/, /node scripts\/verify-release\.mjs/],
+  },
+  'CONTRIBUTING.md': {
+    sections: ['Feature freeze', 'Requirements', 'Build', 'Unit tests', 'End-to-end tests', 'Test rules', 'Gates', 'Licence'],
+    phrases: [/npm run test:e2e -- \S+\.test\.ts/, /npm run check:g5/, /\]\(LICENSE\)/, /\]\(SECURITY\.md\)/],
   },
 };
 const documents = globSync(['*.md', 'docs/**/*.md'], { cwd: repo }).map((path) => path.replaceAll('\\', '/')).sort();
@@ -103,6 +113,17 @@ for (const path of documents) {
     assert.deepEqual({ links: brokenLinks(path, text), commands: brokenCommands(text) }, { links: [], commands: [] });
   });
 }
+
+test('the documents publish no email address', () => {
+  const found = documents.flatMap((path) => (
+    [...readFileSync(join(repo, path), 'utf8').matchAll(/[\w.+-]+@(?:[\w-]+\.)+[a-z]{2,}\b/gi)].map(([address]) => `${path}: ${address}`)
+  ));
+  assert.deepEqual(found, []);
+});
+
+test('CONTRIBUTING names the pinned Chrome version', () => {
+  assert.ok(readFileSync(join(repo, 'CONTRIBUTING.md'), 'utf8').includes(PINNED_CHROME_VERSION));
+});
 
 test('the link check finds missing files and headings and ignores code and other sites', () => {
   const text = [

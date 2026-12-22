@@ -174,6 +174,8 @@ The [full list](docs/Technical%20specification.md#known-limitations-by-design-in
 - [Technical specification](docs/Technical%20specification.md): how everything behaves, with [all the tools](docs/Technical%20specification.md#mcp-tools) and the [security rules](docs/Technical%20specification.md#security)
 - [Architecture design](docs/Architecture%20design.md), [PRD](docs/PRD.md) and [Roadmap](docs/Roadmap.md): how it is built, what it must do and what comes next
 - [GLOSSARY.md](GLOSSARY.md): what words such as Space, Dock and Hand-off mean
+- [SECURITY.md](SECURITY.md): how to report a vulnerability in private, and how to verify a release
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to build, test and propose a change
 - [Releases](https://github.com/ducdv98/browser-pact/releases) and [issues](https://github.com/ducdv98/browser-pact/issues)
 
 ## Licence
