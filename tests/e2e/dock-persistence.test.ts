@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { toolResult, waitFor } from './g1-tools.ts';
 import { openPage } from './g2-tools.ts';
-import { inspectOverlay, overlayHook, overlayNode } from './g3-tools.ts';
+import { focusWindow, inspectOverlay, overlayHook, overlayNode } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 import { dockOn } from './person.ts';
 import { missingFeature } from './placeholder.ts';
@@ -11,7 +11,7 @@ import { missingFeature } from './placeholder.ts';
 test('the Dock keeps its position across reload and navigation, clamps on resize and stays open for a hand-off', async () => {
   await withHarness({}, async (harness) => {
     const url = `${harness.urls.main}/small-viewport.html`;
-    const { tabId, spaceId, page } = await openPage(harness, 'Movable Dock', url);
+    const { tabId, windowId, spaceId, page } = await openPage(harness, 'Movable Dock', url);
     const dock = dockOn(page);
     await dock.button('Take over');
     if (!await overlayHook(page, 'dock-grip')) missingFeature('Dock position hooks');
@@ -26,6 +26,8 @@ test('the Dock keeps its position across reload and navigation, clamps on resize
     const initial = await position();
     const start = await grip();
     const move = { x: Math.max(40, start.x - 140), y: Math.max(40, start.y - 130) };
+    // A press brings a background window forward, where the display's own pointer would end the drag.
+    await focusWindow(harness, windowId);
     await page.drag(start, move);
     const moved = await waitFor(position, (box) => Math.hypot(box.x - initial.x, box.y - initial.y) > 40, 'Dock should move');
     const near = (box: typeof moved) => Math.hypot(box.x - moved.x, box.y - moved.y) < 5;

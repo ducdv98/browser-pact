@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { SpaceSummary } from '../../shared/protocol.ts';
 import { toolResult, waitFor } from './g1-tools.ts';
 import type { withHarness } from './harness.ts';
@@ -59,11 +60,12 @@ export async function focusWindow(harness: Harness, id: number) {
   await waitFor(async () => {
     const window = await harness.person.window(id);
     // The key reaches Chrome through the compositor, so it can arrive after the focus request.
-    if (wayland && !window.focused) {
-      await tapWaylandKey();
-      await focus();
-    }
-    return window;
+    if (!wayland || window.focused) return window;
+    await tapWaylandKey();
+    await focus();
+    // The compositor answers later; asking again at once would replace the request.
+    await delay(300);
+    return harness.person.window(id);
   }, (window) => window.focused, 'Chrome should focus the requested window');
 }
 

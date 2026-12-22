@@ -78,6 +78,13 @@ export async function makeEnvironment(directory: string) {
   await Promise.all([env.HOME, env.TMPDIR, env[STATE_FOLDER_ENV], hostDir].map((path) => (
     mkdir(path, { recursive: true })
   )));
+  if (brave) {
+    // Brave asks where to save each download and reopens the last session; use Chrome's defaults.
+    await mkdir(join(profile, 'Default'), { recursive: true });
+    await writeFile(join(profile, 'Default/Preferences'), JSON.stringify({
+      download: { prompt_for_download: false }, session: { restore_on_startup: 5 },
+    }));
+  }
   return { profile, hostDir, env };
 }
 
