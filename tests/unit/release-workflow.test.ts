@@ -42,6 +42,7 @@ test('release builds are reproducible and the manifest covers the standalone run
     'bin/recover.mjs', 'extension/manifest.json', 'manifest.json']) {
     assert.ok(files.get(path)?.length, path);
   }
+  assert.deepEqual(files.get('LICENSE'), readFileSync(join(repo, 'LICENSE')), 'the release holds the licence file');
   const manifest = JSON.parse(files.get('manifest.json')!.toString());
   assert.equal(manifest.name, PRODUCT_NAME);
   assert.equal(manifest.version, VERSION);

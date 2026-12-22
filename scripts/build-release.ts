@@ -81,6 +81,7 @@ export async function buildRelease(options: { outputDir: string; tag: string }) 
   await bundled('mcp/server.ts', 'mcp/server.mjs');
   await bundled('mcp/run-child.ts', 'mcp/run-worker.mjs');
   await bundled('broker/recover.ts', 'bin/recover.mjs');
+  files.set('LICENSE', await readFile(join(root, 'LICENSE')));
   files.set('mcp/run-child.sh', await readFile(join(root, 'mcp/run-child.sh')));
   files.set('mcp/recording-player.html', await readFile(join(root, 'mcp/recording-player.html')));
   const extensionDirectory = join(root, 'dist/extension');
