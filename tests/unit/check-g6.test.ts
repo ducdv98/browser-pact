@@ -6,6 +6,7 @@ import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { PINNED_CHROME_VERSION } from '../../shared/chrome-version.ts';
 import { recordEvidence } from '../../scripts/evidence.ts';
 import {
   benchmarkMachine, e2ePlatforms, evidenceChecks, gateItems, judge, requirementFailures,
@@ -38,8 +39,8 @@ function evidenceFor(item: string): Evidence {
       os: check.os === 'macOS' ? 'macOS 15.2' : 'Ubuntu 24.04.3 LTS', arch: 'x64', node: 'v24.15.0',
       machine: check.benchmark ? benchmarkMachine : 'other',
     },
-    browserVersion: 'Google Chrome 159.0.8154.112',
-    measurements: { ...Object.fromEntries(measured), ...check.exact },
+    browserVersion: `Google Chrome for Testing ${PINNED_CHROME_VERSION}`,
+    measurements: { result: 'pass', ...Object.fromEntries(measured), ...check.exact },
     source: 'https://github.com/example/browser-pact/actions/runs/2',
   };
 }
@@ -82,7 +83,11 @@ test('missing, failing and malformed evidence do not pass', () => {
   assert.match(check('manual-site').detail, /malformed/);
   assert.deepEqual(items().map(({ verdict }) => verdict), ['pass', 'pass', 'pass', 'pass', 'fail', 'missing', 'fail']);
 
-  for (const text of ['{', 'null', '[]', '{}', JSON.stringify({ ...evidenceFor('manual-site'), date: 'today' })]) {
+  evidence.get('manual-overview-dock')!.measurements = {};
+  assert.match(check('manual-overview-dock').detail, /nothing is measured/);
+
+  const repeated = JSON.stringify(evidenceFor('manual-site')).replace('{', '{"source":"/home/sam",');
+  for (const text of [repeated, '{', 'null', '[]', '{}', JSON.stringify({ ...evidenceFor('manual-site'), date: 'today' })]) {
     const result = judge({ ...input, files: [{ name: 'manual-site.json', text }] });
     assert.equal(result.at(-1)!.checks.find(({ id }) => id === 'manual-site')!.verdict, 'fail', text);
   }
@@ -115,6 +120,8 @@ test('evidence from the wrong machine or platform fails', () => {
   evidence.get('benchmark-agent')!.platform.machine = 'github-hosted ubuntu24 arm64';
   evidence.get('install-macos')!.platform.os = 'Ubuntu 24.04.3 LTS';
   for (const id of ['benchmark-scripted', 'benchmark-agent', 'install-macos']) assert.equal(check(id).verdict, 'fail');
+  evidence.set('benchmark-agent', { ...evidenceFor('benchmark-agent'), browserVersion: 'Brave Browser 159.1.101.67' });
+  assert.match(check('benchmark-agent').detail, /pinned Chrome/);
 });
 
 test('a measure at its limit passes and one just over it fails', () => {
@@ -195,7 +202,7 @@ test('input isolation needs good counts from every platform and every attempt', 
 const privateTexts = [
   'log in /home/sam/x', 'log in /Users/sam/x', 'C:\\Users\\sam', 'sam@example.org', 'by Sam Doe', 'on sam-laptop.local',
   `ghp_${'a1'.repeat(18)}`, `sk-ant-${'x1'.repeat(12)}`, '0123456789abcdef'.repeat(4),
-  'https://shop.example/orders/1', '<h1>Orders</h1>',
+  'https://shop.example/orders/1', 'https://github.com/a/b/releases/Sam-order', '<h1>Orders</h1>',
 ];
 
 test('evidence with private data is refused without repeating it', () => {
@@ -287,14 +294,14 @@ test('check:g6 reads the hosted run, keeps results across document changes and e
   t.after(() => rmSync(bin, { recursive: true, force: true }));
   const hosted = hostedRun();
   const listed = { databaseId: 1, headSha: head, status: 'completed', event: 'workflow_dispatch' };
-  const setGh = (runs: object[], broken = false) => {
+  const setGh = (runs: object[], broken = false, view: object = {}) => {
     writeFileSync(join(bin, 'gh'), `#!${process.execPath}
       const args = process.argv.slice(2);
       if (${broken}) { console.error('no network'); process.exit(1); }
       if (args[1] === 'list') console.log(${JSON.stringify(JSON.stringify(runs))});
       else if (args.includes('--log')) console.log(${JSON.stringify(hosted.log)});
       else console.log(${JSON.stringify(JSON.stringify({
-        ...listed, url: hosted.url, conclusion: 'success', workflowName: 'CI', jobs: hosted.jobs,
+        ...listed, url: hosted.url, conclusion: 'success', workflowName: 'CI', jobs: hosted.jobs, ...view,
       }))});
     `);
     chmodSync(join(bin, 'gh'), 0o755);
@@ -317,6 +324,10 @@ test('check:g6 reads the hosted run, keeps results across document changes and e
   const unreadable = run();
   assert.equal(unreadable.status, 1);
   assert.match(unreadable.output, /missing +unit-tests/);
+  for (const view of [{ headSha: undefined }, { headSha: 'HEAD' }, { url: undefined }, { jobs: undefined }, { status: 'queued' }]) {
+    setGh([listed], false, view);
+    assert.match(run('--run', '1').output, /missing +unit-tests/);
+  }
   setGh([]);
   assert.match(run().output, /missing +unit-tests/);
 
@@ -327,4 +338,6 @@ test('check:g6 reads the hosted run, keeps results across document changes and e
   assert.match(untracked.output, /stale +unit-tests/);
   save('extension/new.ts', '');
   assert.match(run().output, /stale +gnome-session/);
+  rmSync(join(cwd, 'extension/new.ts'));
+  assert.match(run().output, /stale +gnome-session/, 'Old code in the working tree is not the commit under test');
 });

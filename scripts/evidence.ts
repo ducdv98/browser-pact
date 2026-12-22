@@ -57,7 +57,8 @@ export function currentPlatform(env = process.env): Evidence['platform'] {
 
 /**
  * Writes evidence/<item>.json and returns its path. Commit, date and platform are filled in.
- * Throws, and writes nothing, when the gate would refuse the file or a pass misses a target.
+ * Throws, and writes nothing, for malformed or private data and for a pass that misses a target.
+ * A result from another machine or platform is written, but the gate does not accept it.
  */
 export function recordEvidence(result: {
   item: string;

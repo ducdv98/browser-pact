@@ -5,6 +5,7 @@
  * `npm run evidence`. The hosted CI run proves the other checks. scripts/check-g6.ts reads both.
  */
 import { z } from 'zod';
+import { PINNED_CHROME_VERSION } from '../shared/chrome-version.ts';
 
 export type Verdict = 'pass' | 'fail' | 'missing' | 'stale';
 export type HostedRun = {
@@ -19,7 +20,7 @@ type Outcome = { verdict: Verdict; detail: string };
 type CheckResult = Outcome & { id: string; evidence: string };
 type EvidenceCheck = {
   os?: 'macOS' | 'Ubuntu' | 'Linux';
-  /** Only a result from the benchmark machine counts. */
+  /** Only a result from the benchmark machine and the pinned Chrome counts. */
   benchmark?: boolean;
   /** Each measure needs a median, spread and sample count. */
   repeated?: boolean;
@@ -122,7 +123,7 @@ function jobsPass(run: HostedRun, names: string[]) {
   return outcome(unsuccessful(jobs), missing, names.join(', '));
 }
 
-const e2eJob = /^E2E \((.+), (\d+)\/(\d+)\)$/;
+const e2eJob = /^E2E \((.+), ([1-9]\d*)\/([1-9]\d*)\)$/;
 
 function platformJobs(run: HostedRun, platform: string) {
   return run.jobs.filter(({ name }) => e2eJob.exec(name)?.[1] === platform);
@@ -175,6 +176,7 @@ function isolationHolds(run: HostedRun) {
 export function requirementFailures(item: string, measurements: Measurements) {
   const check = evidenceChecks.get(item);
   const failures = Object.entries(measurements).filter(([, value]) => value === 'fail').map(([name]) => `${name} failed`);
+  if (!Object.keys(measurements).length) failures.push('nothing is measured');
   for (const [name, target] of Object.entries(check?.targets ?? {})) {
     const value = measurements[name];
     // Multiplying first keeps a limit such as 68.4 exact.
@@ -203,7 +205,7 @@ function privateData(value: unknown, privateWords: readonly string[]) {
   // The commit and links to our runs, releases and commits are the only long or linked values.
   const text = JSON.stringify(value)
     .replace(/"commit":"[0-9a-f]{40}(-dirty)?"/, '')
-    .replace(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:actions\/runs|releases|commit)[\w./-]*/g, '');
+    .replace(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:actions\/runs\/\d+(?:\/job\/\d+)?|releases\/tag\/v\d+\.\d+\.\d+|commit\/[0-9a-f]{40})(?![\w/-])/g, '');
   const found = privatePatterns.filter(([, pattern]) => pattern.test(text)).map(([name]) => name);
   const word = (name: string) => new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')}(?![\\p{L}\\p{N}])`, 'iu');
   if (privateWords.some((name) => word(name).test(text))) found.push('a user or machine name');
@@ -232,6 +234,10 @@ function judgeEvidence(id: string, text: string, sameCode: ReadonlySet<string>, 
   } catch {
     return { id, verdict: 'fail', evidence: file, detail: 'is malformed: not JSON' };
   }
+  // A repeated field would hide its first value from the checks below.
+  if (text.replace(/\s/g, '') !== JSON.stringify(value).replace(/\s/g, '')) {
+    return { id, verdict: 'fail', evidence: file, detail: 'is malformed: repeated fields, or not as recordEvidence() writes it' };
+  }
   const { evidence, refused } = parseEvidence(id, value, privateWords);
   if (!evidence) return { id, verdict: 'fail', evidence: file, detail: refused };
   const { commit, platform, measurements, source } = evidence;
@@ -242,7 +248,8 @@ function judgeEvidence(id: string, text: string, sameCode: ReadonlySet<string>, 
   const failures = requirementFailures(id, measurements);
   if (evidence.verdict === 'fail') failures.unshift('recorded as failed');
   if (benchmark && platform.machine !== benchmarkMachine) failures.push(`machine is ${platform.machine}, not ${benchmarkMachine}`);
-  const rightOs = os === 'Linux' ? !platform.os.startsWith('macOS') : platform.os.startsWith(os ?? '');
+  if (benchmark && !evidence.browserVersion.includes(PINNED_CHROME_VERSION)) failures.push(`browser is not the pinned Chrome ${PINNED_CHROME_VERSION}`);
+  const rightOs = os === 'Linux' ? !/^(?:macOS|win32)/.test(platform.os) : platform.os.startsWith(os ?? '');
   if (!rightOs) failures.push(`platform is ${platform.os}, not ${os}`);
   return { ...result, ...outcome(failures, [], `${evidence.date.slice(0, 10)}, ${platform.os}, ${evidence.browserVersion}`) };
 }
