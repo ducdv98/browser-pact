@@ -4,6 +4,9 @@ import { formatWithOptions } from 'node:util';
 
 import type { RunCall, RunError, RunReply, RunStart } from './run-sandbox.ts';
 
+// macOS adds __CF_USER_TEXT_ENCODING to every process, even one started with an empty environment.
+for (const name of Object.keys(process.env)) delete process.env[name];
+
 const scriptSource = 'browser-run-script';
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const input = createInterface({ input: process.stdin });
