@@ -41,6 +41,9 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
   rec.hidden = true;
   element.append(grip, content, tab, rec);
 
+  // A press must not take the focus off the field the Agent types in: its next key would go to the Dock.
+  element.addEventListener('mousedown', (event) => event.preventDefault());
+
   let view: ReturnType<typeof dockView> | undefined;
   let controlState: DockState['control'] | undefined;
   let recording = false;

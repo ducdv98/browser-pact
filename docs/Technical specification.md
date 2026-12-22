@@ -959,7 +959,7 @@ A closed Shadow DOM host shown as a popover in the top layer (re-raised when pag
 
 - **Agent label** from the raw agent name: contains “claude” → “Claude Code” (with “code”) or “Claude”, mark “C”; “codex”, “openai” or “gpt” → “Codex”, mark “Cx”; “gemini” → “Gemini”, mark “G”; otherwise the name without a trailing number, title-cased, with a sparkle mark. Neutral monograms only, no third-party logos.
 - Drag the grip on the left edge to move it; the position persists (validated dock preferences saved through a background message, never direct storage access). Dragged against the left or right edge it tucks into a small tab there; click the tab to bring it back. Never tucked while the agent waits for the person.
-- Buttons act only on trusted clicks. A state change plays a short swap animation.
+- Buttons act only on trusted clicks. A press on the Dock does not move the focus, so the agent’s next key still goes to its field. A state change plays a short swap animation.
 - While recording: hidden; mouse over the page shows it briefly with a REC mark.
 
 ### Spaces overview (`overview.html`)

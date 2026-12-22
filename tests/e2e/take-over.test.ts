@@ -183,3 +183,22 @@ test('Take over in the middle of an action leaves no debugger behind', async () 
     assert.equal(await page.evaluate("observed.mouse.filter(({ type, id }) => type === 'click' && id === 'human').length"), 1);
   });
 });
+
+test('a click on the Dock while the Agent types gives USER_IN_CONTROL', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, call, windowId } = await openPage(harness, 'Dock click', `${harness.urls.main}/input.html`);
+    await focusWindow(harness, windowId);
+    const button = await dockOn(page).center(await dockOn(page).button('Take over'));
+    const typing = call('type', { target: '#editor', text: 'abcdefghijklmnopqrstuvwxyz'.repeat(8), slowly: true });
+    let done = false;
+    void typing.finally(() => { done = true; });
+    await waitFor(() => page.evaluate<number>('observed.keys.length'), (count) => count > 6, 'The Agent should be typing');
+    // Chrome drops the Person's input between two steps, so press until one press and its release get through.
+    for (let attempt = 0; attempt < 100 && !done; attempt++) {
+      await page.pressMouse(button);
+      await delay(40);
+      await page.releaseMouse(button);
+    }
+    expectToolError(await typing, 'USER_IN_CONTROL');
+  });
+});
