@@ -12,7 +12,7 @@ Say which version, browser and operating system you used, what happens, and how 
 
 Only the [newest release](https://github.com/ducdv98/browser-pact/releases/latest) gets security fixes. A fix comes as a new release, not as a patch to an older one.
 
-Automatic updates install it for you, normally within about a day of your browser running, once no Agent holds a Space. If you turned them off, see [Updates](README.md#updates).
+Automatic updates install it for you, normally within about a day of your browser running, once no Agent holds a Space. They do not run if you turned them off, or if you installed with `--dev`. Then update by hand, see [Updates](README.md#updates).
 
 ## Threat model
 
@@ -28,7 +28,6 @@ These are vulnerabilities. Please report them:
 - An Agent goes on after you took over, or you cannot stop it.
 - A web page presses the Dock's buttons, or sends commands to browser-pact.
 - An Agent uses the browser-pact tools to open a local file in the browser, to reach a folder that the [file rules](docs/Technical%20specification.md#host-file-rules) refuse, or to run a command that the [browser command rules](docs/Technical%20specification.md#cdp-policy-checked-in-the-extension-in-this-order) refuse.
-- A `browser_run` script gets out of its sandbox.
 - Another user account on the computer connects to browser-pact or reads its files.
 - A credential that the [masking rules](docs/Technical%20specification.md#credential-masking) cover reaches the Agent unmasked through a tool that masks.
 - The updater installs something that our release workflow did not build.
@@ -38,13 +37,14 @@ The [security section](docs/Technical%20specification.md#security) of the specif
 ## Out of scope
 
 - **An Agent that is misled but stays within the limits.** In its Space it can do what you can do, such as send or buy. The [README](README.md#what-an-agent-can-and-cannot-do) says how to lower this risk.
-- **What a page shows, or what a script reads from it.** Masking covers network data, events, raw browser commands, reports and the side panel. It does not cover page text, screenshots or `browser_evaluate`.
-- **Secrets under names that the masking rules do not know.** Suggest the name in a public issue, without the secret.
+- **What a page shows, or what a script reads from it.** Masking works on network data, events, raw browser commands, reports and the side panel, not on page text, screenshots or `browser_evaluate`.
+- **Secrets that the masking rules do not cover**, such as one under an unusual name. Suggest the rule in a public issue, without the secret.
+- **The limits on `browser_run` scripts.** They keep a script from doing harm by mistake. They are not a security sandbox.
 - **Programs that run as your own user account, or as administrator.** They can read browser-pact's files, as they can read your browser profile.
 - **Other tools that your agent has**, such as a terminal.
-- **Folders that you allowed** with `BROWSER_PACT_ALLOW_PATHS`.
+- **Folders that you allowed** with `BROWSER_PACT_ALLOW_PATHS`, for what the file rules then permit.
 - **Websites that detect the automation.** browser-pact does not hide it.
-- **Flaws in the browser, Node.js or your agent.** Report those to their makers, unless browser-pact makes them worse.
+- **Flaws in the browser, in Node.js or in the program that runs your agent.** Report those to their makers, unless browser-pact makes them worse.
 
 ## Verify a release
 
@@ -73,7 +73,7 @@ Every release has two files: the tarball, and a signed statement (`.sigstore.jso
 
    The last line must be `0`. Anything else means that the check failed: do not use the file.
 
-3. Or run the check that the updater runs. It also compares GitHub's fixed numbers for the repository and its owner, and every file in the tarball. In a clone of this repository, after `npm ci`, with the two files in that folder:
+3. Or run the check that the updater runs. It also compares every file in the tarball, and GitHub's fixed numbers for the repository and its owner, so another repository that takes over the name does not pass. In a clone of this repository, after `npm ci`, with the two files in that folder:
 
    ```sh
    node scripts/verify-release.mjs "v$VERSION" "browser-pact-$VERSION.tar.gz" "browser-pact-$VERSION.tar.gz.sigstore.json"

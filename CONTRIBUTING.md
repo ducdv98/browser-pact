@@ -47,7 +47,7 @@ npm run test:e2e -- take-over.test.ts
 This builds the extension first. Without a file name it runs every file, one after another, which takes long.
 
 - **Run one file at a time.** The files share fixed ports, so two runs at once break each other.
-- **Use the pinned Chrome.** CI uses Chrome for Testing 159.0.8154.112, the version in `shared/chrome-version.ts`. Other versions can give other results. Download it for your system and unpack it: [Linux x86_64](https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux64/chrome-linux64.zip), [Linux arm64](https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux-arm64/chrome-linux-arm64.zip), [macOS, Apple silicon](https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/mac-arm64/chrome-mac-arm64.zip). Then name its program file in `E2E_CHROME_BIN`. Without that, the tests use the Chrome you have installed.
+- **Use the pinned Chrome.** CI uses Chrome for Testing 159.0.8154.112, the version in `shared/chrome-version.ts`. Other versions can give other results. Download it for your system and unpack it: [Linux x86_64](https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux64/chrome-linux64.zip), [Linux arm64](https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux-arm64/chrome-linux-arm64.zip), [macOS, Apple silicon](https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/mac-arm64/chrome-mac-arm64.zip). On Linux it needs some system libraries; `.github/workflows/ci.yml` lists the packages for Ubuntu. Then name its program file in `E2E_CHROME_BIN`. Without that, the tests use the Chrome you have installed.
 
 | Variable | What it does |
 | --- | --- |
@@ -65,7 +65,7 @@ This builds the extension first. Without a file name it runs every file, one aft
 
 ## Gates
 
-The [Roadmap](docs/Roadmap.md#phased-plan) divides the work into phases. Each ends at a gate, G0 to G7: a set of tests that must pass on every platform in CI. Work on 1.0 is now at G6. A change must not break an earlier gate.
+The [Roadmap](docs/Roadmap.md#phased-plan) divides the work into phases. Each ends at a gate, G0 to G7. The tests of a gate must pass on every platform in CI. G6 and G7, the last two before 1.0, also need checks by a person, such as installing on a fresh computer. A change must not break an earlier gate.
 
 `npm run check:g5` runs the unit and end-to-end tests of G1 to G5 on your computer. It takes long; normally CI does this for you.
 

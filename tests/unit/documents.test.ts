@@ -115,14 +115,16 @@ for (const path of documents) {
 }
 
 test('the documents publish no email address', () => {
-  const found = documents.flatMap((path) => (
-    [...readFileSync(join(repo, path), 'utf8').matchAll(/[\w.+-]+@(?:[\w-]+\.)+[a-z]{2,}\b/gi)].map(([address]) => `${path}: ${address}`)
-  ));
+  // The message names the line, not the address, so that a failure does not publish it in a CI log.
+  const found = documents.flatMap((path) => readFileSync(join(repo, path), 'utf8').split('\n').flatMap((line, index) => (
+    /(?<![\w.+-])(?!git@)[\w.+-]+@(?:[\w-]+\.)+[a-z]{2,}\b/i.test(line) ? [`${path}:${index + 1}`] : []
+  )));
   assert.deepEqual(found, []);
 });
 
-test('CONTRIBUTING names the pinned Chrome version', () => {
-  assert.ok(readFileSync(join(repo, 'CONTRIBUTING.md'), 'utf8').includes(PINNED_CHROME_VERSION));
+test('CONTRIBUTING names only the pinned Chrome version', () => {
+  const versions = readFileSync(join(repo, 'CONTRIBUTING.md'), 'utf8').match(/\b\d+\.\d+\.\d+\.\d+\b/g);
+  assert.deepEqual([...new Set(versions)], [PINNED_CHROME_VERSION]);
 });
 
 test('the link check finds missing files and headings and ignores code and other sites', () => {
