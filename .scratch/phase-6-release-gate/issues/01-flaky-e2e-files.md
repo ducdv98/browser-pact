@@ -8,10 +8,10 @@
 
 | File | Where | What is known |
 | --- | --- | --- |
-| `results` | macOS, macOS Brave | **Open.** After `browser_scroll`, `scrollTop` is still 0. The wait for drawn frames did not fully fix it: it failed again on macOS Brave in run 50984609824. May be a product defect |
+| `results` | macOS, macOS Brave | **Open.** After `browser_scroll`, `scrollTop` is still 0. The wait for drawn frames did not fully fix it: it failed again on macOS Brave in run 50984609824. No miss in 66 local scrolls under load. The test now reports where the scroll went |
 | `run-stop` | macOS | Teardown got `EPERM` for a process group that had exited. Fixed in the harness; confirm |
 | `restore-spaces` | macOS, macOS Brave; locally headless under load | One cause fixed: the test read tab addresses before the restored tabs started to load. Confirm |
-| `foreign-extension` | macOS, macOS Brave | **Open.** Run 50981972052 showed `DEBUGGER_ATTACH_FAILED: Cannot access a chrome-extension:// URL of different extension`; may be a gap in the attach retry, so a product defect |
+| `foreign-extension` | macOS, macOS Brave | Product defect, fixed with a test. Chrome refuses attach and detach while another extension's frame is on the page. The attach was not tried again, and a refused detach left our own attachment behind, which locked the Agent out of the tab. Confirm on macOS |
 | `harness-smoke` | macOS Brave, Wayland | On Brave the temporary folder was still there after teardown |
 | `overview` | Linux x64 headless, macOS | The test could pick up the old Overview while its window was closing. Fixed in the test; confirm |
 | `acceptance` | macOS Brave; locally under load | macOS Brave: browser start passed the 30 s limit. Locally: the 120-event typing burst passed its input deadline; it takes about 8.4 s on an idle machine |
@@ -19,3 +19,8 @@
 
 - [ ] Each file has a known cause and a fix, or an explicit decision by the owner
 - [ ] No file needs a retry in three full CI runs in a row
+
+**Also seen:**
+
+- The overlay only removes an iframe whose `src` names another extension. A frame that goes there later stays, and Chrome then refuses the debugger until it leaves.
+- Waiting for drawn frames makes `browser_scroll` about 120 ms slower (480 ms instead of 350 ms, locally).

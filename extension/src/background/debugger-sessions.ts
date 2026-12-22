@@ -97,6 +97,8 @@ function chromeMessage(error: unknown) {
   }
 }
 
+const foreignFrameRefusal = (error: unknown) => /URL of different extension/i.test(chromeMessage(error));
+
 export class DebuggerSessions {
   readonly guard: LocalFileGuard;
   downloadListener?: (tab: SpaceTab, params: JsonObject) => void;
@@ -192,8 +194,9 @@ export class DebuggerSessions {
       // Chrome can close the debugger if an extension frame starts navigation
       // just before the overlay removes it. Retry only initialization, before
       // sending any Agent command, and only after Chrome's detach notification.
-      if (retryForeignFrame && session.detachReason === 'target_closed') {
-        let removed = performance.now() - (tab.foreignFrameRemovedAt ?? -Infinity) < 1_000;
+      const refused = foreignFrameRefusal(error);
+      if (retryForeignFrame && (refused || session.detachReason === 'target_closed')) {
+        let removed = refused || performance.now() - (tab.foreignFrameRemovedAt ?? -Infinity) < 1_000;
         if (!removed) {
           // The renderer's cleanup message can arrive after Chrome reports the detach.
           const wait = AbortSignal.any([signal, AbortSignal.timeout(250)]);
@@ -308,7 +311,7 @@ export class DebuggerSessions {
       else {
         // Preview-only attachments skip Agent initialization and are released after the image.
         this.previewTargets.set(tabId, tab);
-        await chrome.debugger.attach(destination, '1.3');
+        await this.attachDebugger(tabId, signal);
         attached = true;
       }
       const command: PreviewCommand = <Result>(method: PreviewMethod, params?: JsonObject) => {
@@ -326,10 +329,30 @@ export class DebuggerSessions {
     }
   }
 
+  /**
+   * Chrome refuses both attach and detach while another extension's frame is on the page. The overlay removes
+   * such frames, so try again for a short time. A refused detach also leaves this extension's own attachment
+   * behind, which would block the tab from then on; the callers never overlap, so it is safe to release it.
+   */
+  private async attachDebugger(tabId: number, signal: AbortSignal) {
+    const deadline = performance.now() + 2_000;
+    for (;;) {
+      signal.throwIfAborted();
+      try {
+        return await chrome.debugger.attach(target(tabId), '1.3');
+      } catch (error) {
+        const leftover = /already attached/i.test(chromeMessage(error));
+        if (performance.now() > deadline || (!leftover && !foreignFrameRefusal(error))) throw error;
+        if (leftover) await chrome.debugger.detach(target(tabId)).catch(() => undefined);
+        await interruptible(new Promise<void>((resolve) => setTimeout(resolve, 50)), signal);
+      }
+    }
+  }
+
   private async initialize(session: Session) {
     const { tabId } = session.tab;
     try {
-      await chrome.debugger.attach(target(tabId), '1.3');
+      await this.attachDebugger(tabId, session.controller.signal);
       session.attached = true;
       session.controller.signal.throwIfAborted();
       if (session.owner) await this.send(session, 'Fetch.enable', guardOnly);

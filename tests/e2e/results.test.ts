@@ -85,8 +85,12 @@ test('waits require every condition across frames and end when the Person takes 
     assert.match(timeout, /#never-appears/);
     await action('hover', { target: '#hover' });
     assert.equal(await page.evaluate('document.querySelector("#hovered").hidden'), false);
-    await action('scroll', { target: '#scroll', dy: 200 });
-    assert.ok(await page.evaluate<number>('document.querySelector("#scroll").scrollTop') > 0);
+    const scrolled = await action('scroll', { target: '#scroll', dy: 200 });
+    const position = await page.evaluate<{ top: number }>(`(() => {
+      const scroller = document.querySelector('#scroll');
+      return { top: scroller.scrollTop, page: scrollY, box: scroller.getBoundingClientRect().toJSON(), height: innerHeight };
+    })()`);
+    assert.ok(position.top > 0, `The scroller should move: ${JSON.stringify({ scrolled, position })}`);
 
     const dock = dockOn(page);
     const waiting = call('wait', {

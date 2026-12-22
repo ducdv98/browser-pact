@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { withHarness } from './harness.ts';
-import { createSpace, toolResult, waitFor } from './g1-tools.ts';
+import { createSpace, expectToolError, toolResult, waitFor } from './g1-tools.ts';
+import { openPage } from './g2-tools.ts';
 
 const fixture = fileURLToPath(new URL('../fixtures/foreign-frame/', import.meta.url));
 
@@ -31,5 +32,47 @@ test('a Space tab drops the other extension’s iframe and keeps the web iframe'
     const frames = await waitFor(readFrames, ({ injected, remaining }) => injected && !remaining,
       'The other extension should insert its iframe and the Space should remove it');
     assert.equal(frames.webFrame, '/');
+  });
+});
+
+test('the Agent keeps its debugger when Chrome refuses it near the other extension’s iframe', async () => {
+  await withHarness({ fixtureExtensions: [fixture] }, async (harness) => {
+    const { person, urls } = harness;
+    const url = `${urls.main}/foreign-extension.html`;
+    const { page, tabId } = await openPage(harness, 'Refused debugger', url);
+    const evaluate = async () => toolResult<{ result: { value: number } }>(await harness.callTool(0, 'browser_cdp', {
+      tabId, method: 'Runtime.evaluate', params: { expression: '6 * 7', returnByValue: true },
+    })).result.value;
+    // Forget the attachment without telling the background, whose next command then finds it gone.
+    const drop = async () => {
+      await person.extension.evaluate(`chrome.debugger.detach({ tabId: ${tabId} })`);
+      expectToolError(await harness.callTool(0, 'browser_cdp', { tabId, method: 'Runtime.evaluate', params: { expression: '1' } }),
+        'DEBUGGER_DETACHED');
+    };
+    const attach = () => person.extension.evaluate<string>(
+      `chrome.debugger.attach({ tabId: ${tabId} }, '1.3').then(() => 'attached', (error) => error.message)`);
+    assert.equal(await evaluate(), 42);
+
+    // Chrome refuses to detach while the iframe is there, which leaves the extension's own attachment behind.
+    await drop();
+    assert.equal(await attach(), 'attached');
+    assert.equal(await evaluate(), 42);
+
+    // An iframe that goes to the other extension later is not removed, so the page decides when it leaves.
+    await drop();
+    const ordinaryTab = await person.open(url);
+    const source = await waitFor(() => ordinaryTab.evaluate<string | undefined>('document.querySelector("#extension-frame")?.src'),
+      Boolean, 'The other extension should insert its iframe in the ordinary tab');
+    await page.evaluate(`(() => {
+      const frame = document.body.appendChild(document.createElement('iframe'));
+      frame.id = 'late-frame';
+      frame.onload = () => { frame.onload = null; frame.contentWindow.location = ${JSON.stringify(source)}; };
+      frame.src = '/';
+    })()`);
+    const probe = () => person.extension.evaluate<string>(`chrome.debugger.attach({ tabId: ${tabId} }, '1.3')
+      .then(() => chrome.debugger.detach({ tabId: ${tabId} })).then(() => 'allowed', (error) => error.message)`);
+    await waitFor(probe, (answer) => /different extension/.test(answer), 'Chrome should refuse the debugger');
+    await page.evaluate(`void setTimeout(() => document.querySelector('#late-frame').remove(), 500)`);
+    assert.equal(await evaluate(), 42);
   });
 });
