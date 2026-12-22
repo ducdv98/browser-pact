@@ -656,7 +656,7 @@ The engine sends an `input.batch`. The service worker, at the head of the Spaceâ
 
 | Rule | Value |
 | --- | --- |
-| Permit lifetime | 1.5 s (cleanup permit 500 ms) |
+| Permit lifetime | 1.5 s (cleanup permit 500 ms), judged by when Chrome took the input, not by when a busy page handles it |
 | Minimum permit time left right before a step is sent | 100 ms, else the step fails undispatched |
 | Re-ask an unanswered destination | every 400 ms with a fresh lifetime, up to about 3 s total, never past the command deadline |
 | Synthetic gestures (touch scroll, pinch) | permit renewed while running, agent in control and deadline not passed |
@@ -682,6 +682,10 @@ While the native gate is open for a step, human input gets as far as the shieldâ
 ### Typing focus checks
 
 `browser_type` clicks only to focus. After the click the engine checks a text field holds the focus. Right before the clearing key and the first text go out, the burst checks again (same page function, `shared/focus.ts`) that the focus is still on the element that had it after the click. If the page moved it (timer, re-render, handler): nothing is typed, `ELEMENT_NOT_ACTIONABLE` naming what has focus, or `INPUT_INTERRUPTED` once the field was already cleared. Later steps follow the focus (code fields that jump to the next box work).
+
+### Late input
+
+A busy page can handle a step long after Chrome took it. The document compares the eventâ€™s own time with the permit, so a step sent in time still gets through until the worker revokes the permit. Inserted text has no such time. If the document had to refuse the stepâ€™s own input because the permit had ended, it says so when the permit is revoked. The page never got that input, so the worker sends a key or text step again under a new permit until the deadline. A mouse step is not sent again, because Chrome already counts the button as pressed or released: any pressed button is released and the agent gets `INPUT_INTERRUPTED`. A step the page did not get is never reported as done.
 
 ### Blocked input (`INPUT_BLOCKED`)
 

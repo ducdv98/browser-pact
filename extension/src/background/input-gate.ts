@@ -141,8 +141,8 @@ export class InputGate {
         }
         this.channel.post(tabId, 0, { type: 'action-label', label: args.label });
       }
-      for (const original of steps) {
-        let step = original;
+      for (let index = 0; index < steps.length; index += 1) {
+        let step = steps[index];
         requireControl();
         if (deadline.expired) break;
         if (step.drag === 'native' || (step.drag === 'pointer' && state.dragData)) {
@@ -209,6 +209,12 @@ export class InputGate {
           progress.total = progress.dispatched;
           progress.confirmed = progress.dispatched;
           break;
+        }
+        if (report?.refusedLate && (step.method === 'Input.dispatchKeyEvent' || step.method === 'Input.insertText')) {
+          // The page never got it, so it is safe to send again under a new permit, until the deadline.
+          progress.dispatched -= 1;
+          index -= 1;
+          continue;
         }
         if (step.drag === 'native' && step.params.type === 'drop') {
           state.dropped = true;
@@ -353,16 +359,25 @@ export class InputGate {
     command: (method: string, params: JsonObject, sessionId?: string, signal?: AbortSignal) => Promise<unknown>,
   ) {
     const press = step.method === 'Input.dispatchMouseEvent' && step.params.type === 'mousePressed';
+    const releaseButton = async () => {
+      await command('Input.setIgnoreInputEvents', { ignore: false }).catch(() => undefined);
+      await command('Input.dispatchMouseEvent', { ...step.params, type: 'mouseReleased', buttons: 0 }).catch(() => undefined);
+      await command('Input.setIgnoreInputEvents', { ignore: true }).catch(() => undefined);
+    };
+    if (report.refusedLate) {
+      if (press) await releaseButton();
+      throw new ProtocolFailure({
+        code: 'INPUT_INTERRUPTED',
+        message: `The page was too busy to take the last input in time, so it did not get it. ${progress.dispatched} of ${progress.total} input step(s) were dispatched. Check the page before you retry.`,
+        data: { dispatched: progress.dispatched },
+      });
+    }
     if ((press || printable(step)) && report.saw === 0 && destination.interactive && !report.lateOverlay) {
       const others = await Promise.all(this.channel.frameIds(tab.tabId).map((frameId) =>
         ask<{ seenSinceArm: number; lateOverlay: boolean }>(frameId, { type: 'gate-seen' }).catch(() => undefined)));
       const anySeen = others.some((entry) => !entry || entry.seenSinceArm > 0 || entry.lateOverlay);
       if (!anySeen) {
-        if (press) {
-          await command('Input.setIgnoreInputEvents', { ignore: false }).catch(() => undefined);
-          await command('Input.dispatchMouseEvent', { ...step.params, type: 'mouseReleased', buttons: 0 }).catch(() => undefined);
-          await command('Input.setIgnoreInputEvents', { ignore: true }).catch(() => undefined);
-        }
+        if (press) await releaseButton();
         throw new ProtocolFailure({
           code: 'INPUT_BLOCKED',
           message: progress.dispatched > 1

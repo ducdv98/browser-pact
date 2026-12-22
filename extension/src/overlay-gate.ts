@@ -41,6 +41,8 @@ export function createGate(options: {
   let permit: (Permit & { until: number }) | undefined;
   let armed = false;
   let saw = 0;
+  let admitted = false;
+  let refusedLate = false;
   let seenSinceArm = 0;
   let clicked = false;
   let pressTarget: string | undefined;
@@ -73,12 +75,19 @@ export function createGate(options: {
     return false;
   }
 
+  /** A busy page can handle an input long after Chrome took it, so a permit covers the time it was taken. */
+  function inTime(event: Event, active: Permit & { until: number }) {
+    // A key's text event is stamped when the page makes it, not when the key was pressed.
+    if (event.type === 'beforeinput' && active.kind === 'key') return admitted;
+    return event.timeStamp <= active.until;
+  }
+
   function human(event: Event) {
     return event.type === 'mousedown' || event.type === 'mouseup' || event.type === 'pointerdown' || event.type === 'pointerup';
   }
 
   function isAgentInput(event: Event) {
-    if (!permit || performance.now() > permit.until) return false;
+    if (!permit || !inTime(event, permit)) return false;
     if (matches(event, permit)) return true;
     if (!(event instanceof MouseEvent)) return false;
     if (permit.kind === 'key') return event.type === 'click' && event.detail === 0;
@@ -98,7 +107,8 @@ export function createGate(options: {
       if (event.type === 'dragstart') return agentButtonDown && pressOrigin !== undefined && near(event.clientX, pressOrigin.x) && near(event.clientY, pressOrigin.y);
       return marked;
     }
-    if (!permit || performance.now() > permit.until) {
+    if (!permit || !inTime(event, permit)) {
+      if (permit && matches(event, permit)) refusedLate = true;
       if (agentButtonDown && human(event)) humanButtons += 1;
       return false;
     }
@@ -114,6 +124,7 @@ export function createGate(options: {
       if (agentButtonDown && human(event)) humanButtons += 1;
       return false;
     }
+    admitted = true;
     if (event.type === 'mousedown') {
       agentButtonDown = true; pressTarget = describe(event.target);
       pressOrigin = { x: (event as MouseEvent).clientX, y: (event as MouseEvent).clientY };
@@ -177,7 +188,7 @@ export function createGate(options: {
     const current = permit;
     const judged = !!current && (current.kind === 'mouse' && current.press === 'down' ? true : current.kind === 'key');
     return {
-      saw, seenSinceArm, clicked, pressTarget, releaseTarget, humanButtons, lateOverlay,
+      saw, seenSinceArm, refusedLate: refusedLate && !admitted, clicked, pressTarget, releaseTarget, humanButtons, lateOverlay,
       judged: judged && !!current,
     };
   }
@@ -197,7 +208,7 @@ export function createGate(options: {
       case 'gate-focus': options.reply(message.id, focusOwner()); break;
       case 'gate-permit':
         permit = { ...message.permit, until: performance.now() + message.permit.lifetimeMs };
-        saw = 0; seenSinceArm = 0; clicked = false;
+        saw = 0; seenSinceArm = 0; admitted = false; refusedLate = false; clicked = false;
         if (message.permit.press === 'down') { humanButtons = 0; pressTarget = undefined; releaseTarget = undefined; }
         if (message.permit.secret) dragSecret = message.permit.secret;
         else if (message.permit.kind !== 'drag' && !agentButtonDown) pressOrigin = undefined;

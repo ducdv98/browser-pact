@@ -30,6 +30,8 @@ export interface PermitReport {
   saw: number;
   /** Trusted input events of any origin seen since the gate was armed. */
   seenSinceArm: number;
+  /** The page got the step's own input only after the permit ended, so the overlay kept it from the page. */
+  refusedLate: boolean;
   clicked: boolean;
   pressTarget?: string;
   releaseTarget?: string;
