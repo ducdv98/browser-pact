@@ -71,8 +71,8 @@ handle(browserReport, reports.handle);
 handle(browserRecord, recordings.handle);
 handle(browserRun, createRunHandler(engine, async (name, args) => handlers.get(name)!(args), { onStep: reports.stepFromScript }));
 
-function toolError({ code, message }: ProtocolError): CallToolResult {
-  return { isError: true, content: [{ type: 'text', text: `${code}: ${message}` }] };
+function toolError({ code, message }: ProtocolError): { reply: CallToolResult; code: string } {
+  return { reply: { isError: true, content: [{ type: 'text', text: `${code}: ${message}` }] }, code };
 }
 
 server.setRequestHandler(ListToolsRequestSchema, () => ({
@@ -81,14 +81,7 @@ server.setRequestHandler(ListToolsRequestSchema, () => ({
   })),
 }));
 
-// Every error reply starts with its code: `CODE: message`.
-function outcome({ isError, content }: CallToolResult) {
-  if (!isError) return 'ok';
-  const [first] = content;
-  return (first?.type === 'text' && /^[A-Z_]+(?=: )/.exec(first.text)?.[0]) || 'ERROR';
-}
-
-async function callTool(params: CallToolRequest['params']): Promise<CallToolResult> {
+async function callTool(params: CallToolRequest['params']): Promise<{ reply: CallToolResult; code?: string }> {
   const definition = definitions.get(params.name);
   if (!definition) return toolError({ code: 'BAD_REQUEST', message: `Tool ${params.name} not found.` });
 
@@ -102,8 +95,10 @@ async function callTool(params: CallToolRequest['params']): Promise<CallToolResu
     const result = await run(input);
     const notice = broker.updateNotice();
     const extra: CallToolResult['content'] = notice ? [{ type: 'text', text: notice }] : [];
-    if (result instanceof Blocks) return { content: [...result.blocks, ...extra], ...(result.isError ? { isError: true } : {}) };
-    return { content: [{ type: 'text', text: JSON.stringify(result, null, 1) }, ...extra] };
+    if (result instanceof Blocks) {
+      return { reply: { content: [...result.blocks, ...extra], ...(result.isError ? { isError: true } : {}) }, code: result.code };
+    }
+    return { reply: { content: [{ type: 'text', text: JSON.stringify(result, null, 1) }, ...extra] } };
   } catch (error) {
     if (!(error instanceof ProtocolFailure)) console.error(error);
     return toolError(protocolError(error));
@@ -112,10 +107,10 @@ async function callTool(params: CallToolRequest['params']): Promise<CallToolResu
 
 server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
   const started = performance.now();
-  const result = await callTool(params);
+  const { reply, code } = await callTool(params);
   // An unknown name is free text from the Agent, so it stays out of the log.
-  logCall(definitions.has(params.name) ? params.name : 'unknown', performance.now() - started, outcome(result));
-  return result;
+  logCall(definitions.has(params.name) ? params.name : 'unknown', performance.now() - started, code);
+  return reply;
 });
 
 await server.connect(new StdioServerTransport());

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { BROWSER_KEYS, browserLabel, findBrowser } from '../broker/browsers.ts';
@@ -35,8 +35,8 @@ interface Plan {
 // Neither the updater nor the uninstaller removes `isolated` from the state folder.
 function profileFolder(name: string, context: IsolatedContext) {
   const chosen = context.env.BROWSER_PACT_ISOLATED_HOME;
-  if (chosen !== undefined) return join(chosen, name);
-  const folder = join(resolveStateFolder(context.userHome, context.env), 'isolated', name);
+  if (chosen !== undefined) return resolve(chosen, name);
+  const folder = resolve(resolveStateFolder(context.userHome, context.env), 'isolated', name);
   const earlier = join(context.userHome, '.browser-pact-isolated', name);
   if (existsSync(earlier) && !existsSync(folder)) {
     throw new IsolatedRefusal([

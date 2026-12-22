@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -22,7 +22,7 @@ async function waitForScriptExit(pid: number) {
 
 test('browser_run uses real input, stops on takeover and drops commands queued while paused', { timeout: 60_000 }, async () => {
   await withHarness({}, async (harness) => {
-    const { callTool, callToolReply, person, urls } = harness;
+    const { callTool, callToolReply, directory, person, pids, urls } = harness;
     const { tabId, windowId } = await createSpace(harness, 0, 'Script stops', `${urls.main}/input.html`);
     const page = await person.connectTab(tabId);
     const dock = dockOn(page);
@@ -45,6 +45,10 @@ test('browser_run uses real input, stops on takeover and drops commands queued w
     const failureText = failed.content.filter((block) => block.type === 'text').map((block) => block.text);
     assert.match(failureText[0], /SCRIPT_ERROR/);
     assert.match(failureText[1], /Input lab/);
+    const log = await readFile(join(directory, 'browser-pact-home/logs', `mcp-${pids.agents[0]}.log`), 'utf8');
+    const outcomes = log.trimEnd().split('\n').map((line) => JSON.parse(line)).filter(({ tool }) => tool === 'browser_run');
+    assert.deepEqual(outcomes.map(({ outcome }) => outcome), ['ok', 'SCRIPT_ERROR']);
+    assert.doesNotMatch(log, /Ada|Expected failure|input\.html|Script stops/);
 
     for (const [label, command, step] of [
       ['running', "await evaluate('new Promise(() => { window.running = true; })');", 1],

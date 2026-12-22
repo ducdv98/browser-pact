@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { installFolders } from './g5-fixtures.ts';
 
@@ -48,6 +48,9 @@ test('keeps isolated profiles under the state folder', async (t) => {
   assert.equal(plan.state, join(userHome, '.browser-pact/isolated/demo/state'));
   const moved = planIsolated(['demo'], { platform: 'linux', userHome, env: { ...env, BROWSER_PACT_HOME: join(directory, 'state') }, checkout });
   assert.equal(moved.profile, join(directory, 'state/isolated/demo/profile'));
+  // The printed command must work from any folder.
+  const relative = planIsolated(['demo'], { platform: 'linux', userHome, env: { ...env, BROWSER_PACT_HOME: 'state' }, checkout });
+  assert.equal(relative.state, resolve('state/isolated/demo/state'));
 });
 
 test('names a profile left in the earlier folder instead of starting an empty one', async (t) => {

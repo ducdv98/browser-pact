@@ -4,9 +4,12 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 export class Blocks {
   readonly blocks: CallToolResult['content'];
   readonly isError: boolean;
-  constructor(blocks: CallToolResult['content'], isError = false) {
+  /** Why the work failed, for the call log. A failed script has a code without being an error reply. */
+  readonly code?: string;
+  constructor(blocks: CallToolResult['content'], isError = false, code?: string) {
     this.blocks = blocks;
     this.isError = isError;
+    this.code = code;
   }
 }
 
