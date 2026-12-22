@@ -118,7 +118,7 @@ test('the toolbar badge follows control and the shortcut acts on the focused Spa
     const shortcut = () => worker.evaluate("chrome.commands.onCommand.dispatch('toggle-control')");
     async function focus(id: number) {
       await focusWindow(harness, id);
-      await waitFor(() => worker.evaluate<number>('chrome.windows.getLastFocused().then(window => window.focused ? window.id : -1)'),
+      await waitFor(() => worker.evaluate<number>('chrome.windows.getAll().then(windows => windows.find(window => window.focused)?.id ?? -1)'),
         (focused) => focused === id, 'Chrome should focus the requested window');
     }
     assert.equal(await badge(), '');

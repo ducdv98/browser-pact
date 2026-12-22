@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { toolResult, waitFor } from './g1-tools.ts';
 import { center, openPage } from './g2-tools.ts';
-import { inspectOverlay, overlayHook, overlayNode } from './g3-tools.ts';
+import { focusWindow, inspectOverlay, overlayHook, overlayNode } from './g3-tools.ts';
 import type { PersonPage } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 import { dockOn } from './person.ts';
@@ -27,6 +27,10 @@ test('the top-frame field follows the Agent, shows presses, and respects control
     assert.equal(await page.evaluate("document.createElement('canvas').getContext('webgl') === null"), true);
     if (!await overlayHook(page, 'agent-edge')) missingFeature('Agent field overlay');
 
+    // Some runners ask for reduced motion, which this test turns on itself later.
+    await page.command('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
+    });
     const motion = () => attribute(page, 'agent-field', 'data-motion');
     const tone = () => attribute(page, 'agent-edge', 'data-tone');
     const ripples = async () => Number(await attribute(page, 'agent-field', 'data-ripple-count'));
@@ -83,7 +87,9 @@ test('the top-frame field follows the Agent, shows presses, and respects control
 
 test('the Dock remains above modal and fullscreen content', async () => {
   await withHarness({}, async (harness) => {
-    const { page } = await openPage(harness, 'Top layer', `${harness.urls.main}/modal-fullscreen.html`);
+    const { page, windowId } = await openPage(harness, 'Top layer', `${harness.urls.main}/modal-fullscreen.html`);
+    // The Person can only click into fullscreen on a window in front.
+    await focusWindow(harness, windowId);
     const dock = dockOn(page);
     await dock.button('Take over');
     if (!await overlayHook(page, 'agent-edge')) missingFeature('Agent field overlay');

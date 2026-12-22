@@ -2,7 +2,7 @@
 // discount-percent, shipping-zip, calculate-shipping, shipping-status, remove-item and cart-badge.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdir, readFile, readdir } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expectToolError, waitFor } from './g1-tools.ts';
 import { pngSize } from './g2-tools.ts';
@@ -81,7 +81,7 @@ test('exports a masked repro bundle with the four demo shop bugs backed by captu
     const draft = await report.get();
     const evidence = join(harness.directory, 'evidence');
     await mkdir(evidence);
-    assert.equal((await report.export(evidence)).dir, evidence);
+    assert.equal((await report.export(evidence)).dir, await realpath(evidence));
 
     const markdown = await readFile(join(evidence, 'report.md'), 'utf8');
     const json = await readFile(join(evidence, 'report.json'), 'utf8');

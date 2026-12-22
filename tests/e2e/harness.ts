@@ -60,6 +60,8 @@ export async function makeEnvironment(directory: string) {
     WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY,
     XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
     HOME: join(directory, 'home'),
+    // macOS finds Downloads and Application Support through this instead of HOME.
+    ...(process.platform === 'darwin' ? { CFFIXED_USER_HOME: join(directory, 'home') } : {}),
     TMPDIR: join(directory, 'tmp'),
     CHROME_CONFIG_HOME: config,
     XDG_CONFIG_HOME: config,
@@ -68,7 +70,11 @@ export async function makeEnvironment(directory: string) {
     XDG_STATE_HOME: join(directory, 'state'),
     [STATE_FOLDER_ENV]: join(directory, 'browser-pact-home'),
   };
-  const hostDir = join(profile, 'NativeMessagingHosts');
+  // Brave ignores the profile and looks for native hosts in per-user folders.
+  const brave = /brave/i.test(process.env.E2E_CHROME_BIN ?? '');
+  const hostDir = !brave ? join(profile, 'NativeMessagingHosts')
+    : process.platform === 'darwin' ? join(env.HOME, 'Library/Application Support/Google/Chrome/NativeMessagingHosts')
+      : join(config, 'BraveSoftware/Brave-Browser/NativeMessagingHosts');
   await Promise.all([env.HOME, env.TMPDIR, env[STATE_FOLDER_ENV], hostDir].map((path) => (
     mkdir(path, { recursive: true })
   )));
