@@ -1120,7 +1120,7 @@ Tarball `manifest.json`: `{"name": "browser-pact", "version": "X.Y.Z", "protocol
 | `npm run test-site`, `npm run demo-shop` | Local test pages (127.0.0.1:8765) and demo shop (127.0.0.1:8790) |
 | `scripts/cdp-protocol-diff.mjs --history` | Regenerates the known CDP methods list from the protocol files of every Chrome version from 125 to the pinned one |
 
-`package.json`: `"type": "module"`, `"private": true`, licence of our choice, `engines.node` `^24.15.0 || >=26`. Runtime dependencies: `@modelcontextprotocol/sdk`, `zod`, `@sigstore/verify`, `@sigstore/bundle`, `@sigstore/protobuf-specs`. Dev: `typescript`, `esbuild`, `@types/chrome`, `@types/node`.
+`package.json`: `"type": "module"`, `"private": true`, licence MIT, `engines.node` `^24.15.0 || >=26`. Runtime dependencies: `@modelcontextprotocol/sdk`, `zod`, `@sigstore/verify`, `@sigstore/bundle`, `@sigstore/protobuf-specs`. Dev: `typescript`, `esbuild`, `@types/chrome`, `@types/node`.
 
 ### Unit tests
 
