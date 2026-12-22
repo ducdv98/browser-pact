@@ -4,6 +4,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
+const profileOption = '--user-data-dir=';
+/** macOS links /tmp and /var into /private, and a process can name either path. */
+const unresolved = (path: string) => path.replace(/^\/private(?=\/(tmp|var)\/)/, '');
 
 interface Message {
   id?: number;
@@ -22,6 +25,7 @@ export class ChromePipe {
   private readonly input: Writable;
   /** Chrome's working folder, which holds its profile. */
   private readonly directory: string;
+  private readonly profile?: string;
   private readonly pending = new Map<number, Pending>();
   private nextId = 0;
   private failure?: Error;
@@ -30,7 +34,9 @@ export class ChromePipe {
     const child = spawn(binary, args, {
       cwd, env, detached: true, stdio: ['ignore', logFd, logFd, 'pipe', 'pipe'],
     });
-    this.directory = cwd;
+    this.directory = unresolved(cwd);
+    const profile = args.findLast((arg) => arg.startsWith(profileOption))?.slice(profileOption.length);
+    this.profile = profile && unresolved(profile);
     // A failed spawn has no PID and is reported by the error event.
     this.pid = child.pid ?? 0;
     this.exited = new Promise((resolve) => { child.once('close', () => resolve()); });
@@ -167,7 +173,10 @@ export class ChromePipe {
     throw new Error(`Processes of Chrome ${this.pid} are still present after teardown: ${(await this.survivors()).join(', ')}`);
   }
 
-  /** Live processes in Chrome's group, or with Chrome's temporary folder in their command line. */
+  /**
+   * Live members of Chrome's group, and processes outside it with an option that names its temporary folder.
+   * Another browser can keep its profile in that folder, as a recording export does; it is left alone.
+   */
   private async survivors() {
     const { stdout } = await execFileAsync('/bin/ps', ['-A', '-ww', '-o', 'pid=,pgid=,stat=,command='],
       { timeout: 1_000, maxBuffer: 16 * 1024 * 1024 });
@@ -175,7 +184,16 @@ export class ChromePipe {
       const [, pid, group, state, command] = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line) ?? [];
       // A zombie still has a PID but cannot write to the folder.
       if (!pid || state.startsWith('Z') || Number(pid) === process.pid) return [];
-      return Number(group) === this.pid || command.includes(this.directory) ? [Number(pid)] : [];
+      if (Number(group) === this.pid) return [Number(pid)];
+
+      let usesDirectory = false;
+      // ps flattens argv. Keep spaces in a value up to the next switch.
+      for (const [, name, rawValue] of command.matchAll(/(?:^|\s)--([\w-]+)=(.*?)(?=\s+--[\w-]+(?:[=\s]|$)|$)/g)) {
+        const value = unresolved(rawValue);
+        if (name === 'user-data-dir' && value !== this.profile) return [];
+        if (value === this.directory || value.startsWith(`${this.directory}/`)) usesDirectory = true;
+      }
+      return usesDirectory ? [Number(pid)] : [];
     });
   }
 

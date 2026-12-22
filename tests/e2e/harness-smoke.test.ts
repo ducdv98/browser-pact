@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -9,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { tools } from '../../mcp/tool-schemas.ts';
 import { EXTENSION_ID, STATE_FOLDER_ENV } from '../../shared/identity.ts';
+import { ChromePipe } from './chrome-pipe.ts';
 import { HarnessError, withHarness } from './harness.ts';
 
 const specification = await readFile(
@@ -145,12 +147,51 @@ test('Chrome startup times out, stops the process and retains its logs', async (
   }
 });
 
-for (const detached of [false, true]) test(`Chrome teardown ends a helper ${detached ? 'outside' : 'in'} its process group before removing the directory`, async (t) => {
+for (const [description, args] of [
+  ['another browser with a different profile', (directory: string) => [
+    `--user-data-dir=${join(directory, 'tmp', 'bp-recording-export')}`, '--headless',
+  ]],
+  ['another browser with a space in its profile path', (directory: string) => [
+    `--user-data-dir=${join(directory, 'profile Backup')}`, '--headless',
+  ]],
+  ['a process with a plain log path argument', (directory: string) => ['-f', join(directory, 'chrome.log')]],
+  ['a process with a similarly named directory', (directory: string) => [`--database=${directory}-other/home`]],
+] as const) test(`Chrome teardown leaves ${description} running`, async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'harness-smoke-bystander-'));
+  const bystander = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '--', ...args(directory)], {
+    detached: true, stdio: 'ignore',
+  });
+  const closed = new Promise<void>((resolve) => { bystander.once('close', () => resolve()); });
+  try {
+    await once(bystander, 'spawn');
+    const pid = bystander.pid;
+    assert.ok(pid);
+    const browser = new ChromePipe(process.execPath, [
+      '-e', '', '--', `--user-data-dir=${join(directory, 'profile')}`,
+    ], process.env, directory, 2);
+    await browser.stop();
+    assert.doesNotThrow(() => process.kill(pid, 0), `${description} was killed during Chrome teardown`);
+  } finally {
+    bystander.kill('SIGKILL');
+    await closed;
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+for (const { detached, database, description } of [
+  { detached: false, description: 'a helper in its process group' },
+  { detached: true, description: 'a helper outside its process group' },
+  { detached: true, database: '', description: 'a detached crash handler' },
+  // macOS resolves /tmp to /private/tmp.
+  { detached: true, database: '/private', description: 'a detached crash handler with a resolved path' },
+]) test(`Chrome teardown ends ${description} before removing the directory`, async (t) => {
   const fixture = await mkdtemp('/tmp/harness-smoke-');
   const chrome = join(fixture, 'chrome');
   const helperSocket = join(fixture, 'helper.sock');
   const directoryFile = join(fixture, 'directory');
   const server = createServer();
+  // A helper that teardown missed ends with its socket, so a failure does not hang the run.
+  server.on('connection', (socket) => t.after(() => socket.destroy()));
   const kill = process.kill.bind(process);
   let group: number | undefined;
   let held = false;
@@ -173,9 +214,13 @@ for (const detached of [false, true]) test(`Chrome teardown ends a helper ${deta
       `    socket.end();`,
       `  });`,
       `  socket.once('connect', () => process.send('ready'));`,
+      `  socket.once('close', () => process.exit());`,
       `} else {`,
       `  writeFileSync(${JSON.stringify(directoryFile)}, directory);`,
-      `  fork(__filename, ['helper', '--user-data-dir=' + directory], { detached: ${detached}, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] })`,
+      `  const helperOption = ${database !== undefined
+        ? `'--database=${database}' + directory + '/home/Library/Application Support/Crashpad'`
+        : `process.argv.find((arg) => arg.startsWith('--user-data-dir='))`};`,
+      `  fork(__filename, ['helper', helperOption, '--monitor-self'], { detached: ${detached}, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] })`,
       `    .once('message', () => process.exit(0));`,
       `}`,
     ].join('\n'), { mode: 0o700 });
