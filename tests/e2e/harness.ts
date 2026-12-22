@@ -208,7 +208,7 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
       `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging', '--silent-debugger-extension-api',
       '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
       '--password-store=basic', '--use-mock-keychain', '--disable-breakpad',
-      '--disable-dev-shm-usage', '--enable-logging=stderr', '--window-size=1280,900',
+      '--allow-pre-commit-input', '--disable-dev-shm-usage', '--enable-logging=stderr', '--window-size=1280,900',
       ...(headless === '1' ? ['--headless'] : []),
       ...(ozonePlatform ? [`--ozone-platform=${ozonePlatform}`] : []),
       ...(settings.E2E_CHROME_NO_SANDBOX === '1' ? ['--no-sandbox'] : []),

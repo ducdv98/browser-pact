@@ -124,6 +124,18 @@ test('Overview focuses, renames, assigns, creates, stops and confirms closing Sp
     await focusWindow(harness, overviewWindow.id);
     assert.ok(await page.evaluate(`Boolean(document.querySelector(${JSON.stringify(hook('saved-spaces'))}))`));
 
+    // An Agent claims a Space while its menu is open. The items must stay where the Person is aiming.
+    const other = (await readUnclaimed()).find((space) => space.spaceId !== unclaimed.spaceId);
+    assert.ok(other);
+    await clickAt(page, part(other.spaceId, 'space-menu'));
+    const itemsAt = () => page.evaluate<number[]>(`${JSON.stringify(['space-stop', 'space-close'].map(hook))}
+      .map((item) => document.querySelector(item)?.getBoundingClientRect().y ?? 0)`);
+    const before = await waitFor(itemsAt, (tops) => tops.every(Boolean), 'The menu should open');
+    toolResult(await harness.callTool(1, 'space_claim', { spaceId: other.spaceId }));
+    await waitFor(() => textAt(page, part(other.spaceId, 'space-state')), (value) => value === 'Agent driving', 'Show the claim');
+    assert.deepEqual(await itemsAt(), before);
+    await clickAt(page, part(other.spaceId, 'space-menu'));
+
     const { you } = toolResult<{ you: string }>(await harness.callTool(1, 'spaces_list'));
     await menu(unclaimed.spaceId, 'space-assign');
     await clickAt(page, `${hook('agent-option')}[data-agent-key="${you}"]`);

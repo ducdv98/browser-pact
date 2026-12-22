@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { expectToolError, waitFor } from './g1-tools.ts';
 import { openPage } from './g2-tools.ts';
+import { focusWindow } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 import { dockOn } from './person.ts';
 
 test('device emulation is lifted on Take over, reapplied on Give back, and cleared by reset', async () => {
   await withHarness({}, async (harness) => {
-    const { page, action, call, readSpace } = await openPage(harness, 'Device emulation', `${harness.urls.main}/waits.html`);
+    const { page, action, call, readSpace, windowId } = await openPage(harness, 'Device emulation', `${harness.urls.main}/waits.html`);
     const read = () => page.evaluate<{
       width: number; height: number; dpr: number; ua: string; touch: number; dark: boolean; online: boolean;
     }>(`({
@@ -26,6 +27,8 @@ test('device emulation is lifted on Take over, reapplied on Give back, and clear
     await dock.click('Take over');
     await waitFor(read, (value) => JSON.stringify(value) === JSON.stringify(normal), 'Take over must restore native settings');
     expectToolError(await call('emulate', { reset: true }), 'USER_IN_CONTROL');
+    // Chrome can hold back the resize event, and so the Dock's move, until the covered window is in front.
+    await focusWindow(harness, windowId);
     await dock.click('Give back');
     await waitFor(readSpace, (space) => space?.control === 'AGENT_CONTROL', 'Give back should restore ownership');
     await waitFor(read, (value) => JSON.stringify(value) === JSON.stringify(phone), 'Give back must reapply emulation');
@@ -47,8 +50,9 @@ test('request mocking covers cross-site frames and is lifted and reapplied with 
     await action('intercept', {
       action: 'add', urlPattern: '*/order-api?*', status: 202, body: 'mocked', contentType: 'text/plain',
     });
-    const { frames } = await action<{ frames: { url: string; frameId: string }[] }>('frames');
-    const child = frames.find(({ url }) => url === frame);
+    // The cross-site frame can still be loading when the page itself is ready.
+    const child = await waitFor(async () => (await action<{ frames: { url: string; frameId: string }[] }>('frames'))
+      .frames.find(({ url }) => url === frame), Boolean, 'The cross-site frame should be listed');
     assert.ok(child);
     const fetchResult = 'fetch("/order-api?source=frame").then(async response => [response.status, await response.text()])';
     assert.deepEqual(await call('evaluate', { frameId: child.frameId, expression: fetchResult }), [202, 'mocked']);
