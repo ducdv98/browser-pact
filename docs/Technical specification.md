@@ -126,6 +126,7 @@ Performance work uses `Tracing` instead of `Profiler`. `browser_capabilities` re
 | `tests/unit/`, `tests/e2e/`, `tests/fixtures/` | Unit and end-to-end tests and their fixtures; 7 `*.manual.ts` scripts (demo video, visual check, Claude Code session, site) run by hand on macOS before releases |
 | `bench/` | Benchmark: the quiz site, a scripted run (`bench/run.ts`) and a real-agent run (`bench/agent.ts`) |
 | `site/` | The product site |
+| `evidence/` | Results that `check:g6` reads, one JSON file per check |
 
 ## Wire protocols
 
