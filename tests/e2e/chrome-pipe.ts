@@ -1,6 +1,9 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { Readable, Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 interface Message {
   id?: number;
@@ -142,17 +145,32 @@ export class ChromePipe {
         await this.exited;
       }
     }
-    // Stop any remaining members of Chrome's process group.
-    this.signalGroup('SIGKILL');
+    // Wait for any helpers that were still alive when Chrome closed its pipes.
+    if (!this.signalGroup('SIGKILL')) return;
+    for (let attempt = 0; attempt < 40; attempt++) {
+      if (!this.signalGroup(0)) return;
+      // A zombie still has a PID but cannot write to the profile.
+      const { stdout } = await execFileAsync('/bin/ps', ['-A', '-o', 'pgid=', '-o', 'stat='], { timeout: 1_000 });
+      const hasLiveMember = stdout.split('\n').some((line) => {
+        const [group, state] = line.trim().split(/\s+/);
+        return Number(group) === this.pid && !state?.startsWith('Z');
+      });
+      if (!hasLiveMember) return;
+      await delay(25);
+    }
+    throw new Error(`Chrome process group ${this.pid} is still present after teardown`);
   }
 
-  private signalGroup(signal: NodeJS.Signals) {
+  private signalGroup(signal: NodeJS.Signals | 0) {
     try {
       process.kill(-this.pid, signal);
+      return true;
     } catch (error) {
       const { code } = error as NodeJS.ErrnoException;
+      if (code === 'ESRCH') return false;
       // macOS answers EPERM for a group whose last members have exited but are not reaped yet.
-      if (code !== 'ESRCH' && !(code === 'EPERM' && process.platform === 'darwin')) throw error;
+      if (code === 'EPERM' && process.platform === 'darwin') return true;
+      throw error;
     }
   }
 }

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { tools } from '../../mcp/tool-schemas.ts';
 import { EXTENSION_ID, STATE_FOLDER_ENV } from '../../shared/identity.ts';
@@ -66,7 +68,16 @@ test('a Person and two Agents use the isolated stack and it shuts down cleanly',
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
   }
   for (const url of urls) await assert.rejects(fetch(url));
-  await assert.rejects(access(directory), { code: 'ENOENT' });
+  const directoryAccess = access(directory);
+  let message: string | undefined;
+  if (await directoryAccess.then(() => true, () => false)) {
+    const paths = await readdir(directory, { recursive: true }).then(
+      (paths) => paths.sort().join('\n') || '(empty)',
+      (error) => `(listing failed with ${error.code})`,
+    );
+    message = `Harness directory still exists. Remaining paths follow.\n${paths}`;
+  }
+  await assert.rejects(directoryAccess, { code: 'ENOENT' }, message);
 });
 
 test('a taken test-site port reports a harness error and releases the earlier listeners', async () => {
@@ -130,6 +141,80 @@ test('Chrome startup times out, stops the process and retains its logs', async (
   } finally {
     if (previousTemp === undefined) delete process.env.TMPDIR;
     else process.env.TMPDIR = previousTemp;
+    await rm(fixture, { recursive: true, force: true });
+  }
+});
+
+test('Chrome teardown waits for a helper before removing the directory', async (t) => {
+  const fixture = await mkdtemp('/tmp/harness-smoke-');
+  const chrome = join(fixture, 'chrome');
+  const helperSocket = join(fixture, 'helper.sock');
+  const directoryFile = join(fixture, 'directory');
+  const server = createServer();
+  const kill = process.kill.bind(process);
+  let group: number | undefined;
+  let held = false;
+  try {
+    const helperDone = once(server, 'connection').then(([socket]) => once(socket, 'end'));
+    server.listen(helperSocket);
+    await once(server, 'listening');
+    await writeFile(chrome, [
+      `#!${process.execPath}`,
+      `const { fork } = require('node:child_process');`,
+      `const { existsSync, mkdirSync, watch, writeFileSync } = require('node:fs');`,
+      `const { createConnection } = require('node:net');`,
+      `const directory = process.cwd();`,
+      `if (process.argv[2] === 'helper') {`,
+      `  const socket = createConnection(${JSON.stringify(helperSocket)});`,
+      `  const watcher = watch(directory, () => {`,
+      `    if (existsSync(directory)) return;`,
+      `    mkdirSync(directory);`,
+      `    watcher.close();`,
+      `    socket.end();`,
+      `  });`,
+      `  socket.once('connect', () => process.send('ready'));`,
+      `} else {`,
+      `  writeFileSync(${JSON.stringify(directoryFile)}, directory);`,
+      `  fork(__filename, ['helper'], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] })`,
+      `    .once('message', () => process.exit(0));`,
+      `}`,
+    ].join('\n'), { mode: 0o700 });
+
+    // Hold the signal until teardown checks for survivors so the race is repeatable.
+    t.mock.method(process, 'kill', (pid: number, signal?: NodeJS.Signals | number) => {
+      if (pid < 0 && signal === 'SIGKILL' && group === undefined) {
+        group = pid;
+        held = true;
+        return true;
+      }
+      if (pid === group && signal === 0 && held) {
+        held = false;
+        kill(pid, 'SIGKILL');
+      }
+      return kill(pid, signal);
+    });
+    await assert.rejects(withHarness({ env: {
+      E2E_CHROME_BIN: chrome, E2E_LOG_DIR: join(fixture, 'logs'),
+    } }, async () => assert.fail('The stack must fail to start')), {
+      name: 'HarnessError', message: /Chrome (exited|closed the debugging pipe)/,
+    });
+    await Promise.race([
+      helperDone,
+      delay(5_000, undefined, { ref: false }).then(() => assert.fail('The Chrome helper did not exit')),
+    ]);
+    await assert.rejects(access(await readFile(directoryFile, 'utf8')), { code: 'ENOENT' });
+  } finally {
+    if (group !== undefined && held) {
+      try {
+        kill(group, 'SIGKILL');
+      } catch (error) {
+        const { code } = error as NodeJS.ErrnoException;
+        if (code !== 'ESRCH' && !(code === 'EPERM' && process.platform === 'darwin')) throw error;
+      }
+    }
+    server.close();
+    const directory = await readFile(directoryFile, 'utf8').catch(() => undefined);
+    if (directory) await rm(directory, { recursive: true, force: true });
     await rm(fixture, { recursive: true, force: true });
   }
 });
