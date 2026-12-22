@@ -40,6 +40,11 @@ case "$mode" in
       export XDG_RUNTIME_DIR
       XDG_RUNTIME_DIR=$(mktemp -d)
       export WAYLAND_DISPLAY=wayland-e2e E2E_OZONE_PLATFORM=wayland
+      # The session names itself GNOME so the focus guard runs. Mutter and the Broker share
+      # settings in this folder, so a run never changes the desktop settings of the machine.
+      export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME GSETTINGS_BACKEND=keyfile
+      export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config"
+      mkdir "$XDG_CONFIG_HOME"
       unset DISPLAY
       LIBGL_ALWAYS_SOFTWARE=1 mutter --headless --no-x11 --wayland \
         --virtual-monitor 1280x900 --wayland-display "$WAYLAND_DISPLAY" &

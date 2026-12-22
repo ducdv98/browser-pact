@@ -4,6 +4,7 @@ import { toolResult, waitFor } from './g1-tools.ts';
 import type { withHarness } from './harness.ts';
 import { dockOn } from './person.ts';
 import { missingFeature } from './placeholder.ts';
+import { tapWaylandKey } from './wayland-keyboard.ts';
 
 export type Harness = Parameters<Parameters<typeof withHarness>[1]>[0];
 export type PersonPage = Awaited<ReturnType<Harness['person']['connectTab']>>;
@@ -41,8 +42,9 @@ export const windows = (harness: Harness) =>
   harness.person.extension.evaluate<chrome.windows.Window[]>('chrome.windows.getAll({ populate: true })');
 
 export async function focusWindow(harness: Harness, id: number) {
+  const wayland = process.env.E2E_OZONE_PLATFORM === 'wayland';
   const headless = (process.env.E2E_HEADLESS ?? (process.platform === 'linux' ? '1' : '0')) === '1';
-  await harness.person.extension.evaluate(`(async () => {
+  const focus = () => harness.person.extension.evaluate(`(async () => {
     // Headless Chrome can leave the old window focused when another activates.
     if (${headless}) {
       for (const window of await chrome.windows.getAll()) {
@@ -53,7 +55,16 @@ export async function focusWindow(harness: Harness, id: number) {
     }
     await chrome.windows.update(${id}, { focused: true });
   })()`);
-  await waitFor(() => harness.person.window(id), (window) => window.focused, 'Chrome should focus the requested window');
+  if (!wayland) await focus();
+  await waitFor(async () => {
+    const window = await harness.person.window(id);
+    // The key reaches Chrome through the compositor, so it can arrive after the focus request.
+    if (wayland && !window.focused) {
+      await tapWaylandKey();
+      await focus();
+    }
+    return window;
+  }, (window) => window.focused, 'Chrome should focus the requested window');
 }
 
 export const focusedWindow = (harness: Harness) =>

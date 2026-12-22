@@ -217,7 +217,15 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
       const chromeLog = await open(join(activeDirectory, 'chrome.log'), 'a');
       try {
         const chromeEnv = ozonePlatform === 'wayland'
-          ? { ...env, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS }
+          ? {
+            ...env,
+            DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
+            // The Broker's focus guard must see the session, and change the settings mutter reads.
+            XDG_SESSION_TYPE: process.env.XDG_SESSION_TYPE,
+            XDG_CURRENT_DESKTOP: process.env.XDG_CURRENT_DESKTOP,
+            GSETTINGS_BACKEND: process.env.GSETTINGS_BACKEND,
+            XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+          }
           : env;
         return new ChromePipe(chromeBinary, args, chromeEnv, activeDirectory, chromeLog.fd);
       } finally {

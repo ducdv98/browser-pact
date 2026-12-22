@@ -122,7 +122,7 @@ jobs:
           case "$E2E_DISPLAY_MODE" in
             openbox) packages+=(xvfb xauth openbox x11-utils) ;;
             xvfb) packages+=(xvfb xauth) ;;
-            wayland) packages+=(mutter dbus-daemon libgl1-mesa-dri) ;;
+            wayland) packages+=(mutter dbus-daemon libgl1-mesa-dri python3-gi) ;;
           esac
           if [[ "$E2E_BROWSER" == brave ]]; then
             curl -fsSL --retry 3 --max-time 120 \
