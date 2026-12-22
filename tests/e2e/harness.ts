@@ -209,6 +209,8 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
       '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
       '--password-store=basic', '--use-mock-keychain', '--disable-breakpad',
       '--disable-dev-shm-usage', '--enable-logging=stderr', '--window-size=1280,900',
+      // Captured colours must not depend on the display's profile.
+      '--force-color-profile=srgb',
       ...(headless === '1' ? ['--headless'] : []),
       ...(ozonePlatform ? [`--ozone-platform=${ozonePlatform}`] : []),
       ...(settings.E2E_CHROME_NO_SANDBOX === '1' ? ['--no-sandbox'] : []),
