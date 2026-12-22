@@ -69,7 +69,7 @@ test('an Agent sees, clicks, types, navigates, and gives control to the Person',
   });
 });
 
-test('a 120-event typing burst admits all 60 Agent keys and none of 10,001 Person clicks', async () => {
+test('a 120-event typing burst admits all 60 Agent keys and none of 10,001 Person clicks', async (t) => {
   await withHarness({}, async (harness) => {
     const { page, call, spaceId } = await openPage(harness, 'Typing under load', `${harness.urls.main}/input.html`);
     toolResult(await harness.callTool(0, 'spaces_switch', { spaceId }));
@@ -101,6 +101,13 @@ test('a 120-event typing burst admits all 60 Agent keys and none of 10,001 Perso
       keys: { type: string; key: string; id: string; time: number }[];
       mouse: { type: string; id: string }[];
     }>('observed');
+    // check:g6 reads this line from the hosted log, so it comes before the assertions.
+    t.diagnostic(`input-isolation ${JSON.stringify({
+      personClicks: flood.count,
+      personEventsLanded: observed.mouse.filter(({ id }) => id === 'human').length,
+      agentKeys: text.length,
+      agentKeysLanded: observed.keys.filter(({ type, id }) => type === 'keydown' && id === 'editor').length,
+    })}`);
     assert.equal(observed.keys.length, 120);
     assert.deepEqual(observed.keys.map(({ key, type, id }) => [key, type, id]),
       [...text].flatMap((key) => [[key, 'keydown', 'editor'], [key, 'keyup', 'editor']]));
