@@ -137,7 +137,7 @@ jobs:
             if sudo timeout 90 apt-get update \
               && sudo timeout 90 apt-get install -y --download-only --no-install-recommends "${packages[@]}"; then break; fi
             echo "::notice::The package download failed or took over 90 s (attempt $attempt)"
-            sudo grep -rl azure.archive.ubuntu.com /etc/apt | sudo xargs -r sed -i 's/azure\.archive\.ubuntu\.com/archive.ubuntu.com/g'
+            sudo grep -rl azure.archive.ubuntu.com /etc/apt | sudo xargs -r sed -i 's/azure\.archive\.ubuntu\.com/archive.ubuntu.com/g' || true
           done
           sudo apt-get install -y --no-install-recommends "${packages[@]}"
       - name: Install ffmpeg on macOS
