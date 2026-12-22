@@ -55,6 +55,8 @@ export function inputOutcome(progress: InputProgress): InputOutcome {
     if (dispatched > 0 && SESSION_END.has(error.code)) {
       return { ok: false, error: interrupted(progress, `The session ended (${error.code}).`) };
     }
+    // TIMEOUT tells the Agent that nothing reached the page.
+    if (dispatched > 0 && error.code === 'TIMEOUT') return { ok: false, error: interrupted(progress, error.message) };
     return { ok: false, error: { code: error.code, message: error.message, data: { dispatched } } };
   }
   if (progress.confirmed >= progress.total && dispatched >= progress.total) return { ok: true };

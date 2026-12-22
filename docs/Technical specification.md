@@ -668,7 +668,7 @@ Every document asked during a step is revoked at its end, since an unanswered re
 | Outcome | Error |
 | --- | --- |
 | Nothing dispatched before the deadline | `TIMEOUT` (safe to retry) |
-| Some steps dispatched, then deadline or session end | `INPUT_INTERRUPTED` with `data.dispatched` (check the page first) |
+| Some steps dispatched, then deadline, a timeout or session end | `INPUT_INTERRUPTED` with `data.dispatched` (check the page first) |
 | Other errors | keep their code, add the dispatched count |
 | All steps on the path dispatched and confirmed | success, even if the deadline passes while only the gate is being restored |
 
@@ -685,7 +685,7 @@ While the native gate is open for a step, human input gets as far as the shield�
 
 ### Late input
 
-A busy page can handle a step long after Chrome took it. The document compares the event’s own time with the permit, so a step sent in time still gets through until the worker revokes the permit. Inserted text has no such time. If the document had to refuse the step’s own input because the permit had ended, it says so when the permit is revoked. The page never got that input, so the worker sends a key, text or mouse-move step again under a new permit until the deadline, and counts it as dispatched once. A press or release is not sent again, because Chrome already counts the button as pressed or released: a pressed button is released and the agent gets `INPUT_INTERRUPTED`. A step the page did not get is never reported as done.
+A busy page can handle a step long after Chrome took it. The document compares the event’s own time with the permit, so a step sent in time still gets through until the worker revokes the permit. Inserted text has no such time. If the document had to refuse the step’s own input because the permit had ended, it says so when the permit is revoked. The page never got that input, so the worker sends a key or text step again under a new permit until the deadline, and counts it as dispatched once. A mouse step is not sent again, because Chrome has already moved the pointer or changed the button: a pressed button is released and the agent gets `INPUT_INTERRUPTED`. A step the page did not get is never reported as done.
 
 ### Blocked input (`INPUT_BLOCKED`)
 

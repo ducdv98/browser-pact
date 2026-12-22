@@ -41,7 +41,8 @@ function makeStepsLate(worker: Awaited<ReturnType<typeof extensionWorker>>, tabI
     const send = chrome.debugger.sendCommand.bind(chrome.debugger);
     chrome.debugger.sendCommand = async (target, method, params) => {
       const late = globalThis.late;
-      if (target.tabId === ${tabId} && late?.step === (params?.type ?? method)) {
+      if (target.tabId === ${tabId} && late?.step === (params?.type ?? method)
+        && (late.buttons ?? params.buttons) === params.buttons) {
         globalThis.late = undefined;
         if (late.busy === 'page') {
           void send(target, 'Runtime.evaluate', {
@@ -60,12 +61,12 @@ test('a step that a busy page or browser takes late reaches the page once, or th
     const { page, action, call, tabId } = await openPage(harness, 'Late input', `${harness.urls.main}/input.html`);
     const worker = await extensionWorker(harness);
     await makeStepsLate(worker, tabId);
-    const prepare = async (busy: string, step: string) => {
+    const prepare = async (busy: string, step: string, buttons?: number) => {
       await page.evaluate(`{
         observed.keys.length = 0; observed.mouse.length = 0;
         document.querySelector("#editor").value = ""; document.querySelector("#editor").focus();
       }`);
-      await worker.evaluate(`globalThis.late = ${JSON.stringify({ busy, step })}`);
+      await worker.evaluate(`globalThis.late = ${JSON.stringify({ busy, step, buttons })}`);
     };
     const check = async (seen: string[], value: string, message: string) => {
       assert.equal(await worker.evaluate('globalThis.late === undefined'), true, `The step was never late: ${message}`);
@@ -96,11 +97,15 @@ test('a step that a busy page or browser takes late reaches the page once, or th
     await prepare('browser', 'mouseReleased');
     expectToolError(await call('drag', { from: '#agent', to: '#human' }), 'INPUT_INTERRUPTED');
     assert.ok(!(await page.evaluate<string[]>('observed.mouse.map(({ type }) => type)')).includes('mouseup'));
-    // A move changes no button, so it can go again.
-    await page.evaluate(`document.querySelector('#agent').addEventListener('mousemove', () => { window.hovered = true; })`);
+    // Chrome has already moved the pointer, so sending a move again would not make the page see it enter.
     await prepare('browser', 'mouseMoved');
+    expectToolError(await call('hover', { target: '#agent' }), 'INPUT_INTERRUPTED');
+    // A drag that ends early must not leave the button held.
+    await page.evaluate("document.addEventListener('mousemove', ({ buttons }) => { window.heldButtons = buttons; })");
+    await prepare('browser', 'mouseMoved', 1);
+    expectToolError(await call('drag', { from: '#agent', to: '#human' }), 'INPUT_INTERRUPTED');
     await action('hover', { target: '#agent' });
-    assert.equal(await page.evaluate('window.hovered'), true);
+    assert.equal(await page.evaluate('window.heldButtons'), 0);
     await prepare('none', 'none');
     await action('click', { target: '#agent' });
     assert.deepEqual(await page.evaluate('observed.mouse.map(({ type }) => type)'), click);

@@ -133,13 +133,24 @@ test('waits require every condition across frames and end when the Person takes 
       const under = await action<typeof scrolled>('scroll', { target, dy: 50 });
       assert.deepEqual([under.scrolled, under.moved], [true, [{ element: 'div#scroll', dx: 0, dy: 50 }]], `Target: ${target}`);
     }
-    // The page turns the wheel into a sideways scroll, which is not what the Agent asked for.
-    await page.evaluate(`document.querySelector('#scroll').addEventListener('wheel', (event) => {
-      event.preventDefault();
-      event.currentTarget.scrollBy(40, 0);
-    }, { passive: false, once: true })`);
-    const sideways = await action<typeof scrolled>('scroll', { target: '#scroll', dy: 50 });
-    assert.deepEqual([sideways.scrolled, sideways.moved], [false, [{ element: 'div#scroll', dx: 40, dy: 0 }]]);
+    // The page turns the wheel into another scroll, which is not what the Agent asked for.
+    for (const [dx, dy, setup] of [
+      [40, 0, ''], [0, -20, ''],
+      // Nothing has room left below.
+      [40, 0, 'scroller.scrollTop = 10_000; scrollTo(0, 10_000);'],
+    ] as const) {
+      await page.evaluate(`{
+        const scroller = document.querySelector('#scroll');
+        ${setup}
+        scroller.addEventListener('wheel', (event) => {
+          event.preventDefault();
+          scroller.scrollBy(${dx}, ${dy});
+        }, { passive: false, once: true });
+      }`);
+      const other = await action<typeof scrolled>('scroll', { target: '#scroll', dy: 50 });
+      assert.deepEqual([other.scrolled, other.moved], [false, [{ element: 'div#scroll', dx, dy }]], `${dx},${dy} ${setup}`);
+    }
+    await page.evaluate('scrollTo(0, 0)');
 
     const dock = dockOn(page);
     const waiting = call('wait', {

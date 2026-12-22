@@ -30,11 +30,8 @@ function printable(step: InputStep) {
     && (modifiers & ~8) === 0 && (step.params.type === 'keyDown' || step.params.type === 'rawKeyDown');
 }
 
-/** Whether a step that the page never got can go again. Chrome has already counted a press or a release. */
-function canSendAgain({ method, params }: InputStep) {
-  return method === 'Input.dispatchKeyEvent' || method === 'Input.insertText'
-    || (method === 'Input.dispatchMouseEvent' && params.type === 'mouseMoved');
-}
+/** Whether a step that the page never got can go again. Chrome has already moved its pointer or button for a mouse step. */
+const canSendAgain = ({ method }: InputStep) => method === 'Input.dispatchKeyEvent' || method === 'Input.insertText';
 
 export class InputGate {
   private readonly registry: SpaceRegistry;
@@ -373,7 +370,7 @@ export class InputGate {
       await command('Input.setIgnoreInputEvents', { ignore: true }).catch(() => undefined);
     };
     if (report.refusedLate) {
-      if (press) await releaseButton();
+      if (press || Number(step.params.buttons ?? 0) > 0) await releaseButton();
       throw new ProtocolFailure({
         code: 'INPUT_INTERRUPTED',
         message: `The page was too busy to take the last input in time, so it did not get it. ${progress.dispatched} of ${progress.total} input step(s) were dispatched. Check the page before you retry.`,

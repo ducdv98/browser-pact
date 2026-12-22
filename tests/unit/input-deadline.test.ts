@@ -21,6 +21,8 @@ test('the input outcome depends on dispatch and confirmation, including late gat
     [{ dispatched: 1, confirmed: 1, total: 3, expired: true }, 'INPUT_INTERRUPTED', 1],
     [{ dispatched: 3, confirmed: 2, total: 3, expired: true }, 'INPUT_INTERRUPTED', 3],
     [{ dispatched: 2, confirmed: 1, total: 3, error: { code: 'DEBUGGER_DETACHED', message: 'Detached.' } }, 'INPUT_INTERRUPTED', 2],
+    [{ dispatched: 2, confirmed: 2, total: 3, error: { code: 'TIMEOUT', message: 'The input permit expired.' } }, 'INPUT_INTERRUPTED', 2],
+    [{ dispatched: 0, confirmed: 0, total: 3, error: { code: 'TIMEOUT', message: 'The input permit expired.' } }, 'TIMEOUT', 0],
     [{ dispatched: 1, confirmed: 1, total: 3, error: { code: 'USER_IN_CONTROL', message: 'The person took over.' } }, 'USER_IN_CONTROL', 1],
     [{ dispatched: 0, confirmed: 0, total: 3, error: { code: 'ELEMENT_NOT_ACTIONABLE', message: 'Focus moved.' } }, 'ELEMENT_NOT_ACTIONABLE', 0],
   ] as const) {

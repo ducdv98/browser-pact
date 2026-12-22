@@ -209,7 +209,7 @@ export interface ScrollReport {
 interface ScrollTracker {
   nodes: { node: Element; name: string; left: number; top: number }[];
   /** The nearest scroller with room, for each direction the wheel turned. */
-  expected: { node: Element; horizontal: boolean }[];
+  expected: { node: Element; horizontal: boolean; delta: number }[];
 }
 
 /** Notes the scroll positions around a target, or around a point when called on the document. */
@@ -219,7 +219,7 @@ export function trackScroll(this: Node, dx: number, dy: number, x?: number, y?: 
   const page = doc.scrollingElement ?? doc.documentElement;
   // The overlay covers the page until the wheel is sent.
   const under = (root: Document | ShadowRoot, left: number, top: number) =>
-    root.elementsFromPoint(left, top).find((node) => node.localName !== 'browser-pact-overlay') ?? null;
+    root.elementsFromPoint?.(left, top).find((node) => node.localName !== 'browser-pact-overlay') ?? null;
   let start: Element | null;
   if (this.nodeType === 1) {
     const box = (this as Element).getBoundingClientRect();
@@ -251,7 +251,7 @@ export function trackScroll(this: Node, dx: number, dy: number, x?: number, y?: 
   };
   const expected = [true, false].flatMap((horizontal) => {
     const node = chain.find((item) => canMove(item, horizontal));
-    return node ? [{ node, horizontal }] : [];
+    return node ? [{ node, horizontal, delta: horizontal ? dx : dy }] : [];
   });
   return {
     nodes: chain.map((node) => ({
@@ -285,8 +285,8 @@ export async function readScroll(this: ScrollTracker): Promise<ScrollReport & { 
   const changed = this.nodes.filter(({ node, left, top }) => node.scrollLeft !== left || node.scrollTop !== top);
   return {
     room: this.expected.length > 0,
-    scrolled: changed.length > 0 && (!this.expected.length || changed.some(({ node, left, top }) =>
-      this.expected.some((item) => item.node === node && (item.horizontal ? node.scrollLeft !== left : node.scrollTop !== top)))),
+    scrolled: changed.some(({ node, left, top }) => this.expected.some((item) => item.node === node
+      && (item.horizontal ? node.scrollLeft - left : node.scrollTop - top) * item.delta > 0)),
     moved: changed.map(({ node, name, left, top }) => ({
       element: name, dx: Math.round(node.scrollLeft - left), dy: Math.round(node.scrollTop - top),
     })),
