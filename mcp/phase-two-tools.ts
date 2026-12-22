@@ -508,7 +508,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       try { state.emulation = mergeEmulation(state.emulation, request); } catch (error) { fail('BAD_REQUEST', (error as Error).message); }
     }
     await engine.applyEmulation(state);
-    await engine.evaluate(tabId, 'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))', { awaitPromise: true }).catch(() => undefined);
+    await engine.evaluate(tabId, 'new Promise((resolve) => { setTimeout(resolve, 500); requestAnimationFrame(() => requestAnimationFrame(resolve)); })', { awaitPromise: true }).catch(() => undefined);
     return { emulation: (state.emulation ?? null) as Emulation | null as unknown as JsonObject };
   });
 

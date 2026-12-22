@@ -79,7 +79,9 @@ test('the toolbar opens Overview and the hotkey toggles only the focused Space',
     commands: { onCommand: { addListener(listener: Shortcut) { shortcuts.push(listener); } } },
     windows: {
       onFocusChanged: { addListener() {} }, onRemoved: { addListener() {} },
-      getAll: async () => [spaceWindow], getLastFocused: async () => focusedWindow,
+      getAll: async () => [focusedWindow],
+      // Chrome on Wayland can keep naming an older window here after a new one takes the focus.
+      getLastFocused: async () => ({ id: 99, type: 'normal', focused: false }),
       create: async (options: chrome.windows.CreateData) => { overview.resolve(options); },
     },
   } as unknown as typeof chrome;

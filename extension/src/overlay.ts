@@ -5,6 +5,7 @@ import { createDock, overlayStyles } from './overlay-dock.ts';
 import { HEARTBEAT_MS, OVERLAY_PORT } from './overlay-messages.ts';
 import type { OverlayRequest, OverlayUpdate, RecordingMode } from './overlay-messages.ts';
 import { createGate } from './overlay-gate.ts';
+import { nextPaint } from './next-paint.ts';
 
 const topFrame = window === window.top;
 const extensionId = chrome.runtime.id;
@@ -260,7 +261,7 @@ function syncVisualVisibility() {
 function replyVisibility(port: chrome.runtime.Port, id: number, waitForPaint: boolean) {
   const reply = () => { if (connection === port) send({ type: 'gate-reply', id }); };
   if (waitForPaint && host.isConnected && document.visibilityState === 'visible') {
-    requestAnimationFrame(() => requestAnimationFrame(reply));
+    void nextPaint().then(reply);
   } else reply();
 }
 

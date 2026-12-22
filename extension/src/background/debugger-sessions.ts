@@ -222,6 +222,7 @@ export class DebuggerSessions {
     try {
       await Promise.all([
         this.send(session, 'Fetch.enable', guardOnly),
+        this.send(session, 'Emulation.setFocusEmulationEnabled', { enabled: true }),
         ...[...session.children].map(async ([id, child]) => {
           await child.ready;
           if (session.children.get(id) === child) await this.send(session, 'Fetch.enable', guardOnly, id);
@@ -332,6 +333,9 @@ export class DebuggerSessions {
       session.attached = true;
       session.controller.signal.throwIfAborted();
       if (session.owner) await this.send(session, 'Fetch.enable', guardOnly);
+      // Chrome hides the page of a covered window: no frames and stalled input. A Space opens behind the
+      // Person's window, so its page must stay live without taking the focus.
+      if (session.owner) await this.send(session, 'Emulation.setFocusEmulationEnabled', { enabled: true });
       await this.send(session, 'Page.enable');
       await this.send(session, 'Target.setAutoAttach', autoAttach);
       await this.inspect(session.tab, !session.owner);

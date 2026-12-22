@@ -87,9 +87,10 @@ export function registerPersonControls(registry: SpaceRegistry, recovered: Promi
   });
 
   async function toggleControl() {
-    const { id, focused } = await chrome.windows.getLastFocused();
-    if (!focused || id === undefined) return;
-    const space = registry.spaceInWindow(id);
+    // On Wayland getLastFocused can still name the previous window after a new one takes the focus.
+    const focused = (await chrome.windows.getAll()).find((window) => window.focused);
+    if (focused?.id === undefined) return;
+    const space = registry.spaceInWindow(focused.id);
     if (!space) return;
     if (shieldActive(space.summary)) registry.personControl(space, { type: 'HUMAN_TAKEOVER' });
     else if (space.summary.control === 'USER_CONTROL' && registry.owner(space)) {

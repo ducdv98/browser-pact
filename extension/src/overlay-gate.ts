@@ -1,6 +1,7 @@
 import { checkTypingFocus, describeElement, findFocusedElement } from '../../shared/focus.ts';
 import { CLAIM_KEY } from './overlay-messages.ts';
 import type { Box, GateRequest, HitResult, Permit, PermitReport } from './overlay-messages.ts';
+import { nextPaint } from './next-paint.ts';
 
 const INPUT_NOT_JUDGED = /^(iframe|frame|embed|object|fencedframe|portal)$/;
 const MOUSE_TYPES = new Set([
@@ -181,8 +182,6 @@ export function createGate(options: {
     };
   }
 
-  const paint = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-
   function handle(message: GateRequest) {
     switch (message.type) {
       case 'gate-arm':
@@ -191,7 +190,7 @@ export function createGate(options: {
         blocker.style.visibility = message.inert ? 'hidden' : '';
         if (!message.inert) { agentButtonDown = false; dragSecret = undefined; permit = undefined; }
         else seenSinceArm = 0;
-        if (message.inert && message.paint) void paint().then(() => options.reply(message.id));
+        if (message.inert && message.paint) void nextPaint().then(() => options.reply(message.id));
         else options.reply(message.id);
         break;
       case 'gate-hit': options.reply(message.id, hit(message.x, message.y)); break;

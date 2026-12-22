@@ -340,6 +340,8 @@ The emulation lift waits for any screenshot capture in flight on the tab (up to 
 1. Trim the name and cut it to 80 characters. Empty → `BAD_REQUEST` “Space name must not be empty.” Name already used → `SPACE_NAME_IN_USE` “A Space named “X” already exists; use its spaceId or pick another name.” A `file:` or other local URL → `BAD_REQUEST`.
 2. Copy the size and position of the person’s last focused normal window (1440×900 if it is minimized or unknown). An agent’s Space opens **unfocused** (`focused: false`), so it never takes the keyboard from the person. If Chrome rejects the bounds (a window across monitors), retry without bounds.
 3. On GNOME Wayland, ask the broker for a focus-guard lease first (see Install and releases).
+
+The new window opens behind the person’s window. Chrome hides the page of a fully covered window on macOS and Wayland: it draws no frames and stalls input. So while an agent’s debugger session is attached, the service worker turns on `Emulation.setFocusEmulationEnabled`: the page stays visible and drawn without taking the focus. The page then sees itself as focused (`document.hasFocus()` is true, `visibilityState` is `visible`). Taking over detaches the debugger, which ends this.
 4. Assign the next `spaceId`, control = `initialControl(agent)`, status text “Starting”, record the first tab as `openedBy: agent`, `managed: true`.
 5. Optionally put tabs in a Chrome tab group (off by default: Chrome’s saved tab groups keep and sync every group after its tabs close and extensions cannot delete them; turn on with `useTabGroups: true` in extension storage). A missing group never blocks automation.
 6. Save the checkpoint, push state to overlays and the overview, broadcast `control`, then wait for the first URL to commit before returning `{spaceId, tabs, ...}`. The MCP tool adds `tabId` of the first tab.
@@ -642,7 +644,7 @@ While the Space is in `AGENT_CONTROL` or `AGENT_PAUSED`, the overlay in every fr
 
 The engine sends an `input.batch`. The service worker, at the head of the Space’s queue:
 
-1. Closes Chrome’s native gate (`Input.setIgnoreInputEvents(true)`) and has the top document acknowledge making its blocker inert. With iframes on the page, the overlay waits for one paint before acknowledging, because Chrome routes input to cross-site frames by the last painted hit-test data.
+1. Closes Chrome’s native gate (`Input.setIgnoreInputEvents(true)`) and has the top document acknowledge making its blocker inert. With iframes on the page, the overlay waits for one paint (at most 500 ms) before acknowledging, because Chrome routes input to cross-site frames by the last painted hit-test data.
 2. For each step:
    1. **Find the destination document.** Pointer: the content script hit-tests its document (shadow roots included) and translates viewport coordinates through each iframe’s content box (2D transforms supported). Keyboard and text: follow focus through the frame tree. A captured pointer release or an ongoing touch stays with its original document.
    2. **Identify the frame.** CDP finds the `<iframe>` owner element in the extension’s isolated world; the destination content script reports Chrome’s document id; the mapping is cached for the burst and execution context.
@@ -1194,6 +1196,7 @@ Measured on the benchmark machine (one fixed CI runner type, the same for every 
 - The overlay lives inside the page: it does not cover the omnibox, tab strip or DevTools. Toolbar icon and hotkeys are the escape routes.
 - Native HTML5 drags into or out of a cross-site iframe are cancelled; pointer drags work. A cross-site iframe inside another cross-site iframe is not searched or snapshotted.
 - Pointer input through iframes with 3D or perspective transforms is unsupported. Element screenshots inside rotated iframes include the bounding box.
+- A covered Space window is drawn only about 1 to 3 times a second on Wayland, so a recording of it has few frames.
 - While a Space window is covered and not painted, a frame nested in a cross-site frame may have no size yet (its elements count as hidden until a paint; a screenshot forces one).
 - Commands to one tab run one at a time, so a busy frame delays the tab’s next command.
 - After any restart Spaces come back released; reports and recordings in progress end when the browser connection is lost.
