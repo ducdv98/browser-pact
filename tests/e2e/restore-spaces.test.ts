@@ -82,18 +82,24 @@ test('a worker restart releases the Shield, reconciles the window and accepts on
 test('extension reload adopts matching Chrome tabs and saves a changed Space', async () => {
   await withHarness({}, async (harness) => {
     const original = `${harness.urls.main}/small-viewport.html`;
+    const changedUrl = `${original}?changed-in-chrome`;
     const stable = await openPage(harness, 'Still here', original);
     const changed = await openPage(harness, 'Changed tab', original);
-    await requireCheckpoint(harness, changed.spaceId);
+    const held = await openPage(harness, 'Changed while held', original);
+    await focusWindow(harness, held.windowId);
+    await dockOn(held.page).click('Take over');
     await requireOverview(harness);
-    // Stage a mismatch in the last saved record while leaving the live Chrome window intact.
+    // Stage a mismatch in the last saved record while leaving the live Chrome windows intact.
     const snapshot = await waitFor(() => readCheckpoint(harness), (checkpoint) =>
-      [stable, changed].every(({ spaceId }) => checkpoint?.spaces.some(({ id, tabs }) =>
-        id === spaceId && tabs[0]?.url === original)), 'Both committed URLs should reach storage');
+      [stable, changed, held].every(({ spaceId }) => checkpoint?.spaces.some(({ id, tabs, reclaim }) =>
+        id === spaceId && tabs[0]?.url === original && Boolean(reclaim?.proof) === (spaceId !== held.spaceId))),
+    'Every committed URL and reclaim record should reach storage');
     assert.ok(snapshot);
-    const entry = snapshot.spaces.find(({ id }) => id === changed.spaceId);
-    assert.ok(entry?.tabs.length);
-    entry.tabs[0].url = `${original}?changed-in-chrome`;
+    for (const { spaceId } of [changed, held]) {
+      const entry = snapshot.spaces.find(({ id }) => id === spaceId);
+      assert.ok(entry?.tabs.length);
+      entry.tabs[0].url = changedUrl;
+    }
     await harness.person.extension.evaluate(`chrome.storage.local.set({ spaceCheckpoint: ${JSON.stringify(snapshot)} })`);
     const next = await extensionWorkerTarget(harness);
     assert.ok(next);
@@ -101,12 +107,27 @@ test('extension reload adopts matching Chrome tabs and saves a changed Space', a
     await waitFor(() => extensionWorkerTarget(harness), (target) => Boolean(target && target.targetId !== next.targetId),
       'Extension reload should replace the worker');
     const overview = await openOverview(harness);
-    const recovered = await readSpacesAfterReconnect(harness, (items) => items.some(({ spaceId }) => spaceId === stable.spaceId));
+    // The Agent outlives the reload. Its reconnect reopens the Saved Space it still has a proof for, so that
+    // Space may leave the Saved Spaces list before the Overview shows it.
+    const recovered = await readSpacesAfterReconnect(harness, (items) =>
+      [stable, changed].every(({ spaceId }) => items.some((item) => item.spaceId === spaceId)));
     const adopted = recovered?.find(({ spaceId }) => spaceId === stable.spaceId);
     assert.deepEqual([adopted?.windowId, adopted?.userReason], [stable.windowId, 'released']);
-    await waitFor(() => textAt(overview, savedPart(changed.spaceId, 'saved-name')), (name) => name === 'Changed tab',
+    const reopened = recovered?.find(({ spaceId }) => spaceId === changed.spaceId);
+    assert.ok(reopened?.windowId);
+    assert.notEqual(reopened.windowId, changed.windowId, 'A saved tab URL mismatch should not adopt the live window');
+    assert.deepEqual([reopened.name, reopened.userReason, reopened.owner, reopened.tabs.length],
+      ['Changed tab', 'released', null, 1]);
+    await waitFor(() => harness.person.tabsInWindow(reopened.windowId!), (tabs) => tabs[0]?.url === changedUrl,
+      'The reopened Space should load its saved address');
+    // Nobody may reclaim a Space the Person held, so it waits for them.
+    await waitFor(() => textAt(overview, savedPart(held.spaceId, 'saved-name')), (name) => name === 'Changed while held',
       'A saved tab URL mismatch should leave the Space dormant');
-    assert.ok(await harness.person.window(changed.windowId), 'The unmatched Chrome window should remain ordinary');
+    assert.ok(!recovered?.some(({ spaceId }) => spaceId === held.spaceId));
+    for (const { windowId, tabId } of [changed, held]) {
+      const live = (await harness.person.tabsInWindow(windowId)).find(({ id }) => id === tabId);
+      assert.equal(live?.url, original, 'The unmatched Chrome window should keep its tab');
+    }
   });
 });
 
