@@ -182,3 +182,11 @@ G6 holds when `check:g6` passes for the release candidate's commit: every item o
 **Needed from the owner.** A fresh macOS machine and a fresh Ubuntu machine with a display, a real GNOME Wayland session, and a macOS machine for the manual scripts.
 
 **Known risks.** The latency targets have never been measured on the benchmark machine; a miss may mean real performance work in the engine. Each CI e2e job has a 20-minute limit, and the first shard also runs the gate checks, so it is the most likely to time out. The updater offers a release only 6 hours after publication, so the candidate's update test needs that wait.
+
+### Hosted CI findings (run 50973245542, 2026-12-22)
+
+- **Fixed: macOS unit.** macOS adds `__CF_USER_TEXT_ENCODING` to every process, so the `browser_run` child did not have an empty environment. The child now clears it.
+- **Fixed: Wayland focus.** The e2e session did not name itself GNOME, so the focus guard never ran. Mutter also refuses focus changes without real input, so the harness now taps a key through mutter.
+- **Open, product defect: covered Space windows.** On Wayland and probably macOS, Chrome marks the page of a fully covered window as hidden, draws no frames and stalls mouse input. Measured on mutter with Chromium 161: 0 frames per second, `visibilityState` `hidden`, and a mouse move not answered within 4 s. Tools that wait for a frame then fail (`TIMEOUT: The page did not answer the overlay request`) and recordings hold no frames. With the focus guard working, 15 of the 35 e2e files fail locally on Wayland (not each traced to this cause yet); the macOS job shows overlapping failures. `Emulation.setFocusEmulationEnabled` makes the page visible again at 1 to 3 frames per second; waits for a frame would also need a time limit. The page would then believe it has the focus, which the Technical specification does not cover, so the owner decides.
+- **Not yet explained: macOS e2e.** Some failures have other causes. Downloads went to the runner's real Downloads folder, where an earlier run had left `receipt.txt`, so the file became `receipt (1).txt`. The dot field reported `static`.
+- **Open: Brave on Linux.** The job was cancelled after its 20-minute limit; it runs the whole suite in one shard.
