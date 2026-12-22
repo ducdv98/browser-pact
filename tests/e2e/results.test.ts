@@ -85,12 +85,41 @@ test('waits require every condition across frames and end when the Person takes 
     assert.match(timeout, /#never-appears/);
     await action('hover', { target: '#hover' });
     assert.equal(await page.evaluate('document.querySelector("#hovered").hidden'), false);
-    const scrolled = await action('scroll', { target: '#scroll', dy: 200 });
+    const scrolled = await action<{ scrolled: boolean; moved: { element: string; dx: number; dy: number }[] }>(
+      'scroll', { target: '#scroll', dy: 200 });
     const position = await page.evaluate<{ top: number }>(`(() => {
       const scroller = document.querySelector('#scroll');
       return { top: scroller.scrollTop, page: scrollY, box: scroller.getBoundingClientRect().toJSON(), height: innerHeight };
     })()`);
     assert.ok(position.top > 0, `The scroller should move: ${JSON.stringify({ scrolled, position })}`);
+    assert.deepEqual([scrolled.scrolled, scrolled.moved], [true, [{ element: 'div#scroll', dx: 0, dy: position.top }]]);
+
+    // The page takes the wheel and scrolls itself, so the target stays where it is.
+    await page.evaluate(`(() => {
+      scrollTo(0, 0);
+      document.querySelector('#scroll').addEventListener('wheel', (event) => {
+        event.preventDefault();
+        scrollBy(0, 40);
+      }, { passive: false, once: true });
+    })()`);
+    const astray = await action<typeof scrolled>('scroll', { target: '#scroll', dy: 200 });
+    assert.deepEqual([astray.scrolled, astray.moved], [false, [{ element: 'page', dx: 0, dy: 40 }]]);
+    // With no room left in the box, the wheel moves the page, which is what a Person would get.
+    await page.evaluate("scrollTo(0, 0), document.querySelector('#scroll').scrollTop = 10_000");
+    const chained = await action<typeof scrolled>('scroll', { target: '#scroll', dy: 100 });
+    assert.deepEqual([chained.scrolled, chained.moved.map(({ element }) => element)], [true, ['page']]);
+    await page.evaluate('scrollTo(0, 0)');
+    // In a cross-site iframe the wheel moves the frame, or the page around it when the frame has no room.
+    const outside = await action<typeof scrolled>('scroll', { target: '#wait-child-choice', dy: 30 });
+    assert.deepEqual([outside.scrolled, outside.moved], [true, [{ element: 'page', dx: 0, dy: 30 }]]);
+    const child = await harness.person.connectFrame(frame);
+    await child.evaluate("void (document.body.style.minHeight = '900px')");
+    const inside = await action<typeof scrolled>('scroll', { target: '#wait-child-choice', dy: 30 });
+    assert.deepEqual([inside.scrolled, inside.moved], [true, [{ element: 'frame', dx: 0, dy: 30 }]]);
+    await page.evaluate('scrollTo(0, 0)');
+    const whole = await action<typeof scrolled>('scroll', { dy: 100 });
+    assert.deepEqual([whole.scrolled, whole.moved], [true, [{ element: 'page', dx: 0, dy: 100 }]]);
+    await page.evaluate('scrollTo(0, 0)');
 
     const dock = dockOn(page);
     const waiting = call('wait', {

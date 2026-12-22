@@ -42,6 +42,7 @@ test('records frames with the Shield active, reveals the Dock on movement and ha
     await report.start('Shipping evidence');
     await report.step('Select the shipping option');
     await tab.action('click', { target: '#agent' });
+    await tab.action('scroll', { dy: 1 });
     await page.evaluate(`Promise.all(Array.from({length: 9}, (_, i) => fetch('/order-api?caption=' + i).then(r => r.text())))`);
     const { report: draft } = await report.get();
     const highlighted = draft.steps[0].requests.find(({ url }) => url.endsWith('caption=8'));
@@ -66,6 +67,7 @@ test('records frames with the Shield active, reveals the Dock on movement and ha
     for (const name of effects) await waitFor(() => visible(name), Boolean, `Restore ${name}`);
 
     const data = await timeline(harness, recording);
+    assert.deepEqual(data.actions.filter(({ op }) => op === 'scroll' || op === 'hover').map(({ op }) => op), ['scroll']);
     assert.ok(data.actions.some(({ op, point }) => op === 'click' && Number.isFinite(point?.x) && Number.isFinite(point?.y)));
     assert.ok(data.steps.some(({ title }) => title === 'Select the shipping option'));
     const { path } = await record.export(recording);

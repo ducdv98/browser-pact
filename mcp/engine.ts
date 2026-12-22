@@ -700,10 +700,10 @@ export class Engine {
     return `@${state.refs.allocate(resolved.sessionId ?? '', backendNodeId, described.node.nodeName?.toLowerCase() ?? 'element', '')}`;
   }
 
-  async inputBatch(tabId: number, steps: InputStep[], label?: string, deadlineMs?: number) {
+  async inputBatch(tabId: number, steps: InputStep[], label?: string, deadlineMs?: number, record = true) {
     const result = await this.broker.request<{ dispatched: number; kind?: 'pointer' | 'html5' }>('input.batch',
       { tabId, steps, label, deadlineMs }, (deadlineMs ?? 10_000) + 8_000);
-    if (result.dispatched > 0) this.recordingHooks?.recordInput(tabId, steps, label);
+    if (record && result.dispatched > 0) this.recordingHooks?.recordInput(tabId, steps, label);
     return result;
   }
 

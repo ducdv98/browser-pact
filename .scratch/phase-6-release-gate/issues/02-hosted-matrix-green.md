@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-- [x] Every job of a full run passes on one commit (run 50987436356, commit 7d9064a; five files passed only on retry, see ticket 01)
+- [x] Every job of a full run passes on one commit (runs 50987436356 on 7d9064a and 50992285307 on bf5c804; five and two files passed only on retry, see ticket 01)
 - [ ] Each product defect found has a test that fails without its fix
 - [ ] Jobs finish well inside their time limit
 - [ ] The hosted status of G2, G3, G4 and G5 is recorded in the spec of each phase, with the run and the commit

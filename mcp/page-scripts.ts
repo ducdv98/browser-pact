@@ -198,3 +198,82 @@ export function expression(fn: Fn, args: unknown[] = [], deps: Record<string, Fn
 }
 
 export const focusDeps = { describeElement, isEditable, findFocusedElement, checkTypingFocus };
+
+export interface ScrollReport {
+  /** Whether what the wheel should have scrolled did move. */
+  scrolled: boolean;
+  /** Everything around the point that moved, innermost first. */
+  moved: { element: string; dx: number; dy: number }[];
+}
+
+interface ScrollTracker {
+  nodes: { node: Element; name: string; left: number; top: number }[];
+  expected: Element[];
+}
+
+/** Notes the scroll positions around a target, or around a point when called on the document. */
+export function trackScroll(this: Node, dx: number, dy: number, x?: number, y?: number): ScrollTracker {
+  const doc = this.ownerDocument ?? this as Document;
+  const view = doc.defaultView!;
+  const page = doc.scrollingElement ?? doc.documentElement;
+  let start: Element | null;
+  if (this.nodeType === 1) {
+    const box = (this as Element).getBoundingClientRect();
+    const hit = (this.getRootNode() as Document | ShadowRoot).elementFromPoint?.(box.x + box.width / 2, box.y + box.height / 2);
+    start = hit && this.contains(hit) ? hit : this as Element;
+  } else start = doc.elementFromPoint(x!, y!);
+  const chain: Element[] = [];
+  for (let node = start; node; node = node.assignedSlot ?? node.parentElement ?? (node.getRootNode() as ShadowRoot).host ?? null) {
+    if (node !== page && node !== doc.documentElement) chain.push(node);
+  }
+  chain.push(page);
+  const canMove = (node: Element, horizontal: boolean) => {
+    const delta = horizontal ? dx : dy;
+    const style = view.getComputedStyle(node);
+    const overflow = horizontal ? style.overflowX : style.overflowY;
+    if (!delta || (node === page ? /hidden|clip/ : /visible|hidden|clip/).test(overflow)) return false;
+    const range = horizontal ? node.scrollWidth - node.clientWidth : node.scrollHeight - node.clientHeight;
+    const position = horizontal ? node.scrollLeft : node.scrollTop;
+    // Right-to-left content scrolls from 0 to a negative position.
+    const first = horizontal && style.direction === 'rtl' ? -range : 0;
+    return delta > 0 ? position < first + range - 1 : position > first + 1;
+  };
+  const expected = [true, false].map((horizontal) => chain.find((node) => canMove(node, horizontal)));
+  return {
+    nodes: chain.map((node) => ({
+      node, left: node.scrollLeft, top: node.scrollTop,
+      name: node === page ? (view === view.top ? 'page' : 'frame')
+        : node.localName + (node.id ? `#${node.id}` : [...node.classList].slice(0, 2).map((name) => `.${name}`).join('')),
+    })),
+    expected: expected.filter((node) => node !== undefined),
+  };
+}
+
+/** Where an element is, after some drawn frames. */
+export async function placeAfterFrames(this: Element, frames: number) {
+  if (frames) {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 500);
+      const next = () => { if (frames-- > 0) requestAnimationFrame(next); else resolve(); };
+      next();
+    });
+  }
+  const { x, y, width, height } = this.getBoundingClientRect();
+  return [x, y, width, height].join();
+}
+
+/** Reads after a frame, because a slowly drawn page can still be waiting to apply the wheel. */
+export async function readScroll(this: ScrollTracker): Promise<ScrollReport & { room: boolean }> {
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 500);
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
+  const changed = this.nodes.filter(({ node, left, top }) => node.scrollLeft !== left || node.scrollTop !== top);
+  return {
+    room: this.expected.length > 0,
+    scrolled: changed.length > 0 && (!this.expected.length || changed.some(({ node }) => this.expected.includes(node))),
+    moved: changed.map(({ node, name, left, top }) => ({
+      element: name, dx: Math.round(node.scrollLeft - left), dy: Math.round(node.scrollTop - top),
+    })),
+  };
+}

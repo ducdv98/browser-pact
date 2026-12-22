@@ -139,6 +139,7 @@ test('Overview focuses, renames, assigns, creates, stops and confirms closing Sp
     const { you } = toolResult<{ you: string }>(await harness.callTool(1, 'spaces_list'));
     await menu(unclaimed.spaceId, 'space-assign');
     await clickAt(page, `${hook('agent-option')}[data-agent-key="${you}"]`);
+    await waitFor(() => page.evaluate('document.querySelector("dialog").open'), (open) => !open, 'Assign should close the dialog');
     toolResult(await harness.callTool(1, 'space_claim', { spaceId: unclaimed.spaceId }));
 
     await menu(unclaimed.spaceId, 'space-stop');

@@ -6,7 +6,7 @@ import { Blocks, json, text } from './blocks.ts';
 import { Engine, fail } from './engine.ts';
 import type { Resolved, TabState } from './engine.ts';
 import { chordSteps, keyDescriptor } from './keys.ts';
-import { declaration, elementState, expression, focusDeps, focusReport } from './page-scripts.ts';
+import { declaration, elementState, expression, focusDeps, focusReport, placeAfterFrames, readScroll, trackScroll, type ScrollReport } from './page-scripts.ts';
 import { tools } from './tool-schemas.ts';
 import { mergeEmulation } from './emulation.ts';
 import type { Emulation } from './emulation.ts';
@@ -366,41 +366,67 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
   }));
 
   handle(definition('browser_scroll'), async ({ tabId, target, dx, dy, label }) => {
+    const text = labelFor(label, 'Scrolling');
+    // A recording shows one scroll, without the pointer move before it.
+    const mouse = (type: string, at: { x: number; y: number }, wheel?: object) => engine.inputBatch(tabId, [{
+      method: 'Input.dispatchMouseEvent', params: { type, x: at.x, y: at.y, ...wheel, button: 'none', buttons: 0 },
+    }], text, undefined, wheel !== undefined);
+    const place = (item: Resolved, frames: number) =>
+      engine.callOn<string>(tabId, item.objectId!, declaration(placeAfterFrames), [frames], item.sessionId);
     let point: { x: number; y: number };
     let resolved: Resolved | undefined;
+    // Like a real mouse, be over the target before the wheel turns.
     if (target !== undefined) {
       resolved = await engine.resolve(tabId, target, { force: true });
+      const before = await place(resolved, 0);
+      await mouse('mouseMoved', resolved.point);
+      // Hover effects can move the target.
+      if (await place(resolved, 2) !== before) resolved = await engine.resolve(tabId, target, { force: true });
       point = resolved.point;
     } else {
       const metrics = await engine.cdp<any>(tabId, 'Page.getLayoutMetrics');
       point = { x: metrics.cssVisualViewport.clientWidth / 2, y: metrics.cssVisualViewport.clientHeight / 2 };
+      await mouse('mouseMoved', point);
     }
-    // Read after a frame: a slowly drawn page can still be waiting to apply the wheel.
-    const signature = () => engine.evaluate<string>(tabId, `new Promise((resolve) => {
-      setTimeout(resolve, 500);
-      requestAnimationFrame(() => requestAnimationFrame(resolve));
-    }).then(() => {
-      let element = document.elementFromPoint(${point.x}, ${point.y});
-      let sum = String(scrollX) + ':' + String(scrollY);
-      for (; element; element = element.parentElement) sum += '|' + element.scrollTop + ':' + element.scrollLeft;
-      return sum;
-    })`, { awaitPromise: true });
-    const before = await signature();
-    await engine.inputBatch(tabId, [{
-      method: 'Input.dispatchMouseEvent', params: { type: 'mouseWheel', x: point.x, y: point.y, deltaX: dx, deltaY: dy, button: 'none', buttons: 0 },
-    }], labelFor(label, 'Scrolling'));
-    let last = before;
+    const trackers: { objectId: string; sessionId?: string }[] = [];
+    if (resolved) {
+      const { objectId } = await engine.callOn<{ objectId: string }>(tabId, resolved.objectId!, declaration(trackScroll), [dx, dy], resolved.sessionId, false);
+      trackers.push({ objectId, sessionId: resolved.sessionId });
+    }
+    // The wheel moves the page around an iframe that has no room left.
+    if (!resolved || resolved.inFrame) {
+      trackers.push(await engine.evaluate<{ objectId: string }>(tabId,
+        `(${declaration(trackScroll)}).call(document, ${[dx, dy, point.x, point.y].join(', ')})`, { byValue: false }));
+    }
+    const read = async (): Promise<ScrollReport | undefined> => {
+      try {
+        const [inner, outer] = await Promise.all(trackers.map(({ objectId, sessionId }) =>
+          engine.callOn<ScrollReport & { room: boolean }>(tabId, objectId, declaration(readScroll), [], sessionId)));
+        return { scrolled: inner.scrolled || (!inner.room && outer?.scrolled === true), moved: [...inner.moved, ...outer?.moved ?? []] };
+      } catch (error) {
+        // The scroll can make the page navigate, which ends what there is to measure.
+        if (error instanceof Error && /cannot find context|could not find object|navigated or closed/i.test(error.message)) return undefined;
+        throw error;
+      }
+    };
+    await mouse('mouseWheel', point, { deltaX: dx, deltaY: dy });
+    engine.tab(tabId).lastPointer = point;
+    let last: ScrollReport = { scrolled: false, moved: [] };
     let stable = 0;
     const sent = performance.now();
     const deadline = sent + 3_000;
     // Without any movement yet, give the scroll time to start.
-    while (performance.now() < deadline && (stable < 2 || (last === before && performance.now() - sent < 300))) {
+    while (performance.now() < deadline && (stable < 2 || (!last.moved.length && performance.now() - sent < 300))) {
       await sleep(40);
-      const now = await signature();
-      stable = now === last ? stable + 1 : 0;
+      const now = await read();
+      if (!now) break;
+      stable = JSON.stringify(now) === JSON.stringify(last) ? stable + 1 : 0;
       last = now;
     }
-    return { scrolled: last !== before, at: { x: point.x, y: point.y } };
+    for (const { objectId, sessionId } of trackers) {
+      void engine.cdp(tabId, 'Runtime.releaseObject', { objectId }, sessionId).catch(() => undefined);
+    }
+    return { ...last, at: { x: point.x, y: point.y } };
   });
 
   handle(definition('browser_select'), async (args) => runAction(args, async () => {
