@@ -29,7 +29,7 @@ async function readLibrary(directory: string): Promise<Library> {
   if (!words) throw new Error(`The bundled library ${title} has the licence ${JSON.stringify(info.license)}, which is not allowed.`);
   const names = (await readdir(directory)).filter((name) => /^(?:licen[cs]e|copying|notice)/i.test(name)).sort();
   const texts = await Promise.all(names.map(async (name) => (
-    (await readFile(join(directory, name), 'utf8')).replaceAll('\r\n', '\n').trim()
+    (await readFile(join(directory, name), 'utf8')).replaceAll('\r\n', '\n').replace(/^\s*\n|\s+$/g, '')
   )));
   return {
     title, licence: info.license, repository: info.repository?.url ?? info.repository,
