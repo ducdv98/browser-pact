@@ -5,7 +5,7 @@ import { toolResult, waitFor } from './g1-tools.ts';
 import type { withHarness } from './harness.ts';
 import { dockOn } from './person.ts';
 import { missingFeature } from './placeholder.ts';
-import { tapWaylandKey } from './wayland-keyboard.ts';
+import { switchWaylandWindow, tapWaylandKey } from './wayland-keyboard.ts';
 
 export type Harness = Parameters<Parameters<typeof withHarness>[1]>[0];
 export type PersonPage = Awaited<ReturnType<Harness['person']['connectTab']>>;
@@ -57,15 +57,19 @@ export async function focusWindow(harness: Harness, id: number) {
     await chrome.windows.update(${id}, { focused: true });
   })()`);
   if (!wayland) await focus();
+  let attempts = 0;
   await waitFor(async () => {
     const window = await harness.person.window(id);
     // The key reaches Chrome through the compositor, so it can arrive after the focus request.
     if (!wayland || window.focused) return window;
-    await tapWaylandKey();
+    // Chrome gets the key only while one of its windows has the focus. Otherwise switch windows first.
+    await (++attempts % 3 ? tapWaylandKey() : switchWaylandWindow());
     await focus();
-    // The compositor answers later; asking again at once would replace the request.
-    await delay(300);
-    return harness.person.window(id);
+    await delay(100);
+    const asked = await harness.person.window(id);
+    if (asked.focused) return asked;
+    const focusedWindows = (await windows(harness)).filter((other) => other.focused).map((other) => other.id);
+    return { ...asked, attempts, focusedWindows };
   }, (window) => window.focused, 'Chrome should focus the requested window');
 }
 

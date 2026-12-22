@@ -79,10 +79,10 @@ export async function makeEnvironment(directory: string) {
     mkdir(path, { recursive: true })
   )));
   if (brave) {
-    // Brave asks where to save each download and reopens the last session; use Chrome's defaults.
+    // Brave asks where to save each download; use Chrome's default.
     await mkdir(join(profile, 'Default'), { recursive: true });
     await writeFile(join(profile, 'Default/Preferences'), JSON.stringify({
-      download: { prompt_for_download: false }, session: { restore_on_startup: 5 },
+      download: { prompt_for_download: false },
     }));
   }
   return { profile, hostDir, env };
@@ -209,8 +209,6 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
       '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
       '--password-store=basic', '--use-mock-keychain', '--disable-breakpad',
       '--disable-dev-shm-usage', '--enable-logging=stderr', '--window-size=1280,900',
-      // Captured colours must not depend on the display's profile.
-      '--force-color-profile=srgb',
       ...(headless === '1' ? ['--headless'] : []),
       ...(ozonePlatform ? [`--ozone-platform=${ozonePlatform}`] : []),
       ...(settings.E2E_CHROME_NO_SANDBOX === '1' ? ['--no-sandbox'] : []),
@@ -264,6 +262,13 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
     let panel: Awaited<ReturnType<ChromePipe['open']>>;
     try {
       chrome = await startChrome(temporaryDirectory);
+      if (/brave/i.test(chromeBinary)) {
+        // Brave reopens the last session by default. macOS ignores this protected setting in the profile
+        // file, so change it as the Person would, on the settings page.
+        const settingsPage = await chrome.open('chrome://settings/', startSignal);
+        await settingsPage.evaluate("chrome.settingsPrivate.setPref('session.restore_on_startup', 5)", startSignal);
+        await chrome.send('Target.closeTarget', { targetId: settingsPage.targetId }, undefined, startSignal);
+      }
       await loadExtension(chrome, startSignal);
       brokerPid = await waitForBroker(directory, env[STATE_FOLDER_ENV], startSignal);
       panel = await chrome.open(panelUrl, startSignal);

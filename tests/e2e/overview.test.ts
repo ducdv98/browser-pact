@@ -39,12 +39,17 @@ test('Overview updates ordered cards and live previews in place and filters by c
     assert.ok(await textAt(page, part(first, 'space-activity')));
 
     const image = JSON.stringify(part(first, 'space-preview'));
+    // The middle of the tile, away from the Agent's edge light.
+    const tile = await source.evaluate<{ x: number; y: number }>(`(() => {
+      const { width, height } = document.querySelector('#tile').getBoundingClientRect();
+      return { x: width / 2 / innerWidth, y: height / 2 / innerHeight };
+    })()`);
     const previewPixel = () => page.evaluate<number[] | null>(`(() => {
       const image = document.querySelector(${image});
       if (!image?.complete || !image.naturalWidth) return null;
       const canvas = new OffscreenCanvas(1, 1);
       const context = canvas.getContext('2d');
-      context.drawImage(image, Math.floor(image.naturalWidth * 0.02), Math.floor(image.naturalHeight * 0.02),
+      context.drawImage(image, Math.floor(image.naturalWidth * ${tile.x}), Math.floor(image.naturalHeight * ${tile.y}),
         1, 1, 0, 0, 1, 1);
       return Array.from(context.getImageData(0, 0, 1, 1).data);
     })()`);

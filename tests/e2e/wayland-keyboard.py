@@ -1,4 +1,4 @@
-"""A keyboard plugged into mutter: taps Shift for each line on stdin, until stdin closes.
+"""A keyboard plugged into mutter: presses the keys on each stdin line together, until stdin closes.
 
 Mutter lets an app move the focus only after real input. Input sent through the Chrome DevTools
 Protocol never reaches the compositor, so without this a focus request is refused. The keyboard
@@ -10,7 +10,6 @@ from gi.repository import Gio, GLib
 
 NAME = 'org.gnome.Mutter.RemoteDesktop'
 SESSION = NAME + '.Session'
-LEFT_SHIFT = 42
 
 bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 
@@ -21,7 +20,9 @@ def call(path, interface, method, arguments=None):
 
 session = call('/org/gnome/Mutter/RemoteDesktop', NAME, 'CreateSession').unpack()[0]
 call(session, SESSION, 'Start')
-for _ in sys.stdin:
-    for pressed in (True, False):
-        call(session, SESSION, 'NotifyKeyboardKeycode', GLib.Variant('(ub)', (LEFT_SHIFT, pressed)))
-    print('tapped', flush=True)
+for line in sys.stdin:
+    keys = [int(code) for code in line.split()]
+    for pressed, codes in ((True, keys), (False, reversed(keys))):
+        for code in codes:
+            call(session, SESSION, 'NotifyKeyboardKeycode', GLib.Variant('(ub)', (code, pressed)))
+    print('pressed', flush=True)

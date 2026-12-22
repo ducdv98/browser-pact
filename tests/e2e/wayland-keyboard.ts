@@ -15,11 +15,17 @@ function plugIn() {
   return child;
 }
 
+const LEFT_ALT = 56, LEFT_SHIFT = 42, TAB = 15;
+
 /** Real input for the compositor, which mutter requires before an app may move the focus. */
-export async function tapWaylandKey() {
+export const tapWaylandKey = () => press(LEFT_SHIFT);
+/** Mutter's own shortcut to the least recently used window; it works even when no window has the focus. */
+export const switchWaylandWindow = () => press(LEFT_ALT, LEFT_SHIFT, TAB);
+
+async function press(...keys: number[]) {
   keyboard ??= plugIn();
   const signal = AbortSignal.timeout(10_000);
-  const tapped = once(keyboard.stdout, 'data', { signal });
-  keyboard.stdin.write('\n');
-  await tapped;
+  const pressed = once(keyboard.stdout, 'data', { signal });
+  keyboard.stdin.write(`${keys.join(' ')}\n`);
+  await pressed;
 }

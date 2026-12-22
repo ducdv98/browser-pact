@@ -150,7 +150,9 @@ export class ChromePipe {
     try {
       process.kill(-this.pid, signal);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+      const { code } = error as NodeJS.ErrnoException;
+      // macOS answers EPERM for a group whose last members have exited but are not reaped yet.
+      if (code !== 'ESRCH' && !(code === 'EPERM' && process.platform === 'darwin')) throw error;
     }
   }
 }
