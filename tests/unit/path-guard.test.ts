@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import fsPromises from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { TestContext } from 'node:test';
 import { checkHostPath } from '../../mcp/evaluation-file.ts';
 import { saveHostFile } from '../../mcp/host-file.ts';
@@ -175,6 +178,9 @@ test('a save makes missing folders and private files, and replaces a file only w
   writeFileSync(join(outside, 'source'), 'copy');
   await saveHostFile(saved, { file: join(outside, 'source') }, true);
   assert.equal(readFileSync(saved, 'utf8'), 'copy');
+  // A download can be saved over itself.
+  await saveHostFile(saved, { file: saved }, true);
+  assert.equal(readFileSync(saved, 'utf8'), 'copy');
   await assert.rejects(saveHostFile(join(outside, 'not-made'), { file: join(outside, 'no-source') }), { code: 'ENOENT' });
   assert.equal(existsSync(join(outside, 'not-made')), false);
 });
@@ -193,7 +199,7 @@ test('a save never writes through a link or a second name to a protected file', 
   assert.equal(readFileSync(join(home, '.ssh/key'), 'utf8'), 'fixture');
 });
 
-test('a folder or file that is swapped for a link during a save does not lead it into a protected folder', async (t) => {
+test('a folder or file that is swapped for a link during a save does not lead it into a protected folder', { timeout: 60_000 }, async (t) => {
   const { home, outside } = fixture(t, ['.ssh']);
   const parent = join(outside, 'parent');
   const spare = join(outside, 'spare');
@@ -208,7 +214,8 @@ test('a folder or file that is swapped for a link during a save does not lead it
     while (saving) {
       attempt(() => mkdirSync(parent));
       attempt(() => writeFileSync(file, 'plain', { flag: 'wx' }));
-      await new Promise(setImmediate);
+      // Sometimes long enough for a whole save, sometimes in the middle of one.
+      await delay(swaps % 12);
       swaps++;
       attempt(() => renameSync(parent, `${spare}-${swaps}`));
       attempt(() => symlinkSync(join(home, '.ssh'), parent));
@@ -221,7 +228,7 @@ test('a folder or file that is swapped for a link during a save does not lead it
   })();
   let saved = 0;
   try {
-    for (let round = 0; round < 100; round++) {
+    for (let round = 0; round < 100 || saved < 5; round++) {
       const results = await Promise.allSettled([
         saveHostFile(join(parent, `new-${round}`), 'planted'),
         saveHostFile(join(parent, `folder-${round}/new`), 'planted'),
@@ -233,7 +240,7 @@ test('a folder or file that is swapped for a link during a save does not lead it
     saving = false;
     await swapping;
   }
-  assert.ok(swaps > 10 && saved > 0, `${swaps} swaps, ${saved} saves`);
+  assert.ok(swaps > 10, `${swaps} swaps`);
   assert.deepEqual(readdirSync(join(home, '.ssh')), []);
 });
 
@@ -244,6 +251,23 @@ test('a protected folder is known by its identity when its path says nothing', a
     // The folder of this file does not exist, so its path cannot be resolved and names no folder of the home.
     for (const mode of ['read', 'write'] as const) await refused(join(outside, link, 'missing/file'), mode);
   }
+});
+
+test('another name for a protected folder is known by its identity, also when the path is the folder itself', async (t) => {
+  const { home, outside } = fixture(t, ['.ssh', 'Documents']);
+  // Stands in for a bind mount, which only root can make: the folder reports the identity of another one.
+  const { stat } = fsPromises;
+  const aliases = new Map([['keys', '.ssh'], ['whole', '.'], ['papers', 'Documents']].map(([name, folder]) => [join(outside, name), join(home, folder)]));
+  for (const alias of aliases.keys()) mkdirSync(alias);
+  t.mock.method(fsPromises, 'stat', ((path: string, options: object) => stat(aliases.get(path) ?? path, options)) as typeof stat);
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  for (const mode of ['read', 'write'] as const) {
+    await refused(join(outside, 'keys'), mode);
+    await refused(join(outside, 'keys/new'), mode);
+    await allowed(join(outside, 'papers'), mode);
+  }
+  await refused(join(outside, 'whole'), 'read');
 });
 
 test('names are compared without case on macOS', async (t) => {

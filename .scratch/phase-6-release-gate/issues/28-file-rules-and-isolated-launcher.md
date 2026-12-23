@@ -25,7 +25,10 @@ What remains:
 - Reading: Chrome opens an uploaded file by its path after the check. A program that swaps the file or a folder in between could still change what is read. The tools cannot pass Chrome an open file.
 - Writing: a program that moves the checked folder itself into a protected folder during a save takes the new file along.
 - A protected file that has a second hard link outside the protected folders can still be uploaded.
-- After SIGKILL, a browser that hung leaves its own small folder in the temporary directory. If the browser ends by itself before it is ready, helpers that hang are not looked for.
+- The rule for `.`-named folders deeper in a project goes by name. Under another mount of the project outside the home folder, which only an administrator can make, `.git` is not known. This was so before.
+- After SIGTERM or SIGKILL, which only a browser that does not close gets, its own small folder stays in the temporary directory. A helper that starts and loses its parent within half a second can be missed.
+
+Review by Codex, on Standards and Spec. Fixed: a download saved over itself was emptied; a folder that is another mount of a protected folder was accepted; a failed `ps` kept the browser open; helpers of a browser that closed early were missed. Not changed: an unnamed capture follows a link that the owner put in place of the captures folder, because no tool can write there; `..` in a path to save is applied before links, as before, and the same path is checked and written.
 
 ## Decisions for the owner to review
 

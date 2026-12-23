@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -113,9 +114,8 @@ helper.stdout.once('data', () => {
 `);
   chmodSync(chrome, 0o700);
   const started = () => existsSync(pids) ? readFileSync(pids, 'utf8').split(' ').map(Number) : [];
-  const running = () => started().filter((pid) => {
-    try { return process.kill(pid, 0); } catch { return false; }
-  });
+  // One that has ended but is not reaped yet does not count.
+  const running = () => started().filter((pid) => /^[^Z]/.test(spawnSync('/bin/ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim()));
   const context = { platform: 'linux', userHome, env: { PATH: process.env.PATH, CHROME_PATH: chrome }, checkout };
   return { context, log, started, running };
 }
@@ -135,8 +135,10 @@ for (const [name, behaviour] of [
 
 test('says at once that the browser closed before it was ready', async (t) => {
   const { runIsolated } = await load();
-  const { context } = standIn(t, 'process.exit(3);');
+  const { context, started, running } = standIn(t, 'setTimeout(() => process.exit(3), 1500);');
   await assert.rejects(runIsolated(['demo'], context), /browser closed before/);
+  assert.equal(started().length, 2);
+  assert.deepEqual(running(), []);
 });
 
 test('takes the report of this start, not one that an earlier start left in the log', async (t) => {

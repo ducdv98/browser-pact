@@ -101,33 +101,59 @@ async function liveProcesses() {
     { env: { LC_ALL: 'C' }, maxBuffer: 16 * 1024 * 1024 }).catch(() => ({ stdout: '' }));
   return stdout.trim().split('\n').flatMap((line) => {
     const [pid, parent, state, ...started] = line.trim().split(/\s+/);
-    return state.startsWith('Z') ? [] : [{ pid: Number(pid), parent: Number(parent), started: started.join(' ') }];
+    // A failed ps gives no lines, and the browser is ended all the same.
+    return !state || state.startsWith('Z') ? [] : [{ pid: Number(pid), parent: Number(parent), started: started.join(' ') }];
   });
 }
 
+/** Remembers the processes below `root`, because they get another parent when it ends. */
+function watchHelpers(root: number | undefined) {
+  const helpers = new Map<string, number>();
+  const key = ({ pid, started }: { pid: number; started: string }) => `${pid} ${started}`;
+  async function look() {
+    const live = await liveProcesses();
+    const own = live.filter(({ pid }) => pid === root);
+    for (const { pid } of own) own.push(...live.filter(({ parent }) => parent === pid));
+    for (const entry of own.slice(1)) helpers.set(key(entry), entry.pid);
+    return new Set(live.map(key));
+  }
+  return {
+    async watch(signal: AbortSignal) {
+      while (!signal.aborted) {
+        await look();
+        await delay(500, undefined, { signal }).catch(() => undefined);
+      }
+    },
+    /** Gives the helpers a second to end by themselves, as the Broker does, and then kills them. */
+    async end() {
+      for (let attempt = 0; attempt < 60; attempt++) {
+        const live = await look();
+        const left = [...helpers].filter(([name]) => live.has(name));
+        if (!left.length) return;
+        if (attempt >= 20) {
+          for (const [, pid] of left) {
+            try { process.kill(pid, 'SIGKILL'); } catch { /* It ended in the meantime. */ }
+          }
+        }
+        await delay(50);
+      }
+    },
+  };
+}
+
 /** Ends the browser, then the processes it started that do not end with it, such as a Broker that hangs. */
-async function endBrowser(child: ChildProcess, exited: Promise<unknown>, close: () => void) {
+async function endBrowser(child: ChildProcess, exited: Promise<unknown>, close: () => void, helpers: ReturnType<typeof watchHelpers>) {
   const closed = (ms: number) => Promise.race([exited.then(() => true), delay(ms, false, { ref: false })]);
-  // Taken while the browser runs: when it ends, its helpers get another parent.
-  const live = await liveProcesses();
-  const own = live.filter(({ pid }) => pid === child.pid);
-  for (const { pid } of own) own.push(...live.filter(({ parent }) => parent === pid));
+  const ending = new AbortController();
+  const watching = helpers.watch(ending.signal);
   // Asked through the pipe, the browser also removes its temporary folder. SIGTERM leaves that behind.
   close();
   if (!await closed(5_000)) child.kill('SIGTERM');
   if (!await closed(5_000)) child.kill('SIGKILL');
   await exited;
-  for (let attempt = 0; attempt < 60; attempt++) {
-    const now = await liveProcesses();
-    const left = own.filter(({ pid, started }) => now.some((entry) => entry.pid === pid && entry.started === started));
-    if (!left.length) return;
-    if (attempt >= 20) {
-      for (const { pid } of left) {
-        try { process.kill(pid, 'SIGKILL'); } catch { /* It ended in the meantime. */ }
-      }
-    }
-    await delay(50);
-  }
+  ending.abort();
+  await watching;
+  await helpers.end();
 }
 
 export async function runIsolated(argv: string[], context: IsolatedContext) {
@@ -188,12 +214,14 @@ export async function runIsolated(argv: string[], context: IsolatedContext) {
     input.write(JSON.stringify({ id, method, params }) + '\0');
   });
 
+  const helpers = watchHelpers(child.pid);
   let ending: Promise<void> | undefined;
-  const end = () => ending ??= endBrowser(child, exited, () => void send('Browser.close', {}));
+  const end = () => ending ??= endBrowser(child, exited, () => void send('Browser.close', {}), helpers);
 
   const timeout = context.readyTimeoutMs ?? 30_000;
   const waiting = new AbortController();
   const { signal } = waiting;
+  void helpers.watch(signal);
   const report = async () => {
     await send('Browser.getVersion', {});
     await send('Extensions.loadUnpacked', { path: join(context.checkout, 'dist/extension') });

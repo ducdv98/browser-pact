@@ -2,6 +2,7 @@ import {
   closeSync, constants, createWriteStream, fchmodSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync,
   realpathSync, statSync, unlinkSync,
 } from 'node:fs';
+import type { Stats } from 'node:fs';
 import { lstat, mkdir, open, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -87,7 +88,8 @@ export async function openHostFolder(path: string) {
   }
 }
 
-function openPrivateFile(path: string, overwrite: boolean) {
+/** Opens a file to write it from the start. A file that is `source` itself keeps its content, and gives no descriptor. */
+function openPrivateFile(path: string, overwrite: boolean, source?: Stats) {
   const { O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK } = constants;
   const fd = openSync(path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | (overwrite ? 0 : O_EXCL), 0o600);
   try {
@@ -95,6 +97,10 @@ function openPrivateFile(path: string, overwrite: boolean) {
     // A hard link can give a protected file a name outside every protected folder.
     if (!info.isFile() || info.nlink !== 1) fail('BAD_REQUEST', 'Only a regular file with a single hard link can be replaced.');
     fchmodSync(fd, 0o600);
+    if (source && info.dev === source.dev && info.ino === source.ino) {
+      closeSync(fd);
+      return;
+    }
     ftruncateSync(fd);
     return fd;
   } catch (error) {
@@ -106,24 +112,25 @@ function openPrivateFile(path: string, overwrite: boolean) {
 /** Saves to a path an agent names, after the host file rules. Fails with EEXIST when the file is there, unless `overwrite`. */
 export async function saveHostFile(path: string, source: string | Buffer | { file: string }, overwrite = false) {
   const target = await checkHostPath(path, 'write');
-  const input = typeof source === 'object' && 'file' in source
-    ? (await open(source.file)).createReadStream() : Readable.from([source]);
+  const original = typeof source === 'object' && 'file' in source ? await open(source.file) : undefined;
   let folder: ReturnType<typeof openFolder> | undefined;
   try {
+    const identity = await original?.stat();
     folder = await openHostFolder(dirname(target));
     const name = basename(target);
     // The folder that was opened decides, not the one that was there at the first check.
     await checkHostPath(join(folder.folder, name), 'write');
-    const fd = folder.within((base) => openPrivateFile(join(base, name), overwrite));
+    const fd = folder.within((base) => openPrivateFile(join(base, name), overwrite, identity));
+    if (fd === undefined) return;
     try {
-      await pipeline(input, createWriteStream('', { fd }));
+      await pipeline(original?.createReadStream({ autoClose: false }) ?? Readable.from([source]), createWriteStream('', { fd }));
     } catch (error) {
       if (!overwrite) folder.within((base) => unlinkSync(join(base, name)));
       throw error;
     }
   } finally {
-    input.destroy();
     folder?.close();
+    await original?.close();
   }
 }
 

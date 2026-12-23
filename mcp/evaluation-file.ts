@@ -53,7 +53,8 @@ async function blockedByIdentity(path: string, home: string, state: string, allo
   const hidden = (await readdir(home)).filter((name) => name.startsWith('.'));
   const library = join(home, 'Library');
   const ancestors = [];
-  for (let folder = dirname(path); ; folder = dirname(folder)) {
+  // The path itself can be a folder: a report is saved into it, and a raw command can name one.
+  for (let folder = path; ; folder = dirname(folder)) {
     ancestors.push(folder);
     if (folder === dirname(folder)) break;
   }
