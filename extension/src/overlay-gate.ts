@@ -22,6 +22,10 @@ const DRAG_TYPES = new Set(['dragstart', 'dragenter', 'dragover', 'dragleave', '
 const TOLERANCE = 1.5;
 /** From the Agent's pointer to each side of the hole in the blocker. A page can round the place. */
 const HOLE_PX = 2;
+/** Chrome's answer to a key can be under way for this long. */
+const OTHER_KEY_MS = 500;
+/** How long a permit waits for the Agent's key after that of a Person. */
+const KEY_WAIT_MS = 250;
 /** Event times and the clock are rounded, each in its own way. */
 const CLOCK_MS = 0.2;
 const DRAG_MARK = 'application/x-browser-pact-drag';
@@ -185,6 +189,7 @@ export function createGate(options: {
   }
 
   function refuse(event: Event) {
+    if (event instanceof KeyboardEvent) otherKeyAt = performance.now();
     notePerson(event);
     return false;
   }
@@ -232,6 +237,8 @@ export function createGate(options: {
       taken.add(event.type);
     }
     admitted = true;
+    // The text of the key comes right after it.
+    if (endAwaited) setTimeout(() => endAwaited?.());
     if (event.type === 'mousedown') {
       agentButtonDown = true; pressTarget = describe(event.target);
       dragPress = startsDrag(event.composedPath()[0]) ? event : undefined;
@@ -312,6 +319,21 @@ export function createGate(options: {
     };
   }
 
+  /** When a key that is not the Agent's was seen last. */
+  let otherKeyAt = -Infinity;
+  /** Ends a permit whose key has not come yet. */
+  let endAwaited: (() => void) | undefined;
+
+  /**
+   * Chrome takes its answer to a Person's key for the answer to the Agent's when both are under way. Then the worker ends
+   * the permit before the page has got the Agent's key, which would be lost. So the permit first waits for that key.
+   */
+  function awaitKey(end: () => void) {
+    if (permit?.kind !== 'key' || admitted || refusedLate || performance.now() - otherKeyAt > OTHER_KEY_MS) { end(); return; }
+    const timer = setTimeout(() => endAwaited?.(), KEY_WAIT_MS);
+    endAwaited = () => { clearTimeout(timer); endAwaited = undefined; end(); };
+  }
+
   /** The last places of the Agent's pointer in this document, the newest first. */
   let places: { x: number; y: number }[] = [];
   /**
@@ -347,6 +369,7 @@ export function createGate(options: {
         else options.reply(message.id, { painted: true });
         break;
       case 'gate-arm':
+        if (!message.inert) endAwaited?.();
         armed = message.inert;
         cover(!message.inert || !!message.covered);
         if (!message.inert) { agentButtonDown = false; dragSecret = undefined; permit = undefined; humanMoved = false; dragPress = undefined; dragAt = undefined; dragPoint = undefined; }
@@ -368,9 +391,12 @@ export function createGate(options: {
         options.reply(message.id);
         break;
       case 'gate-revoke': {
-        const result = report();
-        permit = undefined;
-        options.reply(message.id, result);
+        endAwaited?.();
+        awaitKey(() => {
+          const result = report();
+          permit = undefined;
+          options.reply(message.id, result);
+        });
         break;
       }
       case 'gate-lapse': if (permit) permit.until = Math.min(permit.until, performance.now()); break;
@@ -402,6 +428,6 @@ export function createGate(options: {
     get armed() { return armed; },
     get touching() { return permit?.kind === 'touch'; },
     lateOverlay,
-    release() { armed = false; permit = undefined; agentButtonDown = false; dragSecret = undefined; },
+    release() { endAwaited?.(); armed = false; permit = undefined; agentButtonDown = false; dragSecret = undefined; },
   };
 }
