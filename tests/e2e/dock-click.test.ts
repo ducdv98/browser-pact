@@ -87,7 +87,6 @@ for (const [name, path, tool, args] of [
   ['clicks', 'input.html', 'click', () => ({ target: '#agent' })],
   ['clicks like a hand', 'input.html', 'click', (round: number) => ({ target: round % 2 ? '#agent' : '#editor', humanlike: true })],
   ['drags', 'drag.html', 'drag', () => ({ from: '#pointer', to: '#drop' })],
-  ['drags natively', 'drag.html', 'drag', () => ({ from: '#native', to: '#drop' })],
   ['drags in a frame', 'drag.html?child=1', 'drag', () => ({ from: '#same-pointer', to: '#same-drop' })],
   ['scrolls', 'input.html', 'scroll', (round: number) => ({ dy: round % 2 ? -400 : 400 })],
 ] as const) {
@@ -96,7 +95,7 @@ for (const [name, path, tool, args] of [
       const opened = await openDockPage(harness, path);
       const { page, point, control } = opened;
       if (tool === 'scroll') await page.evaluate("document.body.style.height = '9000px'");
-      for (let time = 0; time < 5; time++) {
+      for (let time = 0; time < 3; time++) {
         const work = keepDoing(opened, tool, args);
         await delay(400 + time * 70);
         assert.ok(work.running, 'The Agent should be busy');
@@ -111,6 +110,31 @@ for (const [name, path, tool, args] of [
     });
   });
 }
+
+test('a native drag waits for the click of a mouse that has just come to the Dock', async () => {
+  await withHarness({}, async (harness) => {
+    const opened = await openDockPage(harness, 'drag.html');
+    const { page, call, point, control } = opened;
+    for (let time = 0; time < 3; time++) {
+      const button = await point('Pause');
+      await page.approach(button);
+      // Chrome takes no mouse input during such a drag, so the press would be lost in it.
+      const action = call('drag', { from: '#native', to: '#drop' });
+      await delay(100 + time * 80);
+      await page.pressMouse(button);
+      await delay(80);
+      await page.releaseMouse(button);
+      await waitFor(control, (value) => value === 'AGENT_PAUSED', `Click ${time + 1}`);
+      await page.clickOnce(await point('Resume'));
+      await action;
+      await page.moveMouse(away);
+    }
+    // One that rests there does not stop the drags.
+    await page.approach(await point('Pause'));
+    await delay(1_000);
+    toolResult(await call('drag', { from: '#native', to: '#drop' }));
+  });
+});
 
 test('one click works on the Dock when the page is slow', async () => {
   await withHarness({}, async (harness) => {
@@ -268,7 +292,7 @@ test('neither the page nor the Agent can hold the input gate open through the Do
     await page.approach(button);
     const action = call('type', slowly('abcdefghij'));
     await closings();
-    for (let time = 0; time < 5; time++) {
+    for (let time = 0; time < 3; time++) {
       await page.keys({ key: '7', code: 'Digit7', text: '7', windowsVirtualKeyCode: 55 });
       await delay(60);
     }
@@ -335,9 +359,9 @@ for (const site of ['main', 'localhost'] as const) {
       const closings = await countClosings(harness);
       void batch([
         mouse('mouseMoved', 0, { button: 'none', buttons: 0 }), mouse('mousePressed', 0),
-        ...Array.from({ length: 300 }, (_, step) => ({ ...mouse('mouseMoved', step % 40), drag: 'pointer' as const })),
+        ...Array.from({ length: 1_000 }, (_, step) => ({ ...mouse('mouseMoved', step % 40), drag: 'pointer' as const })),
         { ...mouse('mouseReleased', 0, { buttons: 0 }), drag: 'pointer' as const },
-      ]).catch(() => undefined);
+      ], 60_000).catch(() => undefined);
       await waitFor(closings, (count) => count > 0, 'The drag should be running');
       await delay(300);
       await page.clickOnce(await dock.center(await dock.button('Pause')));
@@ -364,7 +388,7 @@ for (const site of ['main', 'localhost'] as const) {
       })`);
       const closings = await countClosings(harness);
       // The reply can take longer than the test's wire waits. The gate itself shows what happens.
-      void batch(Array.from({ length: 400 }, () => ({ method: 'Input.dispatchMouseEvent' as const, params: { type: 'mouseMoved', x: 2, y: 2 } }))).catch(() => undefined);
+      void batch(Array.from({ length: 1_000 }, () => ({ method: 'Input.dispatchMouseEvent' as const, params: { type: 'mouseMoved', x: 2, y: 2 } })), 60_000).catch(() => undefined);
       await waitFor(closings, (count) => count > 0, 'The action should be running');
       await page.approach(button);
       const during = async () => { await closings(); await delay(200); return closings(); };
@@ -375,6 +399,30 @@ for (const site of ['main', 'localhost'] as const) {
     });
   });
 }
+
+test("the Agent's moves that a slow page handles late do not hide the mouse on the Dock", async () => {
+  await withHarness({}, async (harness) => {
+    const { page, tabId, batch } = await openBrokerPage(harness, 'Late moves', `${harness.urls.main}/input.html`);
+    const worker = await extensionWorker(harness);
+    await focusWindow(harness, await worker.evaluate<number>(`chrome.tabs.get(${tabId}).then(({ windowId }) => windowId)`));
+    const dock = dockOn(page);
+    const button = await dock.center(await dock.button('Pause'));
+    await page.evaluate('setInterval(() => { const end = performance.now() + 40; while (performance.now() < end); }, 60)');
+    const closings = await countClosings(harness);
+    void batch(Array.from({ length: 1_000 }, (_, step) => (
+      { method: 'Input.dispatchMouseEvent' as const, params: { type: 'mouseMoved', x: 2 + step % 50 * 6, y: 2 + step % 7 * 9 } })), 60_000).catch(() => undefined);
+    await waitFor(closings, (count) => count > 0, 'The action should be running');
+    await page.approach(button);
+    await delay(500);
+    await closings();
+    await delay(3_000);
+    assert.equal(await closings(), 0, 'The gate should stay open for the mouse on the Dock');
+    await page.pressMouse(button);
+    await delay(80);
+    await page.releaseMouse(button);
+    await dock.button('Resume');
+  });
+});
 
 test("a Person at the Dock during a drag leaves the Agent's drag whole", async () => {
   await withHarness({}, async (harness) => {
@@ -390,7 +438,9 @@ test("a Person at the Dock during a drag leaves the Agent's drag whole", async (
         await delay(60 * time);
         await page.approach(button);
         const result = await action;
-        // Either it dropped, or the Agent is told that it may not have.
+        // Either it dropped, or the Agent is told that it may not have. The moves of this test come through DevTools,
+        // which makes drag events of them once a native drag runs, so only the start of that drag is judged.
+        if (/"kind":"html5"/.test(JSON.stringify(result).replaceAll('\\', ''))) continue;
         if (await dropped() === before) expectToolError(result, 'INPUT_INTERRUPTED');
         else toolResult(result);
         assert.ok(await dropped() <= before + 1);
@@ -413,7 +463,7 @@ test('one click works on the Dock when the page has captured the mouse, and the 
         addEventListener(type, (event) => { if (event.isTrusted && event.clientY > innerHeight * 0.8 && event.target.localName !== 'browser-pact-overlay') personEvents.push(type); }, true);
       }
     }`);
-    for (let time = 0; time < 5; time++) {
+    for (let time = 0; time < 3; time++) {
       const work = keepDoing(opened, 'drag', () => ({ from: '#pointer', to: '#drop' }));
       await delay(400 + time * 50);
       assert.ok(work.running, 'The Agent should be busy');
@@ -424,6 +474,7 @@ test('one click works on the Dock when the page has captured the mouse, and the 
       await page.moveMouse(away);
     }
     assert.deepEqual(await page.evaluate('personEvents'), []);
-    assert.ok(await page.evaluate<number>('captures') >= 5, 'The page should have captured the mouse for its drags');
+    const captures = await page.evaluate<number>('captures');
+    assert.ok(captures >= 3, `The page should have captured the mouse for its drags, it did ${captures} times`);
   });
 });

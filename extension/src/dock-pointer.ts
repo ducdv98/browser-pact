@@ -45,6 +45,11 @@ export function createDockPointer(options: {
     atAgentPoint,
     /** The Agent's pointer is going there, or its action has ended. */
     setAgentPoint(point?: AgentPoint) { agent = point; },
+    /** The mouse is in a frame of the page. */
+    leave() {
+      last = undefined;
+      refresh();
+    },
     /** The document no longer has a Dock or a worker to tell. */
     reset() {
       agent = undefined;

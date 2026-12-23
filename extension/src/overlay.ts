@@ -51,6 +51,8 @@ let frameFocus: Element | null = null;
 const agentPointers = new Set<number>();
 const KEY_REPORT_MS = 300;
 let keyReportedAt = -KEY_REPORT_MS;
+const MOUSE_REPORT_MS = 50;
+let mouseReportedAt = -MOUSE_REPORT_MS;
 let heartbeat: number | undefined;
 
 const inputEvents = [
@@ -91,6 +93,14 @@ function targetsDock(event: Event) {
   return dock.element.contains(point ? shadow.elementFromPoint(point.clientX, point.clientY) : shadow.activeElement);
 }
 
+function reportMouse({ clientX, clientY }: MouseEvent) {
+  // While a button is held, Chrome can send a frame the mouse that is outside it.
+  const inside = clientX >= 0 && clientY >= 0 && clientX < innerWidth && clientY < innerHeight;
+  if (!shield || !inside || performance.now() - mouseReportedAt < MOUSE_REPORT_MS) return;
+  mouseReportedAt = performance.now();
+  send({ type: 'mouse-in-frame' });
+}
+
 function filterInput(event: Event) {
   if (!event.isTrusted) return;
   if (event instanceof PointerEvent && event.pointerType === 'mouse'
@@ -107,11 +117,12 @@ function filterInput(event: Event) {
   }
   // The Dock refuses the Agent's press, and the release that Chrome gets afterwards has no permit.
   const agentClick = event instanceof PointerEvent && agentPointers.has(event.pointerId);
-  const agentPoint = gate.isAgentInput(event) || (dockPointer?.atAgentPoint(event) ?? false);
+  const agentPoint = gate.isAgentInput(event) || gate.wasAgentInput(event) || (dockPointer?.atAgentPoint(event) ?? false);
   const agentInput = agentPoint || agentClick;
   // The Agent and the Person share one mouse pointer, so a move after the Agent's press can be the Person's.
   if (event instanceof MouseEvent && !(event.type === 'pointermove' ? agentPoint : agentInput) && !fromTouch(event)) {
     dockPointer?.track(event);
+    if (!topFrame && event.type === 'pointermove') reportMouse(event);
     if (overDock) gate.notePerson(event);
   } else if (event.type === 'keydown' && shield && !agentInput && performance.now() - keyReportedAt > KEY_REPORT_MS) {
     keyReportedAt = performance.now();
@@ -369,6 +380,10 @@ function connect() {
     if (connection !== port) return;
     if (message.type === 'position') {
       dock?.setPosition(message.position);
+      return;
+    }
+    if (message.type === 'mouse-in-frame') {
+      dockPointer?.leave();
       return;
     }
     if (message.type === 'agent-point') {

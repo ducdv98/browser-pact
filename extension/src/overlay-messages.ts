@@ -73,6 +73,9 @@ export type OverlayQuery = GateRequest | { type: 'capture-visibility'; id: numbe
 /** The Person pressed Tab in a frame while the Agent drives; only the top frame has the Dock. */
 export type DockFocus = { type: 'dock-focus'; backward: boolean };
 
+/** The Person's mouse is in a frame, so not on the Dock. Chrome does not always tell the top document that it left. */
+export type MouseInFrame = { type: 'mouse-in-frame' };
+
 /** Where the Agent's own pointer goes next, in the top document. It is not the Person's, whichever document gets it. */
 export type AgentPoint = { type: 'agent-point'; x: number; y: number };
 
@@ -91,6 +94,7 @@ export type OverlayRequest =
   | { type: 'action'; action: DockAction }
   | { type: 'position-get' }
   | DockFocus
+  | MouseInFrame
   | { type: 'position'; position: DockPosition }
   | { type: 'claimed'; nonce: string }
   /** A Person pressed or released a button while the Agent held one. */
@@ -104,6 +108,7 @@ export type OverlayUpdate =
   | { type: 'state'; state: DockState | null }
   | { type: 'position'; position: DockPosition }
   | DockFocus
+  | MouseInFrame
   | AgentPoint
   | OverlayQuery
   | ActivityUpdate

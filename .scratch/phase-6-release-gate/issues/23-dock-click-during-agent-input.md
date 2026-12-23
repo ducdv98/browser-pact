@@ -9,9 +9,86 @@
 **What is known:** Chrome's native gate is closed between the steps of an action, so Chrome drops the Person's mouse input before the page sees it. Measured on 3cabe02 while `browser_type` typed 208 characters with `slowly`: it took 5 to 70 clicks (0.7 to 4.9 s) until Take over worked. In hosted run 51071981253 no click got through in about 10 s, and the test in `take-over` failed once. The shortcut is not affected.
 
 - [ ] While an action runs, the first ordinary click of a Person (move to the button, press, release within a normal time) on each Dock button works, on a slow machine too
-- [ ] The same holds for the grip and the tucked tab, or the ticket says why not
-- [ ] A Person whose pointer rests on or moves over the Dock cannot stall the Agent without end
-- [ ] The Person's input still does not reach the page: the input-isolation test passes unchanged, and none of the Agent's keys is lost
-- [ ] The Agent cannot press the Dock, and a page cannot cause a hold
-- [ ] The test in `take-over` needs one click, not many, and does not fail in 30 runs in a row
-- [ ] The Technical specification describes the behaviour
+- [x] The same holds for the grip and the tucked tab, or the ticket says why not
+- [x] A Person whose pointer rests on or moves over the Dock cannot stall the Agent without end
+- [x] The Person's input still does not reach the page: the input-isolation test passes unchanged, and none of the Agent's keys is lost
+- [x] The Agent cannot press the Dock, and a page cannot cause a hold
+- [x] The test in `take-over` needs one click, not many, and does not fail in 30 runs in a row
+- [x] The Technical specification describes the behaviour
+
+**The open box:** proven for typing, clicks, pointer drags and scrolls, and on a slow page. A press that falls into a running native drag (HTML drag and drop) is still lost, because Chrome itself drops it. A drag waits for a mouse that has just come to the Dock, which makes this rare. Whether that is enough to close the ticket is for the lead or the owner.
+
+## Measured
+
+On an idle machine unless noted: the first click of a Person that worked, with 25 mouse moves of 12 ms before it (the scroll count before the change was not taken).
+
+| The Agent | Before (9a6b286) | After |
+| --- | --- | --- |
+| types slowly | 0 of 8 (3 to 16 clicks needed) | 10 of 10 |
+| clicks | 6 of 8 | 5 of 5 in every run of the test |
+| drags with the pointer | 1 of 8 | 10 of 10 |
+| drags natively | 3 of 8 | see "Left as it is" |
+| scrolls | not measured | 10 of 10 |
+
+Moves before the click made no difference before the change: the gate was closed for 70% of the time while the Agent typed.
+
+With a Person who moves the mouse all the time over the page:
+
+| | Before | After |
+| --- | --- | --- |
+| Scrolls that moved the page | 20 of 44 | 44 of 44 |
+| Native drags reported as done that did not drop | 5 of 25 | 0 of 25 (4 of them `INPUT_INTERRUPTED`) |
+| `browser_type` with an unconfirmed click, Person clicking the page | 2 of 90 | 1 of 90 |
+
+## Approach
+
+The native gate opens whenever no permit is there: between two steps the Shield refuses all input anyway, as between two actions. So the overlay sees the Person's mouse come to the Dock. From then on the gate stays open until the mouse leaves, and the Agent goes on. It waits only while a Dock button is pressed, for 1 s at most in a burst. For keys the blocker stays up, so a Person is kept off the page better than before while the Agent types.
+
+Compared with:
+
+- **Pause the Agent while the mouse is near or over the Dock.** A resting mouse would stall the Agent, and after the limit its click would be lost again. Kept only for the press itself, and before a drag.
+- **Open the gate for a short time every now and then.** It costs time in every action, and a press still falls into the closed part.
+- **Leave the gate open for the whole action.** Then a Person's key could always pass for the Agent's.
+
+What the overlay sees with the gate closed: nothing. A fast click without a move before it works if the mouse was seen on the Dock before, also before the action began. The hold counts against the deadline of the burst; the Agent gets the same results as before.
+
+## Proof
+
+| Box | Test |
+| --- | --- |
+| First click on each button, also on a slow page | `dock-click`: "one click works on ..." |
+| Tucked tab | `dock-click`: "one click brings a tucked Dock back while the Agent types, and no key is lost". The grip cannot be used during an action, as before: such a drag leaves the Dock on its way, and needs the mouse for longer than the hold |
+| No stall | `dock-click`: "a mouse on the Dock does not stop the Agent, and what the Person does there stays off the page" |
+| Input isolation | `acceptance`, unchanged: 0 of 10,001 clicks landed and all 60 keys did |
+| Agent and page | `dock-click`: "neither the page nor the Agent can hold the input gate open through the Dock"; `dock-persistence` |
+| 30 runs | `take-over`: "a click on the Dock while the Agent types gives USER_IN_CONTROL", one click, 30 of 30, three files at a time |
+
+`dock-click` was run on the old code too: 11 of its first 12 tests failed there, for the expected reason. Only the one about a mouse that rests on the Dock passed.
+
+## Defects found and fixed on the way
+
+- A wheel of the Agent was refused by the Shield when the page handled it after Chrome had answered (`results`: "a wheel scrolls the page although a Person moves the mouse all the time"). It was there before.
+- A Person's mouse move between the Agent's press and the start of a native drag kept the drag from starting, and the Agent was told that it worked. It now gets `INPUT_INTERRUPTED` (`dock-click`: "a Person at the Dock during a drag leaves the Agent's drag whole").
+- The page could see the Person's mouse on the Dock, and a wheel there scrolled it. Not any more while an action runs.
+
+## Decisions for the owner to review
+
+- **The native gate is open between two steps**, where it was closed. Alternative: closed, with a pause when the mouse nears the Dock, which cannot see the mouse come. Undo: the `gap` reason in `input-gate.ts`.
+- **The test "cleanup after Take over does not open the input gate of the next action" expects 160 changes of the gate, not 82**, because the gate now also opens between steps. It still demands that they alternate exactly, so a stray opening fails it.
+- **For 1 s after a key of the Person the gate closes around permits again**, also with the mouse on the Dock. A click in that second can be lost. Alternative: keep it open, and accept that the same key at the same moment passes for the Agent's more easily. Undo: `TYPING_MS` in `overlay-channel.ts`.
+- **A press on the Dock holds the Agent for 1 s at most in a burst.** Undo or change: `DOCK_HOLD_MS`.
+
+## Left as it is
+
+- Chrome drops every press in the middle of a native drag (measured with a drag kept running). A drag therefore waits up to 1 s before its press for a mouse that has just come to the Dock, but a press that falls into a running one is lost.
+- In tests a Person's mouse move during a native drag becomes a drag event, and the drop can then miss while the tool reports `html5`. The moves come through DevTools; whether a real mouse does this is not checked.
+- A touch or pen that comes down on the Dock without a move before it can be lost during an action.
+- Seen before the change too: a Person's press on the page's own scrollbar scrolls the page although the Agent drives, also between actions. A scrollbar inside the page moved only while an action ran.
+- If Chrome replaces the debugger session in the middle of an action, the rest of it runs with the native gate open and only the Shield. It was so before.
+
+## Notes for other tickets
+
+- **27, same key at the same moment:** while the Person's mouse is on the Dock, the gate is open from the permit on, not only from the step on. Only the first key of a Person can meet this; see `TYPING_MS`. A raw key event without `key` accepts any key.
+- **27, the Dock moves under a routed press:** the worker now tells the top document where each pointer step goes (`agent-point`), and the Dock refuses a press there during an action, whoever has the permit. `dock-click` tests an Agent's click on the Dock over a frame, not the move in between.
+- **04:** bursts of keys no longer make the blocker inert (`keys` in `gate-arm`). A test that counts `Input.setIgnoreInputEvents` must expect the changes between steps.
+- **25:** the 25 ms before each key in `browser_type` with `slowly` is no longer needed to let the Person in. Without any pause the gate is still open between steps, but for less of the time, so run `dock-click` after a change. The pauses in `drag-paths.ts` also give the page time to start a native drag.

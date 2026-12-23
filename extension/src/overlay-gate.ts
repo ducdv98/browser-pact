@@ -22,6 +22,8 @@ const DRAG_TYPES = new Set(['dragstart', 'dragenter', 'dragover', 'dragleave', '
 const TOLERANCE = 1.5;
 /** Event times and the clock are rounded, each in its own way. */
 const CLOCK_MS = 0.2;
+/** How long an ended permit is remembered. */
+const ENDED_MS = 5_000;
 const DRAG_MARK = 'application/x-browser-pact-drag';
 
 /** Whether a finger made this pointer, mouse or click event, and not a mouse. */
@@ -90,6 +92,8 @@ export function createGate(options: {
   // A script injected after the document began loading may have missed input that came before it.
   const lateOverlay = document.readyState !== 'loading';
   let permit: (Permit & { from: number; until: number }) | undefined;
+  /** The pointer permits that have ended. A busy page handles the Agent's moves long after Chrome answered them. */
+  let ended: (Permit & { from: number; until: number })[] = [];
   const taken = new Set<string>();
   let armed = false;
   let saw = 0;
@@ -168,6 +172,19 @@ export function createGate(options: {
   function refuse(event: Event) {
     notePerson(event);
     return false;
+  }
+
+  function endPermit() {
+    const now = performance.now();
+    if (permit && permit.kind !== 'key' && permit.kind !== 'text') {
+      ended = [...ended.filter(({ until }) => now - until < ENDED_MS), { ...permit, until: Math.min(permit.until, now) }];
+    }
+    permit = undefined;
+  }
+
+  /** Whether Chrome took this pointer event for a step of the Agent that has ended since. */
+  function wasAgentInput(event: Event) {
+    return ended.some((past) => event.timeStamp >= past.from - CLOCK_MS && event.timeStamp <= past.until && matches(event, past));
   }
 
   function isAgentInput(event: Event) {
@@ -297,7 +314,7 @@ export function createGate(options: {
         armed = message.inert;
         blocker.style.pointerEvents = message.inert && !message.keys ? 'none' : '';
         blocker.style.visibility = message.inert && !message.keys ? 'hidden' : '';
-        if (!message.inert) { agentButtonDown = false; dragSecret = undefined; permit = undefined; humanMoved = false; dragPress = undefined; }
+        if (!message.inert) { agentButtonDown = false; dragSecret = undefined; endPermit(); humanMoved = false; dragPress = undefined; }
         else seenSinceArm = 0;
         if (message.inert && message.paint) void nextPaint().then(() => options.reply(message.id));
         else options.reply(message.id);
@@ -305,6 +322,7 @@ export function createGate(options: {
       case 'gate-hit': options.reply(message.id, hit(message.x, message.y)); break;
       case 'gate-focus': options.reply(message.id, focusOwner()); break;
       case 'gate-permit':
+        endPermit();
         permit = { ...message.permit, from: performance.now(), until: performance.now() + message.permit.lifetimeMs };
         taken.clear();
         saw = 0; seenSinceArm = 0; admitted = false; refusedLate = false; clicked = false;
@@ -315,7 +333,7 @@ export function createGate(options: {
         break;
       case 'gate-revoke': {
         const result = report();
-        permit = undefined;
+        endPermit();
         options.reply(message.id, result);
         break;
       }
@@ -343,7 +361,7 @@ export function createGate(options: {
   });
 
   return {
-    admits, handle, isAgentInput, notePerson,
+    admits, handle, isAgentInput, wasAgentInput, notePerson,
     get armed() { return armed; },
     get touching() { return permit?.kind === 'touch'; },
     lateOverlay,
