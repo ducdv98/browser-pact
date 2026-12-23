@@ -198,6 +198,9 @@ test('raw touches and held buttons stay with the frame they started in, one comm
     await touch('touchStart', { x: frameAt.x + button.x, y: frameAt.y + button.y });
     await touch('touchEnd');
     await waitFor(() => child.evaluate("document.querySelector('output').value"), (value) => value === 'touch-child activated', 'The tap should click');
+    await child.evaluate("document.querySelector('output').value = ''");
+    await action('cdp', { method: 'Input.synthesizeTapGesture', params: { x: frameAt.x + button.x, y: frameAt.y + button.y, gestureSourceType: 'mouse' } });
+    await waitFor(() => child.evaluate("document.querySelector('output').value"), (value) => value === 'touch-child activated', 'A tap with the mouse should click');
 
     // Chrome itself chooses which of the two documents gets the release. It must arrive there, once.
     const mouse = (type: string, at: { x: number; y: number }, buttons: number) =>

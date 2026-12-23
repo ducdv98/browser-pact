@@ -12,14 +12,12 @@ export interface Permit {
   key?: string;
   /** Lifetime in milliseconds from the moment the permit is installed. */
   lifetimeMs: number;
-  /** What the step does to a button or a key. The permit admits only the events that follow from it. */
+  /** What the step does to a button or a key. The permit admits only the events that follow from it. Without it, a whole click. */
   press?: 'down' | 'up' | 'move';
   /** The `button` of the step's own button events. */
   button?: number;
   /** Where the fingers of a touch step are. */
   touches?: { x: number; y: number }[];
-  /** The one touch event type that a raw touch step makes. */
-  phase?: string;
   /** The secret carried by agent drag events. */
   secret?: string;
 }

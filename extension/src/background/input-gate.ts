@@ -295,6 +295,10 @@ export class InputGate {
           } finally {
             await closeNative();
           }
+          // Chrome answers a touch move that the page cannot cancel before the page gets it, with its next drawing.
+          if (step.params.type === 'touchMove' && !dialogOpen) {
+            await Promise.race([dialogOpened.promise, this.channel.request(tabId, frame.frameId, { type: 'gate-arm', inert: true, paint: true }, 900, signal, frame.document).catch(() => undefined)]);
+          }
           if (step.method === 'Input.dispatchMouseEvent' && isPoint(step.params) && typeof step.params.type === 'string'
             && !signal.aborted && !navigated && this.registry.decision(space, agent).kind === 'run') {
             this.channel.post(tabId, 0, { type: 'cursor', ...toPoint(step.params), eventType: step.params.type });
@@ -412,7 +416,7 @@ export class InputGate {
     if (last && cancelled) await send('Input.dispatchDragEvent', { type: 'dragCancel', ...last, data: dragData });
     if (last && pressed) await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...last, button: pressed.button, buttons: 0, clickCount: 1 });
     if (touch) await send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
-    await send('Input.setIgnoreInputEvents', { ignore: true });
+    // The gate stays open: the burst ends by opening it, and a late command to close it would shut the Person out.
   }
 
   /** Drag events cannot reach a frame that another process draws, so such a drag would end halfway. */
@@ -460,8 +464,8 @@ export class InputGate {
       case 'Input.dispatchKeyEvent': return { lifetimeMs: PERMIT_LIFETIME_MS, kind: 'key', press: params.type === 'keyUp' ? 'up' : 'down', key: typeof params.key === 'string' ? params.key : undefined };
       case 'Input.insertText':
       case 'Input.imeSetComposition': return { lifetimeMs: PERMIT_LIFETIME_MS, kind: 'text' };
-      case 'Input.dispatchTouchEvent': return { ...base, kind: 'touch', touches: points, phase: String(params.type).toLowerCase() };
-      case 'Input.synthesizeTapGesture':
+      case 'Input.dispatchTouchEvent': return { ...base, kind: 'touch', touches: points };
+      case 'Input.synthesizeTapGesture': return { ...base, kind: params.gestureSourceType === 'mouse' ? 'mouse' : 'touch' };
       case 'Input.emulateTouchFromMouseEvent': return { ...base, kind: 'touch' };
       case 'Input.synthesizeScrollGesture': return { ...base, kind: params.gestureSourceType === 'touch' ? 'touch' : 'wheel' };
       default: return { ...base, kind: 'mouse', press: 'move' };
@@ -499,7 +503,11 @@ export class InputGate {
       for (const box of start.chain) points = points.map((point) => toFramePoint(point, box, true) ?? point);
       const destination = { frame: start.frame, points, chain: start.chain, interactive: true, path: start.path };
       if (this.channel.frameIds(tabId).length < 2 || !pointsOf(step).length) return destination;
-      const under = await this.route(tab, step, {}, ask, deadline, signal);
+      const under = await this.route(tab, step, {}, ask, deadline, signal).catch((error: unknown) => {
+        // The touch does not go there, so a frame that does not answer is no reason to stop it.
+        if (owner === 'touch' && errorCode(error) === 'TIMEOUT') return destination;
+        throw error;
+      });
       // The frame may have moved since.
       if (under.frame.document === destination.frame.document) return under;
       return owner === 'touch' ? destination : { ...destination, under };

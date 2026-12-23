@@ -110,6 +110,7 @@ export function createGate(options: {
       if (active.kind === 'touch') return fromTouch(event) && touches([event], active);
       if ((active.kind !== 'mouse' && active.kind !== 'drag') || !near(event.clientX, active.x) || !near(event.clientY, active.y)) return false;
       if (!BUTTON_TYPES.down.has(event.type) && !BUTTON_TYPES.up.has(event.type)) return true;
+      if (active.kind === 'mouse' && active.press === undefined) return true;
       return (active.press === 'down' || active.press === 'up') && BUTTON_TYPES[active.press].has(event.type)
         && (active.button === undefined || event.button === active.button);
     }
@@ -122,7 +123,7 @@ export function createGate(options: {
     }
     if (event.type === 'beforeinput') return active.kind === 'text' || active.kind === 'key';
     if (TOUCH_TYPES.has(event.type) && event instanceof TouchEvent) {
-      return active.kind === 'touch' && (active.phase === undefined || active.phase === event.type) && touches(Array.from(event.changedTouches), active);
+      return active.kind === 'touch' && touches(Array.from(event.changedTouches), active);
     }
     return false;
   }
@@ -182,7 +183,7 @@ export function createGate(options: {
       }
       return refuse(event);
     }
-    if (permit.kind !== 'touch' && SINGLE_TYPES.has(event.type)) {
+    if (permit.press && SINGLE_TYPES.has(event.type)) {
       if (taken.has(event.type)) return refuse(event);
       taken.add(event.type);
     }
