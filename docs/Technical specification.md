@@ -1125,7 +1125,7 @@ Tarball `manifest.json`: `{"name": "browser-pact", "version": "X.Y.Z", "protocol
 | `npm run typecheck` | `tsc` over everything |
 | `npm test` | Unit tests, `node --test tests/unit/*.test.ts`, under a minute |
 | `npm run test:e2e` | End-to-end tests, one at a time, in real Chrome |
-| `npm run manual -- NAME` | One manual script, `tests/e2e/NAME.manual.ts`, for a person at a terminal: sets up each scene, asks for a verdict on each point and writes `evidence/manual-NAME.json` |
+| `npm run manual -- NAME` | One manual script, `tests/e2e/NAME.manual.ts`, for a person at a terminal: sets up each scene, asks for a verdict on each point and writes `evidence/manual-NAME.json`. `demo-video` also writes `demo.mp4`, `demo.jpg` and `demo.vtt` in `site/` and needs ffmpeg; `claude-session` needs a Claude login and may cost money |
 | `npm run install:host`, `npm run doctor`, `npm run mcp` | Install, diagnose, run the MCP server from the checkout |
 | `npm run test-site`, `npm run demo-shop` | Local test pages (127.0.0.1:8765) and demo shop (127.0.0.1:8790) |
 | `npm run benchmark` | The scripted benchmark; writes `evidence/benchmark-scripted.json` and fails when a target is missed by more than 20%. `-- --out DIR` writes elsewhere; `--short` with `--out` takes few samples, to try the command |
@@ -1154,10 +1154,10 @@ The harness launches the installed Chrome with a temporary profile (never the pe
 | CDP scope | Deny-list and site scope with real Chrome; isolated profile shares nothing |
 | Files | Upload, downloads, popups, local-file refusal |
 | UI | Overview (incl. theme), dock persistence and tuck, agent field, hand-off notifications, side panel, close Space |
-| Reports and recordings | Report export, recording start/stop/restart, HTML export, ffmpeg export when present |
+| Reports and recordings | Report export, recording start/stop/restart, HTML export, ffmpeg export when present; the demo video has a fixed length and size, no sound and no personal data |
 | Recovery | Spaces restored after service worker restart, extension reload and Chrome restart; reclaim proofs |
 | Emulation and screenshots | Device emulation lift and re-apply, HiDPI capture scale, screenshot settle, preview capture |
-| Release | A built release installs, starts and reports ready |
+| Release | A built release installs, starts and reports ready; a stand-in for Claude Code works through it, and the person's own files stay the same however the session script ends |
 | Platform | GNOME focus guard (needs a Wayland session), other extensions’ frames removed |
 
 ### CI (GitHub Actions)

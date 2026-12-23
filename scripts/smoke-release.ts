@@ -10,7 +10,7 @@ interface BrowserHandle {
   stop(): Promise<void>;
 }
 
-export interface SmokeOptions {
+export interface SmokeOptions<Browser extends BrowserHandle = BrowserHandle> {
   archive: string;
   directory: string;
   profile: string;
@@ -20,14 +20,14 @@ export interface SmokeOptions {
   browserExecutable: string;
   headless: boolean;
   timeoutMs: number;
-  launchBrowser(args: string[], env: NodeJS.ProcessEnv): Promise<BrowserHandle>;
+  launchBrowser(args: string[], env: NodeJS.ProcessEnv): Promise<Browser>;
 }
 
 const readyLine = /^Extension ready (\{.*\})$/m;
 
 // Installs a release into a throwaway profile, loads its extension and waits for the Broker the
-// browser starts to report the extension's `ready` message.
-export async function smokeRelease(options: SmokeOptions) {
+// browser starts to report the extension's `ready` message. The caller stops the browser.
+export async function startRelease<Browser extends BrowserHandle>(options: SmokeOptions<Browser>) {
   await mkdir(join(options.directory, 'checkout'), { recursive: true });
   const install = await runInstall(['--home', options.home, '--host-dir', options.hostDir, '--browser', 'chrome'], {
     platform: process.platform === 'darwin' ? 'darwin' : 'linux',
@@ -52,12 +52,19 @@ export async function smokeRelease(options: SmokeOptions) {
     for (;;) {
       signal.throwIfAborted();
       const match = (await readFile(log, 'utf8').catch(() => '')).match(readyLine);
-      if (match) return { extensionId: id, ready: JSON.parse(match[1]) as { t: string; layout: string; extensionVersion: string; protocol: number } };
+      if (match) return { browser, extensionId: id, ready: JSON.parse(match[1]) as { t: string; layout: string; extensionVersion: string; protocol: number } };
       await delay(50, undefined, { signal });
     }
-  } finally {
+  } catch (error) {
     await browser.stop();
+    throw error;
   }
+}
+
+export async function smokeRelease(options: SmokeOptions) {
+  const { browser, ...result } = await startRelease(options);
+  await browser.stop();
+  return result;
 }
 
 // Command line: smoke-release.mjs <tarball>

@@ -59,8 +59,15 @@ test('a manual script prints each expectation and records a verdict for each poi
 });
 
 test('one failed point fails the evidence, and the other points are still judged', async (t) => {
-  const { run, evidence } = operator(t, ['n', 'y']);
+  const seen: string[] = [];
+  const { run, evidence } = operator(t, ['n', 'y'], {
+    async run({ check, tested }) {
+      tested({ browserVersion: 'Chrome/150.0.1.2' });
+      seen.push(await check('Edge light'), await check('Dock'));
+    },
+  });
   assert.equal(await run(), 'fail');
+  assert.deepEqual(seen, ['fail', 'pass'], 'The script should learn each verdict');
   assert.equal(evidence().verdict, 'fail');
   assert.deepEqual(evidence().measurements, { 'Edge light': 'fail', Dock: 'pass' });
 });
