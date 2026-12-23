@@ -35,10 +35,14 @@ const { measurements, browserVersion } = await withHarness({}, async (harness) =
     /** Calls a tool as an MCP client and returns its time and reply. A tool error ends the benchmark. */
     async function timed(tool: string, args: Record<string, unknown> = {}) {
       const start = performance.now();
-      const reply = await harness.callToolReply(0, tool, args);
-      const ms = performance.now() - start;
-      content(reply);
-      return { ms, reply };
+      try {
+        const reply = await harness.callToolReply(0, tool, args);
+        const ms = performance.now() - start;
+        content(reply);
+        return { ms, reply };
+      } catch (cause) {
+        throw new Error(`${tool} ${JSON.stringify(args)} failed after ${Math.round(performance.now() - start)} ms`, { cause });
+      }
     }
     const onTab = (tool: string, args: Record<string, unknown> = {}) => timed(`browser_${tool}`, { tabId, ...args });
     const click = (target: string) => onTab('click', { target, button: 'left', clickCount: 1 });
