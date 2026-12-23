@@ -341,8 +341,9 @@ export async function startBroker(options: BrokerOptions = {}): Promise<{ close(
   token = loadToken(paths.home);
   tokenBytes = Buffer.from(token);
   minimum = minimumProtocol(paths.home);
-  await focusGuard?.repair();
   const serving = await listenPrivately(server, paths, shutdown.signal);
+  // Another Broker that serves may have changed the setting just now.
+  if (serving) await focusGuard?.repair();
   if (shutdown.signal.aborted) {
     if (server.listening) server.close();
     return { close: stop };

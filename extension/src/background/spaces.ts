@@ -279,6 +279,7 @@ export class SpaceRegistry {
     const existing = this.restoring.get(id);
     if (existing) return existing;
     const opening = (async () => {
+      if (!focused) await focusClient.quietBeforeWindow();
       const created = chrome.windows.create({ url: 'about:blank', focused, type: 'normal' }).then((window) => {
         if (window?.id === undefined) throw failure('INTERNAL', 'Chrome did not return the restored Space window.');
         const windowId = window.id;

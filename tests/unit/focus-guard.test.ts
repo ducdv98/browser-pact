@@ -31,9 +31,11 @@ async function fixture(t: TestContext, runtime: {
   mkdirSync(join(home, 'run'), { mode: 0o700 });
   const settings = { current: runtime.initial ?? 'smart' };
   const commands: string[][] = [];
-  const create = () => createFocusGuard({
-    home, platform: runtime.platform ?? 'linux', enabled: runtime.enabled ?? true, now: Date.now,
-    env: { XDG_SESSION_TYPE: runtime.session ?? 'wayland', XDG_CURRENT_DESKTOP: runtime.desktop ?? 'GNOME' },
+  /** A set of this value fails, before or after the setting changed. */
+  const fault: { value?: string; applied?: boolean } = {};
+  const create = (changes: typeof runtime = {}) => createFocusGuard({
+    home, platform: runtime.platform ?? 'linux', enabled: changes.enabled ?? runtime.enabled ?? true, now: Date.now,
+    env: { XDG_SESSION_TYPE: changes.session ?? runtime.session ?? 'wayland', XDG_CURRENT_DESKTOP: runtime.desktop ?? 'GNOME' },
     async run(command, args) {
       commands.push([command, ...args]);
       assert.equal(command, 'gsettings');
@@ -47,13 +49,15 @@ async function fixture(t: TestContext, runtime: {
         assert.equal(statSync(record).mode & 0o777, 0o600);
         assert.equal(JSON.parse(readFileSync(record, 'utf8')).original, 'smart');
       }
-      settings.current = args[3];
+      const failed = fault.value === args[3];
+      if (!failed || fault.applied) settings.current = args[3];
+      if (failed) throw new Error('gsettings failed');
       return '';
     },
   });
   const guard = create();
   return {
-    guard, create, settings, record, commands,
+    guard, create, settings, record, commands, fault,
     async advance(ms: number) {
       t.mock.timers.tick(ms);
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -122,6 +126,54 @@ test('restores an interrupted lease on Broker restart, and restores promptly on 
   await guard.close();
 });
 
+for (const [name, changes] of [['turned off', { enabled: false }], ['in an X11 session', { session: 'x11' }]] as const) {
+  test(`a guard that is ${name} still undoes the change of a crashed Broker, and nothing else`, async (t) => {
+    const { guard, create, settings, record, commands } = await fixture(t);
+    await guard.quiet({ id: 1, ms: 1_000 });
+    const restarted = create(changes);
+    await restarted.repair();
+    assert.equal(settings.current, 'smart');
+    assert.equal(existsSync(record), false);
+    commands.length = 0;
+    await restarted.repair();
+    assert.deepEqual(commands, []);
+  });
+}
+
+test('a repair that fails is tried again at the next Broker start', async (t) => {
+  const { guard, create, settings, record, fault } = await fixture(t);
+  await guard.quiet({ id: 1, ms: 1_000 });
+  fault.value = 'smart';
+  await create().repair();
+  assert.equal(settings.current, 'strict');
+  assert.equal(existsSync(record), true);
+  delete fault.value;
+  await create().repair();
+  assert.equal(settings.current, 'smart');
+  assert.equal(existsSync(record), false);
+});
+
+test('a restore that fails is made good by the next lease', async (t) => {
+  const { guard, settings, record, fault } = await fixture(t);
+  await guard.quiet({ id: 1, ms: 1_000 });
+  fault.value = 'smart';
+  await guard.release(1);
+  assert.equal(settings.current, 'strict');
+  delete fault.value;
+  assert.equal(await guard.quiet({ id: 2, ms: 1_000 }), true);
+  await guard.release(2);
+  assert.equal(settings.current, 'smart');
+  assert.equal(existsSync(record), false);
+});
+
+test('a change that takes effect but reports an error is undone', async (t) => {
+  const { guard, settings, record, fault } = await fixture(t);
+  Object.assign(fault, { value: 'strict', applied: true });
+  assert.equal(await guard.quiet({ id: 1, ms: 1_000 }), false);
+  assert.equal(settings.current, 'smart');
+  assert.equal(existsSync(record), false);
+});
+
 test('leaves an already strict setting alone', async (t) => {
   const { guard, settings, commands, record } = await fixture(t, { initial: 'strict' });
   assert.equal(await guard.quiet({ id: 1, ms: 1_000 }), true);
@@ -176,4 +228,93 @@ test('only the extension link can ask the Broker for a quiet lease', async (t) =
   extension.send({ t: 'quiet', id: 2, ms: 1_000 });
   assert.deepEqual(await within(quietDone.promise, 'quiet lease reply'), { t: 'quietDone', id: 2, ok: true });
   assert.equal(settings.current, 'strict');
+});
+
+/** The extension's side, with a Broker that answers as the test says and a compositor that refuses the focus. */
+async function client(t: TestContext) {
+  const { createFocusClient } = await import('../../extension/src/background/focus-client.ts');
+  const originalChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = originalChrome; });
+  let activations = 0;
+  globalThis.chrome = { windows: { update: async () => { activations++; return { focused: false }; } } } as never;
+  const asked: number[] = [];
+  const focus = createFocusClient();
+  focus.configure({ focusGuard: true, display: 'wayland' }, (message) => {
+    if (message.t === 'quiet') asked.push(message.id);
+  });
+  return { focus, asked, activations: () => activations };
+}
+
+test('windows still open quietly after the compositor refused to activate one twice', async (t) => {
+  const { focus, asked, activations } = await client(t);
+  for (let press = 0; press < 3; press++) await focus.activateBeforePress(1);
+  assert.equal(activations(), 2);
+  const opening = focus.quietBeforeWindow();
+  assert.equal(asked.length, 1);
+  focus.quietDone(asked[0], true);
+  await opening;
+});
+
+test('two refused leases in a row stop the requests; windows that wait for one another do not', async (t) => {
+  const { focus, asked } = await client(t);
+  const answer = async (...answers: boolean[]) => {
+    const first = asked.length;
+    const opening = answers.map(() => focus.quietBeforeWindow());
+    assert.equal(asked.length, first + answers.length);
+    for (const [index, ok] of answers.entries()) {
+      focus.quietDone(asked[first + index], ok);
+      await opening[index];
+    }
+  };
+  await answer(true, false, false, false);
+  await answer(true);
+  await answer(false);
+  await answer(true);
+  await answer(false);
+  await answer(false);
+  await focus.quietBeforeWindow();
+  assert.equal(asked.length, 9);
+});
+
+test('a request that loses the turn to another waits again and never says yes or no while the setting is open', async (t) => {
+  const { guard, settings } = await fixture(t);
+  await guard.quiet({ id: 1, ms: 1_000 });
+  const answers: string[] = [];
+  const waiting = [2, 3].map((id) => guard.quiet({ id, ms: 1_000 }).then((ok) => { answers.push(`${id} ${ok} ${settings.current}`); }));
+  await guard.release(1);
+  await waiting[0];
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(answers, ['2 true strict']);
+  await guard.release(2);
+  await waiting[1];
+  assert.deepEqual(answers, ['2 true strict', '3 true strict']);
+  await guard.release(3);
+  assert.equal(settings.current, 'smart');
+});
+
+test('a lease that fails lets the next one try at once', async (t) => {
+  const { guard, fault } = await fixture(t);
+  fault.value = 'strict';
+  const first = guard.quiet({ id: 1, ms: 1_000 });
+  const second = guard.quiet({ id: 2, ms: 1_000 });
+  assert.equal(await first, false);
+  assert.equal(await second, false);
+});
+
+test('a second Broker leaves the setting to the one that serves', async (t) => {
+  const { temporaryHome } = await import('./broker-wire.ts');
+  const { fakeExtension } = await import('./g5-broker.ts');
+  const { startBroker } = await import('../../broker/broker.ts');
+  const state = temporaryHome(t);
+  let repairs = 0;
+  const start = () => startBroker({
+    home: state.home, native: fakeExtension().native as never,
+    focusGuard: { available: true, repair: async () => { repairs++; }, close: async () => {} } as never,
+  });
+  const serving = await start();
+  state.defer(() => serving.close());
+  assert.equal(repairs, 1);
+  const second = await start();
+  state.defer(() => second.close());
+  assert.equal(repairs, 1);
 });
