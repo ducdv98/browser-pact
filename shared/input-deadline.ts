@@ -1,7 +1,6 @@
 import type { ErrorCode, JsonObject } from './protocol.ts';
 
 export const PERMIT_LIFETIME_MS = 1_500;
-export const CLEANUP_PERMIT_LIFETIME_MS = 500;
 export const MIN_PERMIT_LEFT_MS = 100;
 export const PERMIT_REASK_MS = 400;
 export const PERMIT_ASK_TOTAL_MS = 3_000;
@@ -27,11 +26,19 @@ export function permitHasTime(expiresAt: number, now: number): boolean {
   return expiresAt - now >= MIN_PERMIT_LEFT_MS;
 }
 
+/** How long to wait for an answer that has been asked for since `askedMs`, or 0 when there is no time to ask. */
+export function askTimeoutMs(askedMs: number, timeoutMs: number, remainingMs: number): number {
+  if (askedMs > 0 && askedMs + timeoutMs > PERMIT_ASK_TOTAL_MS) return 0;
+  return Math.max(0, Math.min(timeoutMs, remainingMs));
+}
+
 export interface InputProgress {
   dispatched: number;
   confirmed: number;
   total: number;
   expired?: boolean;
+  /** Set once all input arrived and only cleanup remains. */
+  receipt?: { dispatched: number; kind: 'pointer' | 'html5' };
   error?: { code: ErrorCode; message: string };
 }
 
@@ -56,7 +63,10 @@ export function inputOutcome(progress: InputProgress): InputOutcome {
       return { ok: false, error: interrupted(progress, `The session ended (${error.code}).`) };
     }
     // TIMEOUT tells the Agent that nothing reached the page.
-    if (dispatched > 0 && error.code === 'TIMEOUT') return { ok: false, error: interrupted(progress, error.message) };
+    if (error.code === 'TIMEOUT') {
+      if (dispatched > 0) return { ok: false, error: interrupted(progress, error.message) };
+      return { ok: false, error: { code: 'TIMEOUT', message: `${error.message} Nothing was dispatched. It is safe to retry.`, data: { dispatched } } };
+    }
     return { ok: false, error: { code: error.code, message: error.message, data: { dispatched } } };
   }
   if (progress.confirmed >= progress.total && dispatched >= progress.total) return { ok: true };

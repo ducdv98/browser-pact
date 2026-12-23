@@ -473,7 +473,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
   handle(definition('browser_drag'), async (args) => runAction(args, async () => {
     // Bringing the drop target into view can scroll the source, so the source is resolved again afterwards.
     await engine.resolve(args.tabId, args.from);
-    const to = await engine.resolve(args.tabId, args.to, { force: true });
+    const to = await engine.resolve(args.tabId, args.to, { force: true, dropTarget: true });
     const from = await engine.resolve(args.tabId, args.from);
     if (from.sessionId || to.sessionId) {
       fail('ELEMENT_NOT_ACTIONABLE', 'Drag events cannot reach a cross-site iframe, so this drag was not started. Use browser_evaluate or click-based controls inside that frame.');

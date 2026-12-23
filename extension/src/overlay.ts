@@ -29,6 +29,7 @@ const gate = createGate({
   overDock: (x, y) => dock?.element.contains(shadow.elementFromPoint(x, y)) ?? false,
   reply: (id, result) => send({ type: 'gate-reply', id, result }),
   claim: (nonce) => send({ type: 'claimed', nonce }),
+  humanButton: () => send({ type: 'human-button' }),
 });
 const dock = topFrame ? createDock(send, gate.isAgentInput, () => gate.armed) : undefined;
 if (dock) shadow.append(dock.element);

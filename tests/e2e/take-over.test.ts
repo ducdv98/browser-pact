@@ -264,6 +264,47 @@ test('an action that ended does not hold up the next one', async () => {
   });
 });
 
+test('an action whose input all arrived succeeds although Chrome never answers its cleanup', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, action } = await openPage(harness, 'Slow cleanup', `${harness.urls.main}/input.html`);
+    const worker = await extensionWorker(harness);
+    await action('hover', { target: '#human' });
+    // The move is answered shortly before the deadline of 10 s, and the queue ends the action 3 s after it.
+    await worker.evaluate(`{
+      const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+      let moved = false;
+      chrome.debugger.sendCommand = async (target, method, params) => {
+        const result = await send(target, method, params);
+        if (moved && method === 'Input.setIgnoreInputEvents') return new Promise(() => {});
+        if (params?.type === 'mouseMoved') {
+          moved = true;
+          await new Promise((resolve) => setTimeout(resolve, 9_000));
+        }
+        return result;
+      };
+    }`);
+    await action('hover', { target: '#agent' });
+    assert.equal(await page.evaluate("document.querySelector('#agent').matches(':hover')"), true);
+  });
+});
+
+test('an action that Chrome held up before any input went out is safe to retry', async () => {
+  await withHarness({}, async (harness) => {
+    const { call } = await openPage(harness, 'Nothing sent', `${harness.urls.main}/input.html`);
+    const worker = await extensionWorker(harness);
+    await worker.evaluate(`{
+      const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+      let lost = false;
+      chrome.debugger.sendCommand = (target, method, params) => {
+        if (lost || method !== 'Input.setIgnoreInputEvents') return send(target, method, params);
+        lost = true;
+        return new Promise(() => {});
+      };
+    }`);
+    assert.match(expectToolError(await call('click', { target: '#human' }), 'TIMEOUT'), /safe to retry/i);
+  });
+});
+
 test('input that Chrome never answers does not hold up the next action', async () => {
   await withHarness({}, async (harness) => {
     const { page, call } = await openPage(harness, 'Lost answer', `${harness.urls.main}/input.html`);
@@ -278,7 +319,8 @@ test('input that Chrome never answers does not hold up the next action', async (
       };
     }`);
     const first = await call('click', { target: '#human' });
-    assert.equal(typeof first, 'string', `The first click should fail: ${JSON.stringify(first)}`);
+    // TIMEOUT would promise the Agent that the page got nothing: the move and the press went out.
+    assert.match(expectToolError(first, 'INPUT_INTERRUPTED'), /2 of 3 input step.*check the page/i);
     toolResult(await call('click', { target: '#human' }));
     assert.equal(await page.evaluate("observed.mouse.filter(({ type, id }) => type === 'click' && id === 'human').length"), 1);
   });

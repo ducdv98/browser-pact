@@ -635,10 +635,16 @@ export class DebuggerSessions {
     }
   }
 
-  /** Undoes a gate change after an action. A detach undoes it too, so this never attaches again. */
-  async undoGate(tab: SpaceTab, method: string, params: JsonObject, signal: AbortSignal) {
+  /** Stands for the tab's debugger attachment; another attachment gives another value. */
+  attachment(tab: SpaceTab): object | undefined {
     const session = this.sessions.get(tab.tabId);
-    if (!session || session.tab !== tab) return;
+    return session?.tab === tab ? session.controller : undefined;
+  }
+
+  /** Undoes a gate change after an action. A detach undoes it too, so this never uses another attachment. */
+  async undoGate(tab: SpaceTab, attachment: object | undefined, method: string, params: JsonObject, signal: AbortSignal) {
+    const session = this.sessions.get(tab.tabId);
+    if (!session || session.controller !== attachment) return;
     await interruptible(session.ready, signal);
     await interruptible(this.send(session, method, params), signal);
   }
