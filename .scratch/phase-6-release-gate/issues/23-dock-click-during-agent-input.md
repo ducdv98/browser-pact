@@ -88,7 +88,7 @@ Median of 8 actions in ms, now and before this ticket, on the same machine: drag
 ## Decisions for the owner to review
 
 - **The native gate is open between two steps**, where it was closed. Alternative: closed, with a pause when the mouse nears the Dock, which cannot see the mouse come. Undo: the `gap` reason in `input-gate.ts`.
-- **The test "cleanup after Take over does not open the input gate of the next action" expects 162 changes of the gate, not 82**, because the gate now also opens between steps and before the first. It still demands that they alternate exactly, so a stray opening fails it.
+- **The test "cleanup after Take over does not open the input gate of the next action" was changed.** It expected exactly 82 changes of the gate. The gate now also opens between steps, on its page at most every 100 ms, so the number depends on the time. The test now demands at least 82 changes that alternate without exception, the first a closing and the last an opening. A stray opening still breaks it: tried with one added opening.
 - **For 1 s after a key of the Person the gate closes around permits again**, also with the mouse on the Dock. A click in that second can be lost. Alternative: keep it open, and accept that the same key at the same moment passes for the Agent's more easily. Undo: `TYPING_MS` in `overlay-channel.ts`.
 - **A drag waits up to 1 s before its press** for a mouse that has just come to the Dock or is still moving. A Person who keeps the mouse moving over the page makes each drag up to 1 s slower.
 - **The page does not see the Person's mouse on the Dock while an action runs.** Before, it could.
