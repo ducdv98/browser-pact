@@ -1092,7 +1092,7 @@ On GNOME’s mutter with its default `focus-new-windows 'smart'`, every new wind
 
 ### Focus during the Agent’s input (Linux)
 
-The Agent’s clicks, typing, drags and native selects work in a window without the focus: focus emulation gives the page what it needs. But Chrome on Linux, since version 151, gives its window the focus at each mouse press or touch in the page, also at one sent through the debugger. Nothing that an extension can set turns this off. Keys, moves and releases do not do it.
+The Agent’s clicks, typing, drags and native selects work in a window without the focus: focus emulation gives the page what it needs. But Chrome on Linux, since version 150, gives its window the focus at each mouse press or touch in the page, also at one sent through the debugger. Nothing that an extension can set turns this off. Keys, moves and releases do not do it.
 
 - **Another window of the same browser (X11 and Wayland):** before each press the extension notes which window has the focus. If the Space window has it within 250 ms after the press, the extension returns it, and asks again for up to 1 s if the compositor refuses. The focus is away for about 25 ms at each press, and a key pressed in that moment is lost. It does not reach the page of the Agent. The focus is not returned after Take over, when it went to a third window, or when a tool or the Overview moved it to the Space on purpose.
 - **Another program on GNOME Wayland:** mutter refuses Chrome’s request. The Person keeps the focus and loses no key.

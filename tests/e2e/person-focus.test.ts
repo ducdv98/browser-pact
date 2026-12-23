@@ -126,7 +126,7 @@ test('a Person who types in another program while the Agent works loses no lette
     await person.allArrive('Before the Agent works');
     await agentWork(harness, (_name, action) => person.during(action));
     await delay(300);
-    // On X11 the window manager follows Chrome, which asks for the focus at each press since 151.
+    // On X11 the window manager follows Chrome, which asks for the focus at each press since 150.
     if (platform === 'x11') t.diagnostic(`${await person.lost()} letters were lost`);
     else assert.equal(await person.lost(), 0);
   });

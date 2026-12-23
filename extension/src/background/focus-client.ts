@@ -3,7 +3,7 @@ import type { ExtensionToBroker, InputStep } from '../../../shared/protocol.ts';
 const LEASE_MS = 1_000;
 const WAIT_MS = 1_500;
 const MAX_REFUSALS = 2;
-// Chrome on Linux (since 151) gives its window the focus at each press in it, also at an Agent's.
+// Chrome on Linux (since 150) gives its window the focus at each press in it, also at an Agent's.
 // How long after a press that can still happen, and how long to try to give the focus back.
 const RAISE_MS = 250;
 const GIVE_BACK_MS = 1_000;

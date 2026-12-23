@@ -162,7 +162,7 @@ Your logs, reports, recordings, captures and settings stay in `~/.browser-pact`,
 - browser-pact removes the parts of other extensions that show inside a Space page, such as password manager menus, because Chrome does not allow debugging next to them.
 - After the browser restarts, a Space comes back only when you restore it or the same Agent session reconnects. Reports and recordings in progress end. History and half-filled forms are lost, and a Space that you do not reopen is forgotten after 7 days.
 - Some embedded pages are out of reach: a frame from another site inside a frame that is itself from another site, and clicks in frames shown in 3D. Some drags between a page and a frame from another site do not work.
-- On Linux, Chrome 151 and later brings the Agent's window to the front at each click. If you type in another window of the same browser, you get the focus back at once, but a letter typed in that moment can be lost. If you type in another program on X11, the Agent's window keeps the focus; on GNOME Wayland your program keeps it.
+- On Linux, Chrome 150 and later brings the Agent's window to the front at each click. If you type in another window of the same browser, you get the focus back at once, but a letter typed in that moment can be lost. If you type in another program on X11, the Agent's window keeps the focus; on GNOME Wayland your program keeps it.
 - On Wayland, a recording of a Space hidden behind another window has few frames.
 - Saving a recording as MP4 or GIF needs ffmpeg. The HTML format does not.
 - One browser at a time can serve Agents: the first one you started.
