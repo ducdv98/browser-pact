@@ -145,8 +145,8 @@ Create tests first, then build until they pass. A test is never loosened to get 
 | Layer | What | How we use it |
 | --- | --- | --- |
 | Typecheck | `tsc -p tsconfig.json` (TypeScript 7) | Required on every PR |
-| Unit | 54 files, `node --test tests/unit/*.test.ts`, under a minute | Written first from the spec; every PR |
-| End to end | 36 files, real Chrome with a temporary profile, the extension loaded, the real broker and MCP server; human input simulated as trusted events | Written first from the spec; run per area locally, full suite in CI |
+| Unit | 55 files, `node --test tests/unit/*.test.ts`, under a minute | Written first from the spec; every PR |
+| End to end | 37 files, real Chrome with a temporary profile, the extension loaded, the real broker and MCP server; human input simulated as trusted events | Written first from the spec; run per area locally, full suite in CI |
 | Manual | 7 `*.manual.ts` scripts (demo video, visual, Claude Code session, site) | Run before releases on macOS |
 | Benchmark | `bench/agent.ts`, `bench/run.ts` against the quiz site | Check the bench |
 
