@@ -146,6 +146,7 @@ export const e2eAreas: Record<string, readonly string[]> = {
     'demo-video',
     'phase-four-connection-loss',
     'record',
+    'record-first-frame',
     'record-start-restart',
     'report',
   ],
