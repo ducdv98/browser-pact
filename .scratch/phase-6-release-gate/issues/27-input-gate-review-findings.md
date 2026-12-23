@@ -14,6 +14,9 @@
 - [ ] **A closed tab or Stop hides the count** (`tab-ops.ts:103` and `:186`): after a press, the raw `TAB_CLOSED` or Stop error reaches the Agent without saying that input went out
 - [ ] **Tests that can pass without their fix:** the silent press document in `human-input-race:146` and `iframes:218`; the Dock click in `dock-persistence:133`, which passes if nothing is sent; the held button in `take-over:316`, whose hook swallows the press
 - [ ] **A test with 0.4 s to spare:** the late step in `input-deadline:122` uses 1.6 s of a wait of 2 s
+- [ ] **A Person's mouse move cuts an Agent's pointer drag, and the Agent is told that it worked.** Reproduced in the review of ticket 23, on the code before it too: with one short move of the Person, 34 of 60 drags on an element with `setPointerCapture` and 53 of 60 on a slider were cut, and each was reported as done
+- [ ] **The page can see the Person's mouse through `:hover` during a pointer action.** Reproduced: `:hover` was true in 158 of 237 samples during the action, and never between actions. Fix it, or name it as a limit in the Technical specification
+- [ ] **A frame written with `document.open()`:** a Person's clicks reached the page there during a pointer action, 2 to 4 of 20 before ticket 23. That ticket has to close it; check here that nothing is left
 - [ ] The input-isolation test passes unchanged
 
 **Not part of it:**
