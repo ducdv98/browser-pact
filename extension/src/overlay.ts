@@ -135,7 +135,7 @@ function filterInput(event: Event) {
   }
   // The Dock refuses the Agent's press, and the release that Chrome gets afterwards has no permit.
   const agentClick = event instanceof PointerEvent && agentPointers.has(event.pointerId);
-  const agentPoint = gate.isAgentInput(event) || (dockPointer?.atAgentPoint(event, gate.armed) ?? false);
+  const agentPoint = gate.isAgentInput(event) || (dockPointer ? dockPointer.atAgentPoint(event, gate.armed) : gate.atAgentPlace(event));
   const agentInput = agentPoint || agentClick;
   // The Agent and the Person share one mouse pointer, so a move after the Agent's press can be the Person's.
   if (event instanceof MouseEvent && !(event.type === 'pointermove' ? agentPoint : agentInput) && !fromTouch(event)) {

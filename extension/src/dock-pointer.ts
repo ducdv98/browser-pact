@@ -3,6 +3,8 @@ import type { AgentPoint, DockPointer } from './overlay-messages.ts';
 interface Point { x: number; y: number }
 
 const TOLERANCE = 1.5;
+/** How many places of the Agent's pointer count as its own. */
+const AGENT_POINTS = 5;
 const BOUNDARY = /^(pointer|mouse)(over|out|enter|leave)$/;
 
 /**
@@ -20,9 +22,8 @@ export function createDockPointer(options: {
   let last: Point | undefined;
   /** When the Person's mouse was seen last (ms since 1970). */
   let lastAt = 0;
-  let agent: Point | undefined;
-  /** Where the Agent's pointer is until its next step reaches Chrome. */
-  let agentBefore: Point | undefined;
+  /** Where the Agent's pointer goes and where it was before that, the newest first. */
+  let agent: Point[] = [];
   let over = false;
   let pressed: Element | null = null;
   let reported: DockPointer = { over: false, pressed: false };
@@ -35,15 +36,14 @@ export function createDockPointer(options: {
   }
 
   /**
-   * Whether the event is at the place of the Agent's pointer and can be its. Chrome also sends an event for what comes
-   * or goes under the pointer where it was last, long after the Agent's action. Other events are the Person's then.
+   * Whether the event is at a place of the Agent's pointer and can be its. A busy page handles a move when the Agent is
+   * some steps further. Chrome also sends an event for what comes or goes under the pointer where it was last, long
+   * after the Agent's action. Other events are the Person's then.
    */
   function atAgentPoint(event: Event, acting: boolean) {
     if (!(event instanceof MouseEvent)) return false;
-    const boundary = BOUNDARY.test(event.type);
-    const at = (point: Point | undefined) => point !== undefined
-      && Math.abs(event.clientX - point.x) <= TOLERANCE && Math.abs(event.clientY - point.y) <= TOLERANCE;
-    return ((acting || boundary) && at(agent)) || (boundary && at(agentBefore));
+    return (acting || BOUNDARY.test(event.type)) && agent.some((point) => (
+      Math.abs(event.clientX - point.x) <= TOLERANCE && Math.abs(event.clientY - point.y) <= TOLERANCE));
   }
 
   /** Looks again after the Dock moved or changed under a mouse that did not. */
@@ -57,8 +57,7 @@ export function createDockPointer(options: {
     atAgentPoint,
     /** The Agent's pointer is going there. */
     setAgentPoint(point: AgentPoint) {
-      agentBefore = agent;
-      agent = point;
+      agent = [point, ...agent.slice(0, AGENT_POINTS - 1)];
     },
     /** The Person's mouse was in a frame of the page at that time. */
     leave(at: number) {
@@ -68,7 +67,7 @@ export function createDockPointer(options: {
     },
     /** The document no longer has a Dock or a worker to tell. */
     reset() {
-      agent = agentBefore = undefined;
+      agent = [];
       over = false;
       pressed = null;
       reported = { over: false, pressed: false };
@@ -76,7 +75,7 @@ export function createDockPointer(options: {
     /** Takes a trusted mouse event that is not the Agent's. */
     track(event: MouseEvent, acting: boolean) {
       // The pointer is where the Person has it now.
-      if (event.type === 'pointermove' && !acting) agent = agentBefore = undefined;
+      if (event.type === 'pointermove' && !acting) agent = [];
       lastAt = performance.timeOrigin + event.timeStamp;
       if (document.pointerLockElement) {
         // A locked pointer has no place of its own.

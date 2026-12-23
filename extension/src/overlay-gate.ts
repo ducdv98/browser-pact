@@ -312,6 +312,16 @@ export function createGate(options: {
     };
   }
 
+  /** The last places of the Agent's pointer in this document, the newest first. */
+  let places: { x: number; y: number }[] = [];
+  /**
+   * Whether a mouse event of an action is at one of them. A busy page can handle a move of the Agent when its permit has
+   * ended. The Shield refuses that move, but it is not the Person's mouse.
+   */
+  function atAgentPlace(event: Event) {
+    return armed && event instanceof MouseEvent && places.some(({ x, y }) => near(event.clientX, x) && near(event.clientY, y));
+  }
+
   /** Where the Agent's pointer is, in the top document. */
   let agentPoint: AgentPoint | undefined;
 
@@ -349,6 +359,7 @@ export function createGate(options: {
       case 'gate-permit':
         permit = { ...message.permit, from: performance.now(), until: performance.now() + message.permit.lifetimeMs };
         if (message.permit.kind === 'drag') dragPoint = { x: message.permit.x, y: message.permit.y };
+        if (message.permit.kind === 'mouse' && message.permit.x !== undefined && message.permit.y !== undefined) places = [{ x: message.permit.x, y: message.permit.y }, ...places.slice(0, 4)];
         taken.clear();
         saw = 0; seenSinceArm = 0; admitted = false; refusedLate = false; clicked = false;
         if (message.permit.press === 'down') { humanButtons = 0; humanMoved = false; dragPress = undefined; pressTarget = undefined; releaseTarget = undefined; }
@@ -387,7 +398,7 @@ export function createGate(options: {
 
   return {
     setAgentPoint(point: AgentPoint) { agentPoint = point; },
-    admits, handle, isAgentInput, notePerson,
+    admits, handle, isAgentInput, atAgentPlace, notePerson,
     get armed() { return armed; },
     get touching() { return permit?.kind === 'touch'; },
     lateOverlay,

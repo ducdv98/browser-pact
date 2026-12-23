@@ -52,6 +52,8 @@ const MOUSE_REST_MS = 100;
 const PAINTED_GAP_MS = 100;
 /** A moving mouse sends at least one event in this time. */
 const MOUSE_EVENT_MS = 16;
+/** A gap follows a moving mouse until it has been still for this long: a hand halts on its way, and a busy page reports late. */
+const FOLLOW_REST_MS = 200;
 /** How long the gaps of one action stay open, in all, for a mouse that moves. */
 const MOUSE_FOLLOW_MS = 1_000;
 const DRAG_MARK = 'application/x-browser-pact-drag';
@@ -247,7 +249,7 @@ export class InputGate {
     const atDock = () => this.channel.dock(tabId).over && !nativeDrag();
     let dockChanged = Promise.withResolvers<void>();
     let followed = 0;
-    let gapAt = performance.now() - MOUSE_REST_MS;
+    let gapAt = performance.now() - FOLLOW_REST_MS;
     const pause = () => new Promise((resolve) => setTimeout(resolve, MOUSE_EVENT_MS));
     /**
      * Keeps a gap open while the Person's mouse moves. It could reach the Dock and stop before the next gap. A step can
@@ -259,7 +261,7 @@ export class InputGate {
       gapAt = performance.now();
       const from = performance.now();
       const before = followed;
-      while (followed < MOUSE_FOLLOW_MS && performance.now() - Math.max(seenAt, this.channel.dock(tabId).movedAt) < MOUSE_REST_MS
+      while (followed < MOUSE_FOLLOW_MS && performance.now() - Math.max(seenAt, this.channel.dock(tabId).movedAt) < FOLLOW_REST_MS
         && !atDock() && !this.channel.pressingBeside(tabId) && !unshielded.size && !signal.aborted && !deadline.expired) {
         await pause();
         followed = before + performance.now() - from;

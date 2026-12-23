@@ -87,7 +87,8 @@ What the overlay sees with the gate closed: nothing. A fast click without a move
 - A Person's mouse move between the Agent's press and the start of a native drag kept the drag from starting, and the Agent was told that it worked. It now gets `INPUT_INTERRUPTED` (`dock-click`: "a Person at the Dock during a drag leaves the Agent's drag whole").
 - A native drag could be reported as done although the page did not get the drop. It now gets `INPUT_INTERRUPTED` (`dock-click`: "a native drag keeps its gate closed until the drop, and tells when the page did not get the drop").
 - The page could see the Person's mouse on the Dock, and a wheel there scrolled it. Not any more while an action runs.
-
+- A move of the Agent that the page handled only after the next step had begun was taken for the Person's mouse. The overlay then thought that this mouse had left the Dock, the gate closed, and the click was lost. The overlay now knows the last five places of the Agent's pointer, in frames too.
+- A frame that navigated during an action kept the gate closed for the rest of it. It now opens again when the overlay of the new document answers.
 - With the gate open between steps, a flood of clicks on the page reached the overlay and cost the Agent its next step: `acceptance` failed in 3 of 5 runs ("The page did not answer the overlay request"), without a click on the page. For 150 ms after a press beside the Dock the gate now stays closed between steps, and the overlay does no hit test for places outside the Dock's box.
 
 ## Cost
