@@ -25,19 +25,18 @@ The dispatch and the comparison are built and tested, but nothing has run on the
 
 ## Use
 
-A dispatch of the CI workflow with `run=benchmark` runs only the typecheck and the benchmark. The branch must be pushed, and must not move between the runs. `gh workflow run` prints nothing useful to a script, so the runs are found by their commit.
+A dispatch of the CI workflow with `run=benchmark` runs the `typecheck (ubuntu-24.04)` job, with its checks of generated files, and then the benchmark, and no tests. The branch must be pushed, and must not move between the runs. `gh workflow run` prints the address of the run it started when its output is captured (gh 2.100); the comparison refuses fewer than three runs.
 
 ```sh
 BRANCH=phase-6-ci-fixes
-COMMIT=$(git ls-remote origin "refs/heads/$BRANCH" | cut -f1)
-for n in 1 2 3; do gh workflow run ci.yml --ref "$BRANCH" -f run=benchmark; done
-sleep 30
-
 OUT=$(mktemp -d)
-IDS=$(gh run list --workflow ci.yml --commit "$COMMIT" --event workflow_dispatch --json databaseId,displayTitle \
-  --jq '[.[] | select(.displayTitle == "Scripted benchmark")][:3][].databaseId')
-echo "$IDS"    # three ids; if not, wait and list again
-for id in $IDS; do
+
+RUNS=
+for n in 1 2 3; do
+  url=$(gh workflow run ci.yml --ref "$BRANCH" -f run=benchmark) && echo "$url" && RUNS="$RUNS ${url##*/}"
+done
+
+for id in $(echo $RUNS); do
   gh run watch "$id" --interval 30 > /dev/null
   gh run download "$id" --name benchmark-evidence-1 --dir "$OUT/$id"
 done

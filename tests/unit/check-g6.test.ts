@@ -352,12 +352,14 @@ test('check:g6 reads the hosted run, keeps results across document changes and e
   assert.equal(run('--run', '1').status, 0);
 
   // A dispatch of the benchmark is a run of the same workflow, but it tests nothing.
-  const benchmark = { ...listed, databaseId: 7, displayTitle: 'Scripted benchmark' };
+  const workflow = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const displayTitle = /^run-name: .+ && '(.+?)' /m.exec(workflow)![1];
+  const benchmark = { ...listed, databaseId: 7, displayTitle };
   setGh([benchmark, listed]);
   assert.equal(run().status, 0, 'The CI run behind a newer benchmark run counts');
   setGh([benchmark]);
   assert.match(run().output, /missing +unit-tests[^]*no finished full CI run/);
-  setGh([listed], false, { displayTitle: 'Scripted benchmark' });
+  setGh([listed], false, { displayTitle });
   assert.match(run('--run', '1').output, /missing +unit-tests[^]*run 1 is not a full CI run/);
 
   setGh([listed], true);

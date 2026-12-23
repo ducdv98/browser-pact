@@ -205,13 +205,13 @@ jobs:
         env:
           E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
           E2E_CHROME_NO_SANDBOX: '1'
-        run: bash scripts/e2e-display.sh "$E2E_DISPLAY_MODE" npm run benchmark
+        run: bash scripts/e2e-display.sh "$E2E_DISPLAY_MODE" npm run benchmark -- --out "$RUNNER_TEMP/benchmark"
       - name: Upload benchmark evidence
         if: ${{ !cancelled() && matrix.id == 'benchmark' }}
         uses: actions/upload-artifact@v7
         with:
           name: benchmark-evidence-${{ github.run_attempt }}
-          path: evidence/benchmark-scripted.json
+          path: ${{ runner.temp }}/benchmark/benchmark-scripted.json
           if-no-files-found: error
       - name: Run e2e files
         id: run

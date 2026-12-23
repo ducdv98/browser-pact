@@ -226,6 +226,21 @@ export function parseEvidence(name: string, value: unknown, privateWords: readon
   return { evidence: parsed.data };
 }
 
+/** Like parseEvidence(), for the text of an evidence file. */
+export function readEvidence(name: string, text: string, privateWords: readonly string[]): ReturnType<typeof parseEvidence> {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return { refused: 'is malformed: not JSON' };
+  }
+  // A repeated field would hide its first value from the checks of parseEvidence().
+  if (text.replace(/\s/g, '') !== JSON.stringify(value).replace(/\s/g, '')) {
+    return { refused: 'is malformed: repeated fields, or not as recordEvidence() writes it' };
+  }
+  return parseEvidence(name, value, privateWords);
+}
+
 /** Why a benchmark result does not count: it comes from another machine or browser. */
 export function benchmarkFailures({ platform, browserVersion }: Evidence) {
   const failures: string[] = [];
@@ -236,17 +251,7 @@ export function benchmarkFailures({ platform, browserVersion }: Evidence) {
 
 function judgeEvidence(id: string, text: string, sameCode: ReadonlySet<string>, privateWords: readonly string[]): CheckResult {
   const file = `evidence/${id}.json`;
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    return { id, verdict: 'fail', evidence: file, detail: 'is malformed: not JSON' };
-  }
-  // A repeated field would hide its first value from the checks below.
-  if (text.replace(/\s/g, '') !== JSON.stringify(value).replace(/\s/g, '')) {
-    return { id, verdict: 'fail', evidence: file, detail: 'is malformed: repeated fields, or not as recordEvidence() writes it' };
-  }
-  const { evidence, refused } = parseEvidence(id, value, privateWords);
+  const { evidence, refused } = readEvidence(id, text, privateWords);
   if (!evidence) return { id, verdict: 'fail', evidence: file, detail: refused };
   const { commit, platform, measurements, source } = evidence;
   const result = { id, evidence: `${file} (${source})` };

@@ -6,7 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { privateWords } from '../scripts/evidence.ts';
-import { benchmarkFailures, evidenceChecks, parseEvidence, requirementFailures } from '../scripts/g6-checks.ts';
+import { benchmarkFailures, evidenceChecks, readEvidence, requirementFailures } from '../scripts/g6-checks.ts';
 import type { Evidence } from '../scripts/g6-checks.ts';
 
 const item = 'benchmark-scripted';
@@ -33,8 +33,8 @@ export function compareRuns(runs: readonly Evidence[]) {
       if (typeof measured !== 'object') throw new Error(`${source} has no median of ${name}`);
       return measured.median;
     });
-    // Medians are whole microseconds, and whole numbers keep a difference of exactly 10% exact.
-    const microseconds = medians.map((ms) => Math.round(ms * 1000));
+    // In whole microseconds, as the benchmark writes them, a difference of exactly 10% stays exact.
+    const microseconds = medians.map((ms) => Number((ms * 1000).toFixed(6)));
     const smallest = Math.min(...microseconds);
     const difference = (Math.max(...microseconds) - smallest) * 100;
     return {
@@ -47,7 +47,7 @@ if (import.meta.main) {
   try {
     const words = privateWords();
     const runs = process.argv.slice(2).map((folder) => {
-      const { evidence, refused } = parseEvidence(item, JSON.parse(readFileSync(join(folder, `${item}.json`), 'utf8')), words);
+      const { evidence, refused } = readEvidence(item, readFileSync(join(folder, `${item}.json`), 'utf8'), words);
       if (!evidence) throw new Error(`${folder}: evidence ${refused}`);
       return evidence;
     });

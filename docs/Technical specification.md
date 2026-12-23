@@ -1162,7 +1162,7 @@ The harness launches the installed Chrome with a temporary profile (never the pe
 | --- | --- |
 | Every pull request | Typecheck + unit on macOS and Linux; e2e on Linux x86\_64 headless, Xvfb + openbox, GNOME Wayland (headless mutter), each split into 3 shards by measured duration; e2e on macOS |
 | Full (nightly, manual, `full-ci` label) | Adds Linux arm64, bare Xvfb, Brave on Linux and on macOS |
-| Benchmark (manual, with `run=benchmark`) | Only the scripted benchmark, on Linux x86\_64 headless with the pinned Chrome; uploads its evidence |
+| Benchmark (manual, with `run=benchmark`) | Typecheck and generated-file checks on Linux, then only the scripted benchmark, on Linux x86\_64 headless with the pinned Chrome; uploads its evidence |
 | Release tag | build → attest → verify + smoke → publish |
 
 Each e2e file runs on its own; a failing file is retried once and, if the retry passes, reported as flaky (warning and job summary), and gets an issue. Unit tests are never retried. Tests are never skipped, deleted or loosened to get green; a test that cannot run on a platform is skipped there with a reason.

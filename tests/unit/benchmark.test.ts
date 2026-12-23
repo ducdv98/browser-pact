@@ -145,7 +145,7 @@ test('medians of three runs agree up to 10% above the smallest, in any order', (
     setMedians(runs, 'clickMs', medians);
     assert.equal(click().steady, true, medians.join());
   }
-  for (const medians of [[100, 110.001, 105], [105, 100, 110.001], [0.57, 0.628, 0.6], [100, 91, 90]]) {
+  for (const medians of [[100, 110.001, 105], [105, 100, 110.001], [0.57, 0.628, 0.6], [100, 91, 90], [1, 1.05, 1.1004]]) {
     setMedians(runs, 'clickMs', medians);
     assert.equal(click().steady, false, medians.join());
     assert.equal(compareRuns(runs).filter(({ steady }) => !steady).length, 1);
@@ -177,6 +177,7 @@ test('only three different runs of one commit on the benchmark machine can be co
 test('the compare command reads the downloaded folders and exits by the difference', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'compare-runs-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const script = fileURLToPath(new URL('../../bench/compare-runs.ts', import.meta.url));
   const compare = (runs: object[]) => {
     const folders = runs.map((run, index) => {
       const folder = join(directory, String(index + 1));
@@ -184,7 +185,6 @@ test('the compare command reads the downloaded folders and exits by the differen
       writeFileSync(join(folder, 'benchmark-scripted.json'), JSON.stringify(run));
       return folder;
     });
-    const script = fileURLToPath(new URL('../../bench/compare-runs.ts', import.meta.url));
     const { status, stdout, stderr } = spawnSync(process.execPath, [script, ...folders], { encoding: 'utf8' });
     return { status, output: stdout + stderr };
   };
@@ -199,6 +199,12 @@ test('the compare command reads the downloaded folders and exits by the differen
   assert.match(unsteady.output, /taskMs.*11%/);
   assert.equal(compare(runs.slice(1)).status, 2);
   assert.equal(compare([runs[0], runs[1], { ...runs[2], note: 'extra' }]).status, 2);
+  compare(threeRuns());
+  const repeated = join(directory, '3', 'benchmark-scripted.json');
+  writeFileSync(repeated, readFileSync(repeated, 'utf8').replace('{', '{"verdict":"pass",'));
+  const refused = spawnSync(process.execPath, [script, ...['1', '2', '3'].map((name) => join(directory, name))], { encoding: 'utf8' });
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, /repeated fields/);
 });
 
 const workflow = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
@@ -249,11 +255,12 @@ test('only the benchmark choice of a manual dispatch starts the benchmark, and i
   }
   const benchmark = step('Run the scripted benchmark');
   assert.match(benchmark, /^ {8}if: matrix\.id == 'benchmark'$/m);
-  assert.match(benchmark, /e2e-display\.sh "\$E2E_DISPLAY_MODE" npm run benchmark$/m);
+  assert.match(benchmark, /e2e-display\.sh "\$E2E_DISPLAY_MODE" npm run benchmark -- --out "\$RUNNER_TEMP\/benchmark"$/m);
   assert.doesNotMatch(benchmark, /continue-on-error|\|\| true|--short/);
-  // A missed target fails the step before, and its evidence is still needed.
+  // A missed target fails the step before, and its evidence is still needed. The file comes from outside the
+  // checkout, so that a benchmark that crashed never uploads evidence committed earlier.
   const upload = step('Upload benchmark evidence');
   assert.match(upload, /^ {8}if: \$\{\{ !cancelled\(\) && matrix\.id == 'benchmark' \}\}$/m);
   assert.match(step('Upload failed e2e attempts'), /if: .*\(steps\.run\.outcome != 'skipped' \|\| matrix\.id == 'benchmark'\)/);
-  assert.match(upload, /path: evidence\/benchmark-scripted\.json\n {10}if-no-files-found: error/);
+  assert.match(upload, /path: \$\{\{ runner\.temp \}\}\/benchmark\/benchmark-scripted\.json\n {10}if-no-files-found: error/);
 });
