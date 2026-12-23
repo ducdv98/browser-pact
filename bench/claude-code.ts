@@ -1,6 +1,6 @@
 /** Runs Claude Code once without interaction, with only the browser-pact tools, inside fixed limits. */
 import { execFile, spawn } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -101,13 +101,26 @@ function signalIfPresent(id: number, signal: NodeJS.Signals) {
   }
 }
 
-/** Watches the processes that the Agent starts, so that one which leaves its group is still found. */
-function watchFamily(agent: number, directory: string) {
+/** Whether a process inherited the Agent's environment, which names its folder. Only Linux shows this. */
+function inherited(pid: number, directory: string) {
+  try {
+    return process.platform === 'linux' && readFileSync(`/proc/${pid}/environ`, 'utf8').includes(`=${directory}/`);
+  } catch {
+    return false; // It has ended, or belongs to another user.
+  }
+}
+
+/**
+ * Watches the processes that the Agent starts, so that one which leaves its group is still found.
+ * Without the Agent's pid, its command line and environment have to give it away.
+ */
+function watchFamily(agent: number | undefined, directory: string) {
   const seen = new Map<number, string>();
   async function look() {
     const all = await processes();
     const alive = new Set(all.filter(({ pid, group, command }) =>
-      pid === agent || group === agent || command.includes(`${directory}/`) || seen.get(pid) === command).map(({ pid }) => pid));
+      pid === agent || group === agent || command.includes(`${directory}/`) ||
+      seen.get(pid) === command || inherited(pid, directory)).map(({ pid }) => pid));
     for (let size = 0; size !== alive.size;) {
       size = alive.size;
       for (const { pid, parent } of all) if (alive.has(parent)) alive.add(pid);
@@ -138,17 +151,20 @@ function watchFamily(agent: number, directory: string) {
 
 /**
  * Starts a process that ends the Agent when this one is gone, even after SIGKILL, which nothing can catch:
- * the input of the guard then closes. Returns how to end the guard.
+ * the input of the guard then closes. It starts before the Agent, and learns its pid when there is one.
  */
-function startGuard(agent: number, directory: string) {
-  const guard = spawn(process.execPath, [fileURLToPath(import.meta.url), String(agent), directory], {
+function startGuard(directory: string) {
+  const guard = spawn(process.execPath, [fileURLToPath(import.meta.url), directory], {
     detached: true, stdio: ['pipe', 'ignore', 'ignore'],
   });
   guard.stdin!.on('error', () => {});
   const ended = new Promise<void>((resolve) => { guard.once('close', () => resolve()).once('error', () => resolve()); });
-  return async () => {
-    guard.kill('SIGKILL');
-    await ended;
+  return {
+    watch(agent: number) { guard.stdin!.write(String(agent)); },
+    async end() {
+      guard.kill('SIGKILL');
+      await ended;
+    },
   };
 }
 
@@ -180,6 +196,7 @@ export async function runClaudeCode({ claude, prompt, credential, directory, mcp
   writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { [MCP_SERVER_NAME]: { type: 'stdio', ...mcpServer, args } } }));
   signal.throwIfAborted();
 
+  const guard = startGuard(directory);
   const start = performance.now();
   const child = spawn(claude, [
     '-p', prompt,
@@ -258,7 +275,8 @@ export async function runClaudeCode({ claude, prompt, credential, directory, mcp
     } else if (message.type === 'result') {
       result = resultSchema.parse(message);
     }
-    if (meter.usd >= limits.usd) stop('cost limit', `the responses cost $${meter.usd.toFixed(2)}`);
+    const usd = Math.max(meter.usd, result?.total_cost_usd ?? 0);
+    if (usd >= limits.usd) stop('cost limit', `it cost $${usd.toFixed(2)}`);
   }
 
   function readLine(line: string) {
@@ -287,8 +305,8 @@ export async function runClaudeCode({ claude, prompt, credential, directory, mcp
   const timer = setTimeout(() => stop('time limit', `${limits.ms / 1000} s are over`), limits.ms);
   const interrupt = () => stop('interrupted');
   signal.addEventListener('abort', interrupt, { once: true });
-  const endGuard = child.pid ? startGuard(child.pid, directory) : async () => {};
-  const endFamily = child.pid ? watchFamily(child.pid, directory) : async () => {};
+  if (child.pid) guard.watch(child.pid);
+  const endFamily = watchFamily(child.pid, directory);
   let wallTimeMs: number;
   let status: string | number;
   try {
@@ -298,6 +316,8 @@ export async function runClaudeCode({ claude, prompt, credential, directory, mcp
       child.once('exit', (code, endSignal) => resolve(code ?? endSignal!));
     });
     wallTimeMs = Math.ceil(performance.now() - start);
+    // The cleanup is not the Agent's time.
+    clearTimeout(timer);
     // A helper can hold the output open, so end those before reading the rest.
     await endFamily();
     if (!await Promise.race([closed.then(() => true), delay(2_000, false, { ref: false })])) {
@@ -311,25 +331,25 @@ export async function runClaudeCode({ claude, prompt, credential, directory, mcp
     signal.removeEventListener('abort', interrupt);
     await endFamily();
     // Last, so that the guard still ends a process that this one could not.
-    await endGuard();
+    await guard.end();
   }
   readLine(unread);
 
   if (!outcome) {
     if (!session || !result) stop('crashed', `it ended with ${status} before its result`);
     else if (result.subtype === 'error_max_budget_usd') stop('cost limit', 'the command reached its budget');
-    else if (result.total_cost_usd > limits.usd) stop('cost limit', `the command reports $${result.total_cost_usd.toFixed(2)}`);
     else if (result.subtype === 'error_max_turns') stop('turn limit', `${maxTurns} turns are over`);
     else if (result.is_error || result.subtype !== 'success') stop('Agent error', result.subtype);
     else if (status !== 0) stop('crashed', `it ended with ${status} after its result`);
+    else if (!models.size) stop('malformed output', 'no response names its model');
   }
   const clean = (text: string) => text.replaceAll(credential, '[credential]');
   return {
     outcome: outcome ?? 'finished',
     detail: detail && clean(detail),
     wallTimeMs,
-    models: [...models],
-    version: session?.claude_code_version,
+    models: [...models].map(clean),
+    version: session && clean(session.claude_code_version),
     turns: result?.num_turns,
     /** What the command reports, which is its own estimate. */
     costUsd: result?.total_cost_usd,
@@ -341,8 +361,7 @@ export async function runClaudeCode({ claude, prompt, credential, directory, mcp
 }
 
 if (import.meta.main) {
-  const [agent, directory] = process.argv.slice(2);
-  const endFamily = watchFamily(Number(agent), directory);
-  await text(process.stdin);
-  await endFamily();
+  const directory = process.argv[2];
+  const agent = await text(process.stdin);
+  await watchFamily(agent ? Number(agent) : undefined, directory)();
 }

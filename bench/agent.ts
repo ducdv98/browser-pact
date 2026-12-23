@@ -55,6 +55,7 @@ delete process.env.ANTHROPIC_API_KEY;
 const interruption = new AbortController();
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
   process.on(signal, () => {
+    process.exitCode = 1;
     interruption.abort(new Error('The benchmark was interrupted'));
     // The usual cleanup takes a few seconds. If it hangs, leave: the browser and the Agent's guard then end the rest.
     setTimeout(() => process.exit(1), 30_000).unref();
@@ -74,37 +75,21 @@ function evidenceSource(env = process.env) {
     : 'node bench/agent.ts';
 }
 
-const { run, checkpoints, browserVersion } = await withHarness({}, async (harness) => {
-  const quiz = await startQuizSite();
-  try {
-    const { product } = await harness.browser.send<{ product: string }>('Browser.getVersion');
-    const { url, record } = quiz.newRun();
-    const run = await runClaudeCode({
-      claude: values.claude, prompt: quizPrompt(url), credential, directory: join(harness.directory, 'agent'),
-      mcpServer: harness.mcpServer, limits, signal: interruption.signal,
-    });
-    return { run, checkpoints: record.reached.length, browserVersion: product };
-  } finally {
-    await quiz.stop();
-  }
-});
-
-const measurements: Measurements = {
-  outcome: run.outcome, checkpoints, wallTimeMs: run.wallTimeMs,
-  ...(run.models.length ? { model: run.models.join(', ') } : {}),
-  ...(run.version ? { claudeCode: run.version } : {}),
-  ...(run.turns === undefined ? {} : { turns: run.turns }),
-  ...(run.costUsd === undefined ? { costAtLeastUsd: run.costAtLeastUsd } : { costUsd: run.costUsd }),
-};
-console.table(measurements);
-const failures = requirementFailures(item, measurements);
-if (run.outcome !== 'finished') failures.unshift(`the run did not finish: ${run.outcome}${run.detail ? `, ${run.detail}` : ''}`);
-for (const failure of failures) console.log(`Missed: ${failure}`);
-if (failures.length) {
-  process.exitCode = 1;
+function report(run: AgentRun, checkpoints: number, browserVersion: string) {
+  const measurements: Measurements = {
+    outcome: run.outcome, checkpoints, wallTimeMs: run.wallTimeMs,
+    ...(run.models.length ? { model: run.models.join(', ') } : {}),
+    ...(run.version ? { claudeCode: run.version } : {}),
+    ...(run.turns === undefined ? {} : { turns: run.turns }),
+    ...(run.costUsd === undefined ? { costAtLeastUsd: run.costAtLeastUsd } : { costUsd: run.costUsd }),
+  };
+  console.table(measurements);
+  const failures = requirementFailures(item, measurements);
+  if (run.outcome !== 'finished') failures.unshift(`the run did not finish: ${run.outcome}${run.detail ? `, ${run.detail}` : ''}`);
+  for (const failure of failures) console.log(`Missed: ${failure}`);
+  if (failures.length) process.exitCode = 1;
   console.log(`Transcript, not for sharing: ${keepTranscript(run)}`);
-}
-if (run.outcome !== 'interrupted') {
+  if (run.outcome === 'interrupted') return;
   const file = recordEvidence({
     item, verdict: failures.length ? 'fail' : 'pass', browserVersion, measurements, source: evidenceSource(),
   }, { directory: values.out });
@@ -112,3 +97,20 @@ if (run.outcome !== 'interrupted') {
   const { machine } = currentPlatform();
   if (machine !== benchmarkMachine) console.log(`Not valid for the gate: this machine is "${machine}", not "${benchmarkMachine}".`);
 }
+
+await withHarness({}, async (harness) => {
+  const quiz = await startQuizSite();
+  try {
+    const { product } = await harness.browser.send<{ product: string }>('Browser.getVersion');
+    const { url, record } = quiz.newRun();
+    const run = await runClaudeCode({
+      claude: values.claude.includes('/') ? resolve(values.claude) : values.claude,
+      prompt: quizPrompt(url), credential, directory: join(harness.directory, 'agent'),
+      mcpServer: harness.mcpServer, limits, signal: interruption.signal,
+    });
+    // Before the browser stops: a failure there must not lose the result of a run that was paid for.
+    report(run, record.reached.length, product);
+  } finally {
+    await quiz.stop();
+  }
+});

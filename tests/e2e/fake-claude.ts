@@ -67,15 +67,11 @@ const toolName = (name: string) => `mcp__${serverName}__${name}`;
 const { tools } = await client.listTools();
 
 const pids = [process.pid, transport.pid!];
-if (scenario === 'crash') {
-  // One helper in the Agent's process group, and one that left it.
-  for (const detached of [false, true]) {
-    pids.push(spawn('sleep', ['600'], { detached, stdio: 'inherit' }).pid!);
-  }
+const files = readdirSync('.');
+function report() {
+  writeFileSync(reportFile, JSON.stringify({ args, prompt, options, pids, mcpServers, env: process.env, files }));
 }
-writeFileSync(reportFile, JSON.stringify({
-  args, prompt, options, pids, mcpServers, env: process.env, cwd: process.cwd(), files: readdirSync('.'),
-}));
+report();
 
 print({
   type: 'system', subtype: 'init', cwd: process.cwd(), claude_code_version: '2.1.357', model, permissionMode: 'dontAsk',
@@ -126,6 +122,11 @@ switch (scenario) {
     writeFileSync(`${reportFile}.hanging`, '');
     await delay(600_000);
     break;
+  case 'late-cost':
+    // The first sign of the cost is the result, and the command does not end.
+    print({ type: 'result', subtype: 'success', is_error: false, num_turns: turns, total_cost_usd: 1.5 });
+    await delay(600_000);
+    break;
   case 'budget':
     finish({ subtype: 'error_max_budget_usd', is_error: true, errors: ['Reached maximum budget'], total_cost_usd: 0.76 }, 1);
   case 'overspend':
@@ -135,6 +136,11 @@ switch (scenario) {
       await delay(20);
     }
   case 'crash':
+    // One helper in the Agent's process group, and one that left it, both without a parent at once.
+    for (const detached of [false, true]) {
+      pids.push(spawn('sleep', ['600'], { detached, stdio: 'inherit' }).pid!);
+    }
+    report();
     process.stderr.write(`Request failed with the key ${process.env.ANTHROPIC_API_KEY}\n`);
     process.exit(3);
   case 'malformed':

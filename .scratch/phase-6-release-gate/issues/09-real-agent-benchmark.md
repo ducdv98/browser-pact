@@ -55,11 +55,11 @@ The runner does not trust the flags alone. The first message of the command list
 - The command gets 75% of the limit ($0.75 of $1) as its budget, which leaves $0.25 for the last response. That is enough while the context stays under about 65,000 tokens (8,192 output tokens for $0.08, 65,000 tokens written to the cache for $0.16). About 15,000 to 65,000 are expected.
 - It adds up the token counts of each response itself, at the official prices, and stops the Agent at $1, if the command does not stop itself.
 - At most 80 turns, 8,192 output tokens per response and 180 s.
-- A reported cost over $1 fails the run.
+- A reported cost of $1 or more stops and fails the run.
 
 One response that was already on its way when the Agent is stopped can still be billed. In theory it could hold the whole context window (1 million tokens, $2.50). The only limit that Anthropic enforces is a monthly spend limit on the workspace of the key (Claude Console, Spend limits).
 
-**No process is left.** The Agent, its MCP server and their helpers are ended after every run, also those that left the process group. SIGTERM, SIGINT and SIGHUP to the runner stop the Agent first and then the browser and the Broker. The runner cannot catch SIGKILL. For that a small guard process waits on a pipe from the runner; when the runner is gone, it ends the Agent and its helpers at once. The browser and the Broker end by themselves when their pipe closes. Only temporary folders stay, without the credential in any file that the runner writes. If the guard is killed as well, the budget and the turn limit of the command still hold, but not the time limit. A runner whose parent alone is killed goes on, at most to its time limit.
+**No process is left.** The Agent, its MCP server and their helpers are ended after every run, also those that left the process group. (On macOS, a helper that leaves the group and loses its parent within half a second, and does not name the run's folder, could be missed. On Linux its environment gives it away.) SIGTERM, SIGINT and SIGHUP to the runner stop the Agent first and then the browser and the Broker. The runner cannot catch SIGKILL. For that a small guard process waits on a pipe from the runner; when the runner is gone, it ends the Agent and its helpers at once. The browser and the Broker end by themselves when their pipe closes. Only temporary folders stay, without the credential in any file that the runner writes. If the guard is killed as well, the budget and the turn limit of the command still hold, but not the time limit. A runner whose parent alone is killed goes on, at most to its time limit.
 
 ## What is proven without a real run
 
@@ -70,10 +70,11 @@ Not proven: that the real command accepts these flags together and starts with o
 ## Decisions for the owner to review
 
 - **An API key, not the login of the machine.** `--bare` accepts only `ANTHROPIC_API_KEY`. It is the mode that the documents recommend for scripts, and it keeps the person's setup out. Alternative: `CLAUDE_CODE_OAUTH_TOKEN` with `--safe-mode`, which draws on a subscription but leaves more switched on. Undo: the arguments and environment in `bench/claude-code.ts`.
+- **The gate does not ask for the model, turns or cost.** `check:g6` judges the wall time and the checkpoints; the other fields are recorded, but evidence without them would pass. `scripts/g6-checks.ts` was left alone because ticket 08 is changing its tests.
 - **The model's default effort** (`medium` for this model), as a user would have it. `--effort low` may be faster and cheaper, but measures something else.
 - **Tools are loaded at the start.** A normal session finds them by tool search, which needs a built-in tool.
 - **A run that hits a limit or crashes writes evidence with the verdict fail** and an `outcome`. When the command reports no cost, the field is `costAtLeastUsd`. A run that a person interrupts writes none.
-- **The prompt asks to use the page as a person does.** The quiz site cannot tell a click from a request that a script on the page sends, so the transcript would have to show it. Successful runs keep no transcript.
+- **The prompt asks to use the page as a person does.** The quiz site cannot tell a click from a request that a script on the page sends, so look for `browser_evaluate` and `browser_run` in the transcript. For this reason a successful run keeps its transcript too, in the same ignored folder.
 
 ## Left for the owner
 
@@ -100,3 +101,10 @@ Not proven: that the real command accepts these flags together and starts with o
 ### 2026-12-23: the Agent instructions are longer than Claude Code reads
 
 `agentInstructions` in `mcp/tool-schemas.ts` has 4,949 characters. The Claude Code documents (`mcp`, "For MCP server authors") say that server instructions are cut after 4,096 characters. The end is lost: part of the rule for `INPUT_BLOCKED`, reports, recordings, `browser_cdp`, and closing the Space when finished. This affects every Claude Code user, not only the benchmark. It was not changed here, because the Technical specification says that the instructions ship word for word. It needs its own ticket.
+
+### 2026-12-23: review
+
+Codex reviewed the first version on both axes. Fixed: the guard now starts before the Agent; a helper that leaves its group just before the Agent ends is found; a cost that only the result shows stops the Agent; cleanup time no longer counts towards the time limit; the model and version are cleaned of the credential like the transcript; a run without a model ID cannot pass; the result is saved before the browser stops, so a failed teardown does not lose it; relative `--claude` paths; a test that could wait forever. Not changed:
+
+- *Pieces of the key spread over several messages would stay in the transcript.* The model never gets the key, and neither does the MCP server, so it cannot write it.
+- *A link to `evidence/` as `--out` gets around the refusal.* The refusal prevents a mistake. Whoever wants false evidence can write the file by hand.

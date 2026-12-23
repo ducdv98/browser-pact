@@ -95,7 +95,7 @@ test('an Agent that reaches every checkpoint is measured, whatever it says', asy
   // Speed is not judged here: a slow machine still ends in valid evidence.
   const missed = requirementFailures('benchmark-agent', measurements as never);
   assert.deepEqual([verdict, status], missed.length ? ['fail', 1] : ['pass', 0], shown);
-  assert.equal(transcript === undefined, !missed.length, 'Only a failed run keeps its transcript');
+  assert.match(transcript!, /I could not finish the quiz/);
 
   const { options, env, mcpServers, files } = seen;
   assert.deepEqual(Object.keys(mcpServers), ['browser-pact']);
@@ -138,6 +138,9 @@ test('the runner ends an Agent that passes the cost limit without stopping', asy
   assert.deepEqual([measurements.outcome, verdict, status], ['cost limit', 'fail', 1], shown);
   const cost = measurements.costAtLeastUsd as number;
   assert.ok(cost >= 1 && cost < 25, `${cost}`);
+  const late = await runAgentBenchmark('late-cost');
+  assert.deepEqual([late.measurements.outcome, late.measurements.costUsd], ['cost limit', 1.5], late.shown);
+  assert.ok(late.measurements.wallTimeMs as number < 30_000, 'It is stopped at once, not at the time limit');
 });
 
 test('a crash fails, keeps a clean transcript and leaves no helper behind', async () => {
@@ -186,7 +189,12 @@ for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP', 'SIGKILL'] as const) {
   test(`${signal} to the runner in the middle of a run leaves no process behind`, async () => {
     let started: number[] = [];
     const { shown, status, verdict } = await runAgentBenchmark('hang', [], async (runner, report) => {
-      while (!existsSync(`${report}.hanging`)) await delay(50);
+      const start = performance.now();
+      while (!existsSync(`${report}.hanging`)) {
+        if (performance.now() > start + 60_000) process.kill(runner, 'SIGKILL');
+        assert.ok(performance.now() < start + 60_000, 'The Agent should start');
+        await delay(50);
+      }
       started = descendants(runner);
       // The Agent, its MCP server and its guard, Chrome, the Broker and the harness's MCP server.
       assert.ok(started.length > 6, `${started}`);
