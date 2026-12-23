@@ -6,13 +6,13 @@
 
 **Status:** ready-for-agent
 
-- [ ] Each item has one verdict in the Phase 2 spec: fixed (with the test that proves it), open and now fixed, or not applicable (with the reason)
-- [ ] A document that got a permit request is revoked and restored even if its acknowledgement timed out
-- [ ] A timeout after part of the input went out is reported as `INPUT_INTERRUPTED`
-- [ ] A missing revoke report during a button race counts as an unconfirmed click
-- [ ] The cross-site drag rule is enforced where the extension dispatches input
+- [x] Each item has one verdict in the Phase 2 spec: fixed (with the test that proves it), open and now fixed, or not applicable (with the reason)
+- [x] A document that got a permit request is revoked and restored even if its acknowledgement timed out
+- [x] A timeout after part of the input went out is reported as `INPUT_INTERRUPTED`
+- [x] A missing revoke report during a button race counts as an unconfirmed click
+- [x] The cross-site drag rule is enforced where the extension dispatches input
 - [ ] Each fix starts with a failing test at the highest existing seam
-- [ ] The input-isolation test still passes: none of more than 10,000 Person clicks land and all 60 Agent keystrokes do
+- [x] The input-isolation test still passes: none of more than 10,000 Person clicks land and all 60 Agent keystrokes do
 
 **Note:** Changes the same input code as ticket 04. Do the two one after the other.
 
@@ -20,13 +20,18 @@
 
 | Box | Test |
 | --- | --- |
-| Revoked and restored after a late acknowledgement | `input-deadline`: "a page that answers only after the deadline gets its shield back" |
+| Revoked and restored after a late acknowledgement | `input-deadline`: "a page that answers only after the deadline gets its shield back" and "a permit whose acknowledgement got lost is revoked before the button is let go" |
 | Timeout after part of the input | `take-over`: "input that Chrome never answers does not hold up the next action"; `broker-client`: "allows the pause timeout reply to input.batch to arrive after the ordinary Broker deadline" |
 | Missing revoke report | `human-input-race`: "a click is unconfirmed when a Person button raced it and the page does not report back" |
 | Cross-site drags | `iframes`: "the extension refuses a drag into or out of a cross-site iframe that reaches it" |
 | Input isolation | `acceptance`: the 120-event typing burst against 10,001 Person clicks |
 
-The unused claim map was only removed, so it has no test. Two small fixes from review have none either, because they need an answer between the worker and the page to get lost: a permit whose acknowledgement never came is revoked, and a silent document of the press is noticed also when the other document reports.
+**The open box:** most fixes started with a failing test, but not all.
+
+- The unused claim map was only removed, so it has no test.
+- A silent document of the press is noticed also when the other document reports: no test.
+- The revoke of a permit that was never acknowledged got its test after the fix. The test fails without the fix.
+- "the native gate opens again when Chrome never answered the command that closed it" was written with its fix and was not seen to fail.
 
 **Three tests that failed on the way, and why:**
 

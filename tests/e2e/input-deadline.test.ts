@@ -146,6 +146,42 @@ test('a page that answers only after the deadline gets its shield back', async (
   });
 });
 
+test('a permit whose acknowledgement got lost is revoked before the button is let go', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, batch, tabId } = await openBrokerPage(harness, 'Lost permit', `${harness.urls.main}/input.html`);
+    const worker = await extensionWorker(harness);
+    await worker.evaluate(`{
+      globalThis.order = [];
+      const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+      chrome.debugger.sendCommand = (target, method, params) => {
+        if (params?.type === 'mouseReleased') order.push('mouseReleased');
+        return send(target, method, params);
+      };
+      chrome.runtime.onConnect.addListener((port) => {
+        if (port.sender?.tab?.id !== ${tabId}) return;
+        const post = port.postMessage.bind(port);
+        port.postMessage = (message) => {
+          if (/^gate-(permit|revoke)$/.test(message.type)) order.push(message.permit ? 'permit ' + message.permit.press : message.type);
+          // The page gets the permit for the release, and its answer matches no request.
+          post(message.permit?.press === 'up' ? { ...message, id: -1 } : message);
+        };
+      });
+    }`);
+    await page.evaluate('location.reload()').catch(() => undefined);
+    await waitFor(() => page.evaluate("document.readyState === 'complete' && !!document.querySelector('#agent')"), Boolean, 'The page should load again');
+    brokerResult(await batch([{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: 1, y: 1 } }]));
+    const at = await center(page, '#agent');
+    await worker.evaluate('void (order.length = 0)');
+    const mouse = (type: string, buttons: number) => (
+      { method: 'Input.dispatchMouseEvent' as const, params: { type, ...at, button: 'left', buttons, clickCount: 1 } });
+    void batch([mouse('mousePressed', 1), mouse('mouseReleased', 0)], 900).catch(() => undefined);
+    const order = await waitFor(() => worker.evaluate<string[]>('order'), (entries) => entries.includes('mouseReleased'), 'The button should be released');
+    assert.equal(order[order.indexOf('mouseReleased') - 1], 'gate-revoke', order.join());
+    assert.ok(order.includes('permit up'), order.join());
+    assert.deepEqual(await page.evaluate("observed.mouse.map(({ type }) => type)"), ['mousedown'], 'The page should not get a click');
+  });
+});
+
 test('an action that ends right after its native drop does not leave the button held', async () => {
   await withHarness({}, async (harness) => {
     const { page, batch, tabId } = await openBrokerPage(harness, 'Held button', `${harness.urls.main}/drag.html`);
