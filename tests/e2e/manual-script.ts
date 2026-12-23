@@ -17,8 +17,8 @@ import { evidenceChecks } from '../../scripts/g6-checks.ts';
 import { withHarness } from './harness.ts';
 
 export interface Operator {
-  /** Asks for the verdict on a point. The scene, if given, repeats until the Person answers. */
-  check(point: string, scene?: () => Promise<unknown>): Promise<void>;
+  /** Asks for the verdict on a point, and returns it. The scene, if given, repeats until the Person answers. */
+  check(point: string, scene?: () => Promise<unknown>): Promise<'pass' | 'fail'>;
   /**
    * What was tested, for the evidence. withManualHarness() names its browser. A script that tests an installed
    * release names the commit of that release; otherwise it is the checkout.
@@ -91,7 +91,7 @@ export async function runManualScript(script: ManualScript, name: string, {
       }
     })();
     try {
-      verdicts[point] = await Promise.race([
+      return verdicts[point] = await Promise.race([
         answer(question.signal), playing.then(() => new Promise<never>(() => {})),
       ]);
     } finally {
