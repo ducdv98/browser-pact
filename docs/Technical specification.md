@@ -1088,7 +1088,18 @@ Starts a separate browser process with its own profile under `~/.browser-pact/is
 
 ### GNOME focus guard (Linux Wayland)
 
-On GNOME’s mutter with its default `focus-new-windows 'smart'`, every new window takes the focus and Chrome cannot open one in the background. Before opening an unfocused Space window, new or restored, the extension sends `quiet` (1000 ms lease, expires after 1.5 s of waiting); the broker runs exactly `gsettings set org.gnome.desktop.wm.preferences focus-new-windows strict` for at most 3 s, then restores the person’s value (only if it is still `strict`). The value to restore is written first to `run/focus-guard.json` (0600) and repaired at the next broker start, also when the guard is off by then; if a restore fails, the next lease or broker start tries again. Nothing in the request reaches the command line; agents cannot send `quiet`. If the value already is `strict`, nothing changes. Off with `{"gnomeFocusGuard": false}` in `settings.json`. On X11, Chrome itself activates the window on every press it delivers, so Spaces come forward on clicks; browser-pact activates the window just before each press there (otherwise the window manager can report the real pointer mid-press), and on Wayland it stops asking after two refusals. The leases go on then; they stop only after two refused in a row.
+On GNOME’s mutter with its default `focus-new-windows 'smart'`, every new window takes the focus and Chrome cannot open one in the background. Before opening an unfocused Space window, new or restored, the extension sends `quiet` (1000 ms lease, expires after 1.5 s of waiting); the broker runs exactly `gsettings set org.gnome.desktop.wm.preferences focus-new-windows strict` for at most 3 s, then restores the person’s value (only if it is still `strict`). The value to restore is written first to `run/focus-guard.json` (0600) and repaired at the next broker start, also when the guard is off by then; if a restore fails, the next lease or broker start tries again. Nothing in the request reaches the command line; agents cannot send `quiet`. If the value already is `strict`, nothing changes. Off with `{"gnomeFocusGuard": false}` in `settings.json`. The leases stop after two refused in a row.
+
+### Focus during the Agent’s input (Linux)
+
+The Agent’s clicks, typing, drags and native selects work in a window without the focus: focus emulation gives the page what it needs. But Chrome on Linux, since version 150, gives its window the focus at each mouse press or touch in the page, also at one sent through the debugger. Nothing that an extension can set turns this off. Keys, moves and releases do not do it.
+
+- **Another window of the same browser (X11 and Wayland):** before each press the extension notes which window has the focus. If the Space window has it within 250 ms after the press, the extension returns it, and asks again for up to 1 s if the compositor refuses. The focus is away for about 25 ms at each press, and a key pressed in that moment is lost. It does not reach the page of the Agent. The focus is not returned after Take over, when it went to a third window, or when a tool or the Overview moved it to the Space on purpose.
+- **Another program on GNOME Wayland:** mutter refuses Chrome’s request. The Person keeps the focus and loses no key.
+- **Another program on X11:** the window manager follows Chrome’s request. The Space comes to the front at the first press and keeps the focus, because an extension cannot see or return the focus of another program. A Person who types elsewhere on X11 can run the Agent in an isolated browser with `--headless`.
+- **Drags on X11:** a window that comes to the front under the pointer gets the pointer’s real position. In the middle of a press, that keeps Chrome from starting a native drag. So the Space window gets the focus before the press of a drag, and returns it after the release.
+
+In headless Chrome and on macOS nothing is asked or returned.
 
 ### Auto-update
 
@@ -1198,7 +1209,7 @@ The harness launches the installed Chrome with a temporary profile (never the pe
 | Recovery | Spaces restored after service worker restart, extension reload and Chrome restart; reclaim proofs |
 | Emulation and screenshots | Device emulation lift and re-apply, HiDPI capture scale, screenshot settle, preview capture |
 | Release | A built release installs, starts and reports ready; a stand-in for Claude Code works through it, and the person's own files stay the same however the session script ends |
-| Platform | GNOME focus guard (needs a Wayland session): new and restored Spaces, a killed Broker, the guard turned off; other extensions’ frames removed |
+| Platform | GNOME focus guard (needs a Wayland session): new and restored Spaces, a killed Broker, the guard turned off; a Person who types in another window or program while the Agent works; other extensions’ frames removed |
 | Product site | Phone and desktop width, both themes, contrast, keyboard, reduced motion, the sample Dock, the video; no request to another host |
 | Test tools | The harness, both benchmark runners |
 
@@ -1250,6 +1261,7 @@ Measured on the benchmark machine (one fixed CI runner type, the same for every 
 - The overlay lives inside the page: it does not cover the omnibox, tab strip or DevTools. Toolbar icon and hotkeys are the escape routes.
 - Native HTML5 drags into or out of a cross-site iframe are cancelled; pointer drags work. A cross-site iframe inside another cross-site iframe is not searched or snapshotted.
 - Pointer input through iframes with 3D or perspective transforms is unsupported. Element screenshots inside rotated iframes include the bounding box.
+- On Linux, Chrome takes the focus at each press of the Agent. In the same browser the Person gets it back, but can lose a key typed in that moment; from another program on X11 it is not returned (see Focus during the Agent’s input).
 - A covered Space window is drawn only about 1 to 3 times a second on Wayland, so a recording of it has few frames.
 - While a Space window is covered and not painted, a frame nested in a cross-site frame may have no size yet (its elements count as hidden until a paint; a screenshot forces one).
 - Commands to one tab run one at a time, so a busy frame delays the tab’s next command.

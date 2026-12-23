@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { buildDragPaths } from '../../shared/drag-paths.ts';
 import { expectToolError, toolResult, waitFor } from './g1-tools.ts';
 import { brokerError, brokerResult, center, keyStep, openBrokerPage, openPage, snapshotRef, textBlock } from './g2-tools.ts';
+import { focusWindow } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 
 test('stitches nested frames and resolves stable refs, loose and exact text, CSS, XPath, and open shadow roots', async () => {
@@ -74,7 +75,7 @@ test('reports ambiguity across frames and never names field or password values',
 test('does pointer and HTML5 drags in the top and child documents, refuses a cross-site drop, then restores Person drags', async () => {
   await withHarness({}, async (harness) => {
     const cross = `${harness.urls.localhost}/drag.html?name=cross`;
-    const { page, call, action, spaceId } = await openPage(harness, 'Frame drags',
+    const { page, call, action, spaceId, windowId } = await openPage(harness, 'Frame drags',
       `${harness.urls.main}/drag.html?${new URLSearchParams({ child: '1', cross })}`);
     const receipt = await action<{ kind: string }>('drag', { from: '#pointer', to: '#drop' });
     assert.equal(receipt.kind, 'pointer');
@@ -95,6 +96,8 @@ test('does pointer and HTML5 drags in the top and child documents, refuses a cro
     assert.deepEqual(await call('evaluate', { frameId: child.frameId, expression: 'drags' }), []);
 
     toolResult(await harness.callTool(0, 'space_handoff', { spaceId, reason: 'Drag a card' }));
+    // On Linux the focus went back to the Person's own window after each drag, so they go to the Space first.
+    await focusWindow(harness, windowId);
     await page.drag(await center(page, '#native'), await center(page, '#drop'), 'html5');
     await waitFor(() => page.evaluate('drags'), (value) => Array.isArray(value) && value.length === 3, 'The Person should be able to drag');
     assert.deepEqual(await page.evaluate('drags'), ['pointer', 'Native card', 'Native card']);

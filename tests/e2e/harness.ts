@@ -243,7 +243,8 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
             GSETTINGS_BACKEND: process.env.GSETTINGS_BACKEND,
             XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
           }
-          : env;
+          // The Broker tells the extension which kind of display it is.
+          : ozonePlatform === 'x11' ? { ...env, XDG_SESSION_TYPE: 'x11' } : env;
         return new ChromePipe(chromeBinary, args, chromeEnv, activeDirectory, chromeLog.fd);
       } finally {
         await chromeLog.close();

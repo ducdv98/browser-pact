@@ -156,6 +156,7 @@ async function operate(agent: Agent, request: BrokerRequest, queuedSignal?: Abor
           case 'spaces.rename': return registry.mutate(space, agent, signal, () => registry.rename(space, args.name));
           case 'spaces.switch': {
             return interruptible((async () => {
+              focusClient.letFocusMove();
               await registry.mutate(space, agent, signal, () => chrome.windows.update(space.windowId, { focused: true }).catch(() => undefined));
               const deadline = performance.now() + 500;
               do {
