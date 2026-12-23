@@ -8,3 +8,9 @@ export function pageFocus(): Element | null {
   }
   return element;
 }
+
+export function restoreFocus(element: Element | null) {
+  if (element?.isConnected && (element instanceof HTMLElement || element instanceof SVGElement)) {
+    element.focus({ preventScroll: true });
+  }
+}

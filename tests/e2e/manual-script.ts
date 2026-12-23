@@ -36,18 +36,24 @@ export interface ManualScript {
   run(operator: Operator): Promise<void>;
 }
 
-const checkoutCommit = () => execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+/** The commit, and whether the code differs from it. */
+function checkoutState() {
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  return codeChanged(head) ? `${head}-dirty` : head;
+}
 
 class Stopped extends Error {}
 
 /** Writes the evidence when every point has a verdict. Any other end leaves no evidence at all. */
 export async function runManualScript(script: ManualScript, name: string, {
-  ask, stop, print = console.log, directory = join(process.cwd(), 'evidence'), repeatMs = 1_500,
+  ask, stop, build = () => {}, print = console.log, directory = join(process.cwd(), 'evidence'), repeatMs = 1_500,
 }: {
   /** Undefined means that the Person stopped. The signal ends a question whose scene broke. */
   ask(question: string, signal: AbortSignal): Promise<string | undefined>;
   /** The Person stopped, also between two questions. */
   stop?: AbortSignal;
+  /** Builds what the script tests. */
+  build?(): void;
   print?(line: string): void;
   directory?: string;
   /** The pause between two plays of a scene. */
@@ -57,7 +63,8 @@ export async function runManualScript(script: ManualScript, name: string, {
   rmSync(join(directory, `${script.item}.json`), { force: true });
   const names = Object.keys(script.points);
   const verdicts: Record<string, 'pass' | 'fail'> = {};
-  const head = checkoutCommit();
+  const checkout = checkoutState();
+  build();
   let browserVersion = '';
   let commit: string | undefined;
 
@@ -111,7 +118,7 @@ export async function runManualScript(script: ManualScript, name: string, {
   }
   const missing = names.filter((point) => !verdicts[point]);
   if (missing.length) throw new Error(`${missing.join(', ')} has no verdict`);
-  if (checkoutCommit() !== head) throw new Error('The checkout moved to another commit during the run');
+  if (checkoutState() !== checkout) throw new Error('The code changed during the run');
   const verdict = Object.values(verdicts).includes('fail') ? 'fail' : 'pass';
   const file = recordEvidence({
     item: script.item, verdict, browserVersion, measurements: verdicts, source: `npm run manual -- ${name}`,
@@ -180,6 +187,7 @@ async function main() {
     const verdict = await runManualScript(script, name, {
       directory: values.evidence,
       stop: closed.signal,
+      build: () => { execFileSync(process.execPath, ['scripts/build-extension.ts'], { stdio: 'inherit' }); },
       ask: async (question, signal) => {
         if (closed.signal.aborted) return undefined;
         try {

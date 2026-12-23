@@ -85,6 +85,7 @@ export default {
       await focusWindow(harness, windowId);
       await operator.check('Dock by keyboard');
       await agentDrives();
+      await focusWindow(harness, windowId);
       await operator.check('Dock, light theme');
       await setTheme(page, 'dark');
       await operator.check('Dock, dark theme');

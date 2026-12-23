@@ -6,7 +6,7 @@ import { HEARTBEAT_MS, OVERLAY_PORT } from './overlay-messages.ts';
 import type { OverlayRequest, OverlayUpdate, RecordingMode } from './overlay-messages.ts';
 import { createGate } from './overlay-gate.ts';
 import { nextPaint } from './next-paint.ts';
-import { pageFocus } from './page-focus.ts';
+import { pageFocus, restoreFocus } from './page-focus.ts';
 
 const topFrame = window === window.top;
 const extensionId = chrome.runtime.id;
@@ -130,7 +130,7 @@ function filterInput(event: Event) {
 function returnFocus() {
   dock?.returnFocus();
   const cleared = !document.activeElement || document.activeElement === document.body;
-  if (cleared && frameFocus instanceof HTMLElement && frameFocus.isConnected) frameFocus.focus({ preventScroll: true });
+  if (cleared) restoreFocus(frameFocus);
   frameFocus = null;
 }
 

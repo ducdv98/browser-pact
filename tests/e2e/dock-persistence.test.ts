@@ -107,6 +107,15 @@ test("the Agent's keys never reach the Dock", async () => {
     }
     assert.equal(await page.evaluate('observed.submissions'), 1, "The Agent's Enter should reach its field");
 
+    // The Agent's Enter follows a link in a drawing, which is no HTML element.
+    await page.evaluate(`document.body.insertAdjacentHTML('beforeend', '<svg width="90" height="20"><a href="#followed"><text y="15">Link</text></a></svg>');
+      document.querySelector('svg a').focus()`);
+    await page.keys({ key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+    await waitFor(dockFocus, (label) => label === 'Take over', 'Tab should lead to the Dock');
+    toolResult(await call('press', { keys: 'Enter' }));
+    assert.equal(await page.evaluate('location.hash'), '#followed');
+    toolResult(await call('click', { target: '#editor' }));
+
     // The Person gives the page back from the keyboard, so the focus is still on the Dock.
     await page.keys({ key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
     for (const [label, next] of [['Take over', 'Give back'], ['Give back', 'Take over']]) {

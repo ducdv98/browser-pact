@@ -14,7 +14,6 @@
     "test:ci": "npm test",
     "pretest:e2e": "npm run build",
     "test:e2e": "node scripts/e2e-ci.mjs",
-    "premanual": "npm run build",
     "manual": "node tests/e2e/manual-script.ts",
     "test-site": "node test-site/server.ts",
     "demo-shop": "node demo/shop/server.ts",

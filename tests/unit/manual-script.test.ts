@@ -107,6 +107,20 @@ test('a stop after the last answer leaves no evidence', async (t) => {
   assert.equal(existsSync(file), false);
 });
 
+test('an earlier pass is gone before the build, so a stop during the build leaves none', async (t) => {
+  const { file } = operator(t, []);
+  writeFileSync(file, '{"verdict":"pass"}');
+  let left = true;
+  await assert.rejects(runManualScript(script, 'example', {
+    directory: join(file, '..'), print: () => {}, ask: async () => 'y',
+    build() {
+      left = existsSync(file);
+      throw new Error('The build stopped');
+    },
+  }), /The build stopped/);
+  assert.equal(left, false);
+});
+
 test('a script that tests a release records the commit of the release', async (t) => {
   const { run, evidence } = operator(t, ['y', 'y'], {
     async run(run) {

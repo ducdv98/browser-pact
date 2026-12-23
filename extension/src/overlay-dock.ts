@@ -1,7 +1,7 @@
 import { clampDockPosition, clampFraction, defaultDockPosition, dockRevealMs, dockView, dockVisibility, tuckFor } from './dock.ts';
 import type { DockPosition, DockState } from './dock.ts';
 import type { OverlayRequest } from './overlay-messages.ts';
-import { pageFocus } from './page-focus.ts';
+import { pageFocus, restoreFocus } from './page-focus.ts';
 
 function button(label: string) {
   const element = document.createElement('button');
@@ -77,7 +77,7 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
   function returnFocus() {
     const active = focused();
     if (!active) return;
-    if (cameFrom?.isConnected && cameFrom instanceof HTMLElement) cameFrom.focus({ preventScroll: true });
+    restoreFocus(cameFrom);
     if (focused()) active.blur();
   }
 
@@ -96,7 +96,8 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
     }, size);
     element.style.left = `${insetX + x}px`;
     element.style.top = `${insetY + y}px`;
-    // The button that had the focus may be hidden or gone now.
+    // The button that had the focus may be hidden or gone now. After Stop there is none, and the page's
+    // field does not get the focus: a held Enter would go there.
     if (hadFocus && !focused()) focusButton(buttons()[0]);
   }
 
