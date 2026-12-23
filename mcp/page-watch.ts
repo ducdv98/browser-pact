@@ -1,33 +1,40 @@
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 import type { TabSummary } from '../shared/protocol.ts';
+import { CONTEXT_GONE } from './engine.ts';
 import type { Engine, TabState } from './engine.ts';
-import { countText, elementState, expression, fieldValue, openModal } from './page-scripts.ts';
-import type { Modal, Toggles } from './page-scripts.ts';
+import { countText, expression, openModal } from './page-scripts.ts';
+import type { Modal } from './page-scripts.ts';
 import { MAX_RECEIPT_REQUESTS } from './receipt.ts';
 
 /** How long after an action a modal still counts as opened by it, when something shows that the page reacts. */
 export const REACTION_MS = 100;
 /** How long a clicked control may take to show its new ARIA state. */
-const TOGGLE_MS = 60;
+export const TOGGLE_MS = 60;
 /** How long the DOM is unchanged before a page counts as settled, and the longest wait for that. */
 const QUIET_MS = 120;
 const SETTLE_LIMIT_MS = 1_500;
+/** Settling waits only for animations that end within this time. */
+const ANIMATION_LIMIT_MS = 500;
+/** How long a page may take to answer before a tool goes on without it. Settling gets this on top of its own limit. */
+const ANSWER_MS = 3_000;
 
-export interface PageLook { url: string; title: string; modal: Modal | null; count: number }
+export interface PagePlace { url: string; title: string; modal: Modal | null }
 export interface Reaction {
-  /** Wait the whole time, because what the action touched cannot be watched from the top document. */
-  unseen?: boolean;
-  /** The ARIA state of the control before the action. */
-  toggles?: Toggles;
-  readValue?: boolean;
+  /** How long to wait although nothing shows that the page reacts, because that could not be seen. */
+  allowMs: number;
+  /** Counts the time from now, not from the input. */
+  fromNow?: boolean;
 }
-export interface PageReaction extends Omit<PageLook, 'count'> { state?: Toggles; value?: string }
+/** `changed`: the DOM changed since the look before the action. */
+export interface PageReaction extends PagePlace { changed?: boolean }
 
 /**
- * Runs in the page and stays there as long as the document, without a trace that the page can find. It notes
- * when the DOM last changed, so a page that has been quiet needs no new wait to prove it.
+ * Runs in an isolated world of the page and stays there as long as the document. The page cannot find it or its
+ * listeners, but it shares the numbers of timers and drawn frames with it and can clear any of them, so the watcher
+ * waits with `scheduler.postTask`, which has no number. It notes when the DOM last changed, so a page that has been
+ * quiet needs no new wait to prove it.
  */
-function watchPage(quietMs: number, settleLimitMs: number, reactionMs: number, toggleMs: number) {
+function watchPage(quietMs: number, settleLimitMs: number, animationLimitMs: number, reactionMs: number) {
   let lastChange = performance.now();
   let changes = 0;
   let seen = 0;
@@ -48,16 +55,22 @@ function watchPage(quietMs: number, settleLimitMs: number, reactionMs: number, t
     window.addEventListener(type, (event) => { if (event.isTrusted) inputAt = performance.now(); }, { capture: true, passive: true });
   }
 
-  const changedOr = (ms: number) => new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    wake = () => { clearTimeout(timer); resolve(); };
-  });
+  const after = (ms: number) => scheduler.postTask(() => undefined, { delay: ms });
+  const changedOr = (ms: number) => Promise.race([after(ms), new Promise<void>((resolve) => { wake = resolve; })]);
   const place = () => ({ url: location.href, title: document.title, modal: openModal() });
-  // The observer does not see into shadow roots, and a custom element does not say whether it has a closed one.
-  const hidden = (element: Element) => {
-    if (element.getRootNode() !== document || element.localName.includes('-')) return true;
-    for (let node: Element | null = element; node; node = node.parentElement) if (node.shadowRoot) return true;
-    return false;
+  /** The observer sees neither into frames nor into shadow roots. A custom element does not say whether it has a closed one. */
+  const unseen = () => document.querySelector('iframe, frame, object, embed') !== null
+    || Array.from(document.querySelectorAll('*')).some((element) => !ownOverlay(element) && (element.shadowRoot !== null || element.localName.includes('-')));
+  /** How long the animations still run that end before `until`. Those that take longer, or never end, are not waited for. */
+  const animatedMs = (until: number) => {
+    const now = performance.now();
+    return Math.max(0, ...document.getAnimations().map(({ playState, currentTime, playbackRate, effect }) => {
+      const end = Number(effect?.getComputedTiming().endTime);
+      if (playState !== 'running' || typeof currentTime !== 'number' || !playbackRate) return 0;
+      // The time of an animation moves on with each drawn frame, so one that is due needs another look.
+      const left = Math.max(10, (playbackRate > 0 ? end - currentTime : currentTime) / Math.abs(playbackRate));
+      return now + left <= until ? left : 0;
+    }));
   };
 
   return {
@@ -66,36 +79,32 @@ function watchPage(quietMs: number, settleLimitMs: number, reactionMs: number, t
       lookedAt = performance.now();
       return { ...place(), count: text === null ? 0 : countText(text) };
     },
-    async react({ unseen, toggles, readValue }: Reaction, modalBefore: boolean, element?: HTMLInputElement) {
+    async react({ allowMs, fromNow }: Reaction, modalBefore: boolean) {
       // Lets the tasks that the action queued run first.
-      await new Promise<void>((resolve) => { setTimeout(resolve); });
-      // The time the page has already had since the input counts, except after a request, which it answers only now.
-      const start = inputAt > lookedAt && !unseen ? inputAt : performance.now();
-      const blind = unseen || (element !== undefined && hidden(element));
-      const { pressed, expanded, selected } = toggles ?? {};
-      const aria = element !== undefined && (element.hasAttribute('aria-checked') || [pressed, expanded, selected].some((value) => value !== undefined));
-      const sameState = () => aria && JSON.stringify(elementState.call(element)) === JSON.stringify(toggles);
+      await after(0);
+      // The time the page has already had since the input counts.
+      const start = inputAt > lookedAt && !fromNow ? inputAt : performance.now();
       for (;;) {
         if (!modalBefore && openModal()) {
           // Its content can follow in the same drawing.
-          await new Promise<void>((resolve) => { setTimeout(resolve, 50); requestAnimationFrame(() => resolve()); });
+          await Promise.race([after(50), new Promise((resolve) => { requestAnimationFrame(resolve); })]);
           break;
         }
-        const limit = blind || changes !== seen ? reactionMs : sameState() ? toggleMs : 0;
-        const left = start + limit - performance.now();
+        const left = start + (changes !== seen ? reactionMs : allowMs) - performance.now();
         if (left <= 0) break;
         await changedOr(left);
       }
-      return { ...place(), state: element && elementState.call(element), value: readValue && element ? fieldValue.call(element) : undefined };
+      return { ...place(), changed: changes !== seen };
     },
     modal: openModal,
     /** `idleMs`: how long ago the last thing happened that can make the page change. */
     async settle(idleMs: number) {
       const start = performance.now();
-      const from = start - idleMs;
+      const from = unseen() ? start : start - idleMs;
       for (;;) {
         const now = performance.now();
-        const left = Math.min(Math.max(lastChange, from) + quietMs, start + settleLimitMs) - now;
+        const quietIn = Math.max(lastChange, from) + quietMs - now;
+        const left = Math.min(Math.max(quietIn, animatedMs(start + animationLimitMs)), start + settleLimitMs - now);
         if (left <= 0) return true;
         await changedOr(left);
       }
@@ -106,49 +115,67 @@ function watchPage(quietMs: number, settleLimitMs: number, reactionMs: number, t
 /** What a page shows once it has loaded, or has had some time to. */
 async function loadedPage(limitMs: number) {
   if (document.readyState === 'loading') {
-    await new Promise<void>((resolve) => {
-      document.addEventListener('DOMContentLoaded', () => resolve(), { once: true });
-      setTimeout(resolve, limitMs);
-    });
+    await Promise.race([
+      new Promise<void>((resolve) => { document.addEventListener('DOMContentLoaded', () => resolve(), { once: true }); }),
+      scheduler.postTask(() => undefined, { delay: limitMs }),
+    ]);
   }
   return { url: location.href, title: document.title, modal: openModal() };
 }
 
-const GONE = /cannot find context|could not find object|navigated or closed|context was destroyed|promise was collected|same javascript world/i;
-
 function startWatcher(engine: Engine, state: TabState) {
-  state.watcher ??= engine.evaluate<{ objectId: string }>(state.tabId,
-    expression(watchPage, [QUIET_MS, SETTLE_LIMIT_MS, REACTION_MS, TOGGLE_MS], { openModal, countText, elementState, fieldValue }), { byValue: false });
+  state.watcher ??= (async () => {
+    const { tabId } = state;
+    const frameId = state.topFrameId ?? (await engine.frames(tabId))[0].frameId;
+    const { executionContextId } = await engine.cdp<{ executionContextId: number }>(tabId, 'Page.createIsolatedWorld', { frameId, worldName: 'browser-pact' });
+    const { result } = await engine.cdp<{ result: { objectId: string } }>(tabId, 'Runtime.evaluate', {
+      contextId: executionContextId,
+      expression: expression(watchPage, [QUIET_MS, SETTLE_LIMIT_MS, ANIMATION_LIMIT_MS, REACTION_MS], { openModal, countText }),
+    });
+    return result;
+  })();
   return state.watcher;
 }
 
 /** Asks the watcher of the tab's document, and starts one in a document that has none. */
-async function ask<T>(engine: Engine, state: TabState, method: string, args: unknown[], objectId?: string, deadlineMs?: number): Promise<T> {
+async function ask<T>(engine: Engine, state: TabState, method: string, args: unknown[], deadlineMs?: number): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
     const watcher = startWatcher(engine, state);
     try {
-      const reply = await engine.cdp<any>(state.tabId, 'Runtime.callFunctionOn', {
-        objectId: (await watcher).objectId, functionDeclaration: `function(...args) { return this.${method}(...args); }`,
-        arguments: [...args.map((value) => ({ value: value as never })), ...(objectId ? [{ objectId }] : [])],
-        returnByValue: true, awaitPromise: true,
-      }, undefined, deadlineMs);
-      if (reply.exceptionDetails) throw new Error(String(reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text));
-      return reply.result?.value as T;
+      return await engine.callOn<T>(state.tabId, (await watcher).objectId, `function(...args) { return this.${method}(...args); }`,
+        args, undefined, true, deadlineMs);
     } catch (error) {
-      if (state.watcher === watcher) state.watcher = undefined;
-      if (attempt || !(error instanceof ProtocolFailure) || !GONE.test(error.message)) throw error;
+      // One that answers late is still there.
+      if (state.watcher === watcher && !isTimeout(error)) state.watcher = undefined;
+      if (attempt || !(error instanceof ProtocolFailure) || !CONTEXT_GONE.test(error.message)) throw error;
     }
   }
+}
+
+export const isTimeout = (error: unknown) => error instanceof ProtocolFailure && error.code === 'TIMEOUT';
+
+/** Notes a navigation that no result has told. */
+function noteNavigation(state: TabState) {
+  const { lastReceipt } = state;
+  if (!lastReceipt) return false;
+  const navigated = state.navigations > lastReceipt.navigations ? true
+    : state.sameDocument > lastReceipt.sameDocument ? 'same-document' : undefined;
+  if (!navigated) return false;
+  state.late = { ...state.late, navigated: state.late?.navigated === true || navigated };
+  Object.assign(lastReceipt, { navigations: state.navigations, sameDocument: state.sameDocument });
+  return navigated === true;
 }
 
 /** Collects what the page did after the last receipt and before `askedAt`, so that the next tool result can tell it. */
 export function noteLate(engine: Engine, state: TabState, modal: Modal | null, tabs: TabSummary[] | undefined, askedAt: number) {
   const { lastReceipt } = state;
   if (!lastReceipt) return;
+  // A modal of a new document is news, whatever the old one showed.
+  const modalTold = !noteNavigation(state) && lastReceipt.modal;
   const late = { ...state.late };
-  if (modal && !lastReceipt.modal) late.modal = modal;
+  if (modal && !modalTold) late.modal = modal;
   const popups = state.windowOpens > lastReceipt.windowOpens
-    ? tabs?.filter(({ tabId }) => !lastReceipt.tabs.has(tabId)) ?? [] : [];
+    ? tabs?.filter(({ tabId }) => !lastReceipt.tabs.has(tabId) && !engine.ownTabs.has(tabId)) ?? [] : [];
   if (popups.length) late.popups = [...late.popups ?? [], ...popups.map(({ tabId, url = '' }) => ({ tabId, url }))];
   if (lastReceipt.requests) {
     const until = Math.min(askedAt, lastReceipt.at + REACTION_MS);
@@ -156,13 +183,29 @@ export function noteLate(engine: Engine, state: TabState, modal: Modal | null, t
     if (requests.length) late.requests = [...late.requests ?? [], ...requests].slice(0, MAX_RECEIPT_REQUESTS);
   }
   if (Object.keys(late).length) state.late = late;
-  state.lastReceipt = askedAt - lastReceipt.at >= REACTION_MS ? undefined : {
+  // A document that the page asked for in time can still come.
+  state.lastReceipt = askedAt - lastReceipt.at >= REACTION_MS && state.navigating === undefined ? undefined : {
     ...lastReceipt, lookedAt: askedAt, modal: modal !== null, tabs: new Set([...lastReceipt.tabs, ...popups.map(({ tabId }) => tabId)]),
   };
 }
 
+/** What the page did after the last receipt, to be told once. A navigation can also have come while the tool ran. */
+export async function takeLate(engine: Engine, state: TabState) {
+  noteNavigation(state);
+  const { late } = state;
+  state.late = undefined;
+  if (!late?.navigated) return late;
+  const { navigated, ...rest } = late;
+  const page = await loaded(engine, state, 1_000).catch(() => undefined);
+  if (!page) return late;
+  const { url, title } = page;
+  state.lastUrl = url;
+  state.lastTitle = title;
+  return { navigated, url, title, ...rest };
+}
+
 export const lookAtPage = (engine: Engine, state: TabState, text?: string) =>
-  ask<PageLook>(engine, state, 'look', [text ?? null]);
+  ask<PagePlace & { count: number }>(engine, state, 'look', [text ?? null]);
 
 /** For tools that are no actions: looks for what the page did after the last receipt, if none has looked late enough. */
 export async function lookForMore(engine: Engine, state: TabState) {
@@ -170,26 +213,29 @@ export async function lookForMore(engine: Engine, state: TabState) {
   const askedAt = performance.now();
   const [modal, space] = await Promise.all([
     // A page that hangs must not hold back the tool, which may be about to close it.
-    ask<Modal | null>(engine, state, 'modal', [], undefined, 1_000).catch(() => null),
+    ask<Modal | null>(engine, state, 'modal', [], 1_000).catch(() => undefined),
     state.windowOpens > state.lastReceipt.windowOpens ? engine.spaceOfTab(state.tabId) : undefined,
   ]);
-  noteLate(engine, state, modal, space?.tabs, askedAt);
+  if (modal !== undefined) noteLate(engine, state, modal, space?.tabs, askedAt);
 }
 
 /** Answers once the page has shown what the action did: at once if nothing suggests that more follows. */
-export const pageReaction = (engine: Engine, state: TabState, how: Reaction, modalBefore: boolean, objectId?: string) =>
-  ask<PageReaction>(engine, state, 'react', [how, modalBefore], objectId);
+export const pageReaction = (engine: Engine, state: TabState, how: Reaction, modalBefore: boolean) =>
+  ask<PageReaction>(engine, state, 'react', [how, modalBefore], ANSWER_MS);
+
+const loaded = (engine: Engine, state: TabState, deadlineMs: number) =>
+  engine.evaluate<PagePlace>(state.tabId, expression(loadedPage, [REACTION_MS], { openModal }), { awaitPromise: true, deadlineMs });
 
 /** The page that the action went to. Its own changes say nothing about the action, so they need no wait. */
 export async function newPage(engine: Engine, state: TabState): Promise<PageReaction> {
-  const page = await engine.evaluate<PageReaction>(state.tabId, expression(loadedPage, [REACTION_MS], { openModal }), { awaitPromise: true });
+  const page = await loaded(engine, state, ANSWER_MS);
   // Ready for the next action.
   void startWatcher(engine, state).catch(() => { state.watcher = undefined; });
   return page;
 }
 
-/** Waits until no request is in flight and the DOM has been quiet since the last change, input and request. */
+/** Waits until no request is in flight, the DOM has been quiet since the last change, input and request, and short animations are over. */
 export async function settlePage(engine: Engine, state: TabState) {
   await engine.requestsDone(state, SETTLE_LIMIT_MS);
-  await ask(engine, state, 'settle', [Math.max(0, performance.now() - engine.lastActivity(state))]).catch(() => undefined);
+  await ask(engine, state, 'settle', [Math.max(0, performance.now() - engine.lastActivity(state))], SETTLE_LIMIT_MS + ANSWER_MS).catch(() => undefined);
 }
