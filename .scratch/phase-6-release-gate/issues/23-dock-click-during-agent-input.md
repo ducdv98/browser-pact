@@ -16,6 +16,8 @@
 - [x] The test in `take-over` needs one click, not many, and does not fail in 30 runs in a row
 - [x] The Technical specification describes the behaviour
 
+**Final run on 6464e0a:** 44 of 45 end-to-end files (see "Left as it is" for the one failure), all 729 unit tests, the `take-over` test with one click 30 of 30, three files at a time. Not run: hosted CI, macOS, a real mouse. Nobody but the author has read the changes after bb8493e.
+
 **The open box:** proven for typing, clicks, pointer drags and scrolls, and on a slow page. A press that falls into a running native drag (HTML drag and drop) is still lost, because Chrome itself drops it. A drag waits for a mouse that has just come to the Dock, which makes this rare. Whether that is enough to close the ticket is for the lead or the owner.
 
 ## Measured
@@ -100,6 +102,7 @@ Median of 8 actions in ms, now and before this ticket, on the same machine: drag
 - Chrome drops every press in the middle of a native drag (measured with a drag kept running). A drag therefore waits up to 1 s before its press for a mouse that has just come to the Dock, but a press that falls into a running one is lost.
 - The Person's mouse of all these tests comes through DevTools. No test used a real mouse.
 - On a page that is busy two thirds of the time while the Agent's pointer moves without a pause, the overlay missed a mouse that came to the Dock and stopped at once in 1 of 27 runs (2 of 27 before the blocker change). It is seen with its next move.
+- On a page with a cross-site frame the gate opens between steps at most every 100 ms, so a mouse that comes to the Dock and stops can be missed there too. `dock-click`: "the gate closes again when the mouse goes from the Dock to a frame during one long action (localhost)" failed because of this in the full run on 6464e0a, and passed in 15 of 15 runs after it. It can fail again in CI.
 - While the Person's mouse is on the Dock the gate is open during the Agent's steps too. Then only the listeners keep a click beside the Dock off the page, until the overlay has told that the mouse left.
 - Keys in a frame that the page wrote itself: a listener that the page puts on the window in the same moment as `document.open()` comes before the Shield's.
 - That a late `mouse-in-frame` message does not hide a newer place of the mouse has no test of its own.
