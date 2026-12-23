@@ -101,6 +101,7 @@ export interface Actionable {
   removed?: boolean;
   inFrame: boolean;
   box: { x: number; y: number; width: number; height: number };
+  toggles?: Toggles;
 }
 
 /** Called with `this` set to the element. Scrolls it into view and reports the click point and what covers it. */
@@ -155,13 +156,61 @@ export function actionability(this: Element, force: boolean, dropTarget = false)
   const covered = !force && top && !owner(top) ? describe(top) : undefined;
   return {
     x, y, desc: describe(element), coveredBy: covered, disabled, tag: element.localName,
-    inFrame: window !== window.top,
+    inFrame: window !== window.top, toggles: elementState.call(element),
     box: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
   };
 }
 
-/** Called with `this` set to the element; returns the toggle state and the accessible description. */
-export function elementState(this: Element) {
+/** Called with `this` set to the matches of `findElements`. With `alone`, no other document can hold a match, so a single one is checked too. */
+export function checkMatches(this: ReturnType<typeof findElements>, alone: boolean, force: boolean, dropTarget: boolean) {
+  const { total, visibleCount, info } = this;
+  const single = alone && (visibleCount || total) === 1;
+  return { total, visibleCount, info, check: single ? actionability.call(this[0], force, dropTarget) : undefined };
+}
+
+export interface Modal { name: string; buttons: string[] }
+
+/** The HTML dialog or ARIA modal that is open and visible, if any. */
+export function openModal(): Modal | null {
+  const dialogs = Array.from(document.querySelectorAll('dialog[open], [aria-modal="true"]')).filter((element) => {
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  });
+  const dialog = dialogs.at(-1);
+  if (!dialog) return null;
+  const collapse = (value: string | null | undefined) => (value ?? '').replace(/\s+/g, ' ').trim();
+  const labelled = dialog.getAttribute('aria-labelledby')?.split(/\s+/).map((id) => document.getElementById(id)?.textContent).join(' ');
+  const name = collapse(labelled) || collapse(dialog.getAttribute('aria-label')) || collapse(dialog.querySelector('h1,h2,h3,h4,[role=heading]')?.textContent);
+  const buttons = Array.from(dialog.querySelectorAll('button, [role=button], input[type=button], input[type=submit]'))
+    .map((button) => collapse((button as HTMLInputElement).value || button.textContent)).filter(Boolean);
+  return { name, buttons };
+}
+
+/** How often a text occurs in the document, its open shadow roots and same-origin iframes. */
+export function countText(needle: string) {
+  const collapse = (value: string) => value.replace(/\s+/g, ' ');
+  const count = (root: Document | ShadowRoot, depth: number): number => {
+    let total = 0;
+    const body = root instanceof Document ? root.body : root;
+    const content = collapse((body as HTMLElement | ShadowRoot & { innerText?: string })?.textContent ?? '');
+    for (let at = content.indexOf(needle); at >= 0; at = content.indexOf(needle, at + 1)) total += 1;
+    if (depth < 5) {
+      for (const element of root.querySelectorAll('*')) {
+        if (element.shadowRoot) total += count(element.shadowRoot, depth + 1);
+        if (element instanceof HTMLIFrameElement) {
+          try { if (element.contentDocument) total += count(element.contentDocument, depth + 1); } catch { /* cross-site */ }
+        }
+      }
+    }
+    return total;
+  };
+  return count(document, 0);
+}
+
+export interface Toggles { checked?: boolean; pressed?: boolean; expanded?: boolean; selected?: boolean }
+
+/** Called with `this` set to the element; returns its toggle state. */
+export function elementState(this: Element): Toggles {
   const element = this as HTMLInputElement;
   return {
     checked: typeof element.checked === 'boolean' && element.type !== 'text' ? element.checked
@@ -170,6 +219,13 @@ export function elementState(this: Element) {
     expanded: element.getAttribute('aria-expanded') === null ? undefined : element.getAttribute('aria-expanded') === 'true',
     selected: element.getAttribute('aria-selected') === null ? undefined : element.getAttribute('aria-selected') === 'true',
   };
+}
+
+/** Called with `this` set to a field; returns what it holds, but never a password. */
+export function fieldValue(this: Element): string | undefined {
+  const field = this as HTMLInputElement;
+  if (field.type === 'password') return undefined;
+  return 'value' in field ? field.value : (field as HTMLElement).isContentEditable ? (field as HTMLElement).textContent ?? undefined : undefined;
 }
 
 /** Focuses the element and reports whether it is a text field. */

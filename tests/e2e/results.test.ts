@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { expectToolError, waitFor } from './g1-tools.ts';
 import { openPage, textBlock } from './g2-tools.ts';
 import { extensionWorker } from './g3-tools.ts';
@@ -61,6 +62,95 @@ test('action receipts show only relevant redacted requests, navigation, modals, 
     assert.equal(navigated.navigated, true);
     assert.equal(navigated.url, `${harness.urls.main}/input-next.html`);
     assert.equal(navigated.title, 'Next input document');
+  });
+});
+
+test('a receipt waits for a page that reacts, and what opens later is told with the next result', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, tabId, call, reply, action } = await openPage(harness, 'Late reactions', `${harness.urls.main}/results.html`);
+    const late = (from: number, result: Awaited<ReturnType<typeof reply>>) => (result.content as { type: string; text?: string }[]).slice(from)
+      .flatMap(({ text }) => /^The page did more after the result of your last action: (.*)$/.exec(text ?? '')?.[1] ?? [])
+      .map((text) => JSON.parse(text));
+    const expected = { name: 'Review this order', buttons: ['Confirm order', 'Return to orders'] };
+    const onClick = (code: string) => page.evaluate(`void (document.querySelector('#noop').onclick = () => {
+      const dialog = document.querySelector('dialog');
+      ${code}
+    })`);
+    const close = () => page.evaluate("document.querySelector('dialog').close()");
+
+    // The page shows that it is working on the click, so the receipt waits for the modal.
+    await onClick("document.querySelector('#status').textContent = 'Working'; setTimeout(() => dialog.showModal(), 60);");
+    assert.deepEqual((await action<{ modal: object }>('click', { target: '#noop' })).modal, expected);
+    await close();
+    // Changes inside a component cannot be seen from outside, so it gets the same time.
+    await page.evaluate(`(() => {
+      customElements.define('x-review', class extends HTMLElement {
+        connectedCallback() { this.attachShadow({ mode: 'open' }).innerHTML = '<button>Open review</button>'; }
+      });
+      document.querySelector('main').prepend(document.createElement('x-review'));
+      document.querySelector('x-review').onclick = () => setTimeout(() => document.querySelector('dialog').showModal(), 60);
+    })()`);
+    for (const target of ['x-review', 'text="Open review"']) {
+      assert.deepEqual((await action<{ modal: object }>('click', { target })).modal, expected, target);
+      await close();
+    }
+    // A frame can open a modal in the page around it.
+    await page.evaluate(`new Promise((resolve) => {
+      const frame = document.createElement('iframe');
+      frame.srcdoc = '<button onclick="parent.postMessage(1)">Ask the page</button>';
+      frame.onload = resolve;
+      onmessage = () => setTimeout(() => document.querySelector('dialog').showModal(), 60);
+      document.querySelector('main').prepend(frame);
+    })`);
+    assert.deepEqual((await action<{ modal: object }>('click', { target: 'text="Ask the page"' })).modal, expected);
+    await close();
+    // A control that did not change its state yet gets time to do so.
+    await page.evaluate("document.querySelector('#noop').setAttribute('aria-expanded', 'false')");
+    await onClick("setTimeout(() => document.querySelector('#noop').setAttribute('aria-expanded', 'true'), 30);");
+    assert.deepEqual((await action<{ state: object }>('click', { target: '#noop' })).state, { expanded: true });
+    await page.evaluate("document.querySelector('#noop').removeAttribute('aria-expanded')");
+
+    // Nothing shows that this modal is coming. Every kind of result tells it, once.
+    const isOpen = () => page.evaluate<boolean>("document.querySelector('dialog').open");
+    for (const next of [
+      () => reply('evaluate', { expression: '1 + 1' }), () => reply('snapshot'), () => reply('screenshot'),
+      () => reply('press', { keys: 'Shift' }), () => harness.callToolReply(0, 'browser_click', { tabId, target: '#finish', button: 'left', clickCount: 1 }),
+    ]) {
+      await onClick('setTimeout(() => dialog.showModal(), 400);');
+      const first = await reply('click', { target: '#noop' });
+      assert.equal(JSON.parse(textBlock(first)).modal, undefined);
+      assert.deepEqual(late(0, first), []);
+      await waitFor(isOpen, Boolean, 'The modal should open');
+      assert.deepEqual(late(1, await next()), [{ modal: expected }], String(next));
+      assert.deepEqual(late(0, await reply('evaluate', { expression: '1 + 1' })), [], String(next));
+      await close();
+    }
+    // The same holds for a tab and a request. A request long after the action has nothing to do with it.
+    await onClick(`setTimeout(() => window.open('/input-next.html'), 400); setTimeout(() => fetch('/wait-api'), 400);`);
+    await action('click', { target: '#noop' });
+    await delay(1_000);
+    const [{ popups, ...rest }] = late(1, await reply('evaluate', { expression: '1 + 1' }));
+    assert.deepEqual([popups.map(({ url }: { url: string }) => url), rest], [[`${harness.urls.main}/input-next.html`], {}]);
+    await harness.callTool(0, 'browser_tabs', { action: 'activate', tabId });
+    // A modal that was open before the action is no news.
+    await page.evaluate("document.querySelector('dialog').showModal()");
+    const inside = await reply('click', { target: 'text="Confirm order"' });
+    assert.equal(JSON.parse(textBlock(inside)).modal, undefined);
+    assert.deepEqual(late(0, inside), []);
+
+    // A page with an open JavaScript dialog answers nothing, so the Agent hears of it instead of waiting.
+    await onClick("setTimeout(() => alert('Order is late'), 400);");
+    await action('click', { target: '#noop' });
+    await delay(800);
+    assert.match(expectToolError(await call('snapshot'), 'ELEMENT_NOT_ACTIONABLE'), /alert.*Order is late.*browser_dialog/);
+    await action('dialog', { accept: true });
+    assert.match(textBlock(await reply('snapshot')), /Order results/);
+
+    // A page reached through the history is still a page the action went to.
+    await action('click', { target: '#finish' });
+    await page.evaluate("document.body.insertAdjacentHTML('afterbegin', '<button id=back onclick=\"history.back()\">Back</button>')");
+    const back = await action<{ navigated: boolean; title: string }>('click', { target: '#back' });
+    assert.deepEqual([back.navigated, back.title], [true, 'Order results']);
   });
 });
 
