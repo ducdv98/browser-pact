@@ -73,6 +73,8 @@ What the overlay sees with the gate closed: nothing. A fast click without a move
 - A native drag could be reported as done although the page did not get the drop. It now gets `INPUT_INTERRUPTED` (`dock-click`: "a native drag keeps its gate closed until the drop, and tells when the page did not get the drop").
 - The page could see the Person's mouse on the Dock, and a wheel there scrolled it. Not any more while an action runs.
 
+- With the gate open between steps, a flood of clicks on the page reached the overlay and cost the Agent its next step: `acceptance` failed in 3 of 5 runs ("The page did not answer the overlay request"), without a click on the page. For 150 ms after a press beside the Dock the gate now stays closed between steps, and the overlay does no hit test for places outside the Dock's box.
+
 ## Decisions for the owner to review
 
 - **The native gate is open between two steps**, where it was closed. Alternative: closed, with a pause when the mouse nears the Dock, which cannot see the mouse come. Undo: the `gap` reason in `input-gate.ts`.
@@ -80,6 +82,7 @@ What the overlay sees with the gate closed: nothing. A fast click without a move
 - **For 1 s after a key of the Person the gate closes around permits again**, also with the mouse on the Dock. A click in that second can be lost. Alternative: keep it open, and accept that the same key at the same moment passes for the Agent's more easily. Undo: `TYPING_MS` in `overlay-channel.ts`.
 - **A drag waits up to 1 s before its press** for a mouse that has just come to the Dock or is still moving. A Person who keeps the mouse moving over the page makes each drag up to 1 s slower.
 - **The page does not see the Person's mouse on the Dock while an action runs.** Before, it could.
+- **For 150 ms after a press beside the Dock the gate does not open between steps.** Undo or change: `PRESSING_MS` in `overlay-channel.ts`.
 - **A press on the Dock holds the Agent for 1 s at most in a burst.** Undo or change: `DOCK_HOLD_MS`.
 
 ## Left as it is
@@ -87,6 +90,8 @@ What the overlay sees with the gate closed: nothing. A fast click without a move
 - Chrome drops every press in the middle of a native drag (measured with a drag kept running). A drag therefore waits up to 1 s before its press for a mouse that has just come to the Dock, but a press that falls into a running one is lost.
 - The Person's mouse of all these tests comes through DevTools. No test used a real mouse.
 - `dock-click`: "the Agent's moves that a slow page handles late do not hide the mouse on the Dock" also passes without the memory of ended permits (`wasAgentInput`), so it guards the behaviour but does not prove that part of the code. Traces under load showed such late moves.
+- On a busy machine Chrome can merge a single move of the Person's mouse with the Agent's own, or drop it while the gate is closed. The overlay then learns only from the next move that the mouse came or left. Until then the gate can stay open; the Shield still refuses all input to the page. A test that sent one single move into a frame failed because of this and now moves as a hand does.
+- `burst` in `input-gate.ts` has become long. Splitting it is left for later.
 - A touch or pen that comes down on the Dock without a move before it can be lost during an action.
 - Seen before the change too: a Person's press on the page's own scrollbar scrolls the page although the Agent drives, also between actions. A scrollbar inside the page moved only while an action ran.
 - If Chrome replaces the debugger session in the middle of an action, the rest of it runs with the native gate open and only the Shield. It was so before.
