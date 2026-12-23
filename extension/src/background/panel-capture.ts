@@ -1,4 +1,4 @@
-import { contentType, maskBody, maskCredentials, maskUrl } from '../../../shared/credential-mask.ts';
+import { contentType, decodeText, maskBody, maskCredentials, maskUrl } from '../../../shared/credential-mask.ts';
 import { isLocalUrl } from '../../../shared/local-url.ts';
 import type { JsonObject } from '../../../shared/protocol.ts';
 import { ProtocolFailure } from '../../../shared/protocol-error.ts';
@@ -253,7 +253,8 @@ class TabCapture {
           !this.network.has(detail.id)) return;
       const { body, base64Encoded } = value as { body: string; base64Encoded: boolean };
       if (body.length > bodyLimit) return;
-      const text = base64Encoded ? new TextDecoder().decode(Uint8Array.from(atob(body), (char) => char.charCodeAt(0))) : body;
+      const bytes = base64Encoded ? atob(body) : '';
+      const text = base64Encoded ? decodeText(bytes)?.text ?? bytes : body;
       detail.body = bodyPreview(text, type);
       this.changed();
     }).catch(() => undefined).finally(() => { this.pendingBodies--; });

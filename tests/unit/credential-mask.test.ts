@@ -54,16 +54,30 @@ test('masks multipart fields in raw results and keeps every other byte', () => {
     ['name="item"', 'kettle'], ['name="password"', 'two\r\nlines'], ['name="user[token]"', 'abc'],
     ['filename="a; name=item.txt"; name="secret"', 'file text'], ['name=otp', '123456'],
     ['name="details"\r\nContent-Type: application/json', '{"apiKey":"abc","n":1}'],
+    ['name="data"\r\nContent-Type: application/x-www-form-urlencoded', '$a=1&token=form-secret'],
     ['name="photo"; filename="token.png"\r\nContent-Type: image/png', '\0\x01binary'],
   ]);
   const expected = body.replace('two\r\nlines', '[redacted 10 chars]').replace('\r\nabc\r\n', '\r\n[redacted 3 chars]\r\n')
-    .replace('file text', '[redacted 9 chars]').replace('123456', '[redacted 6 chars]').replace('"abc"', '"[redacted 3 chars]"');
+    .replace('file text', '[redacted 9 chars]').replace('123456', '[redacted 6 chars]').replace('"abc"', '"[redacted 3 chars]"')
+    .replace('form-secret', '%5Bredacted+11+chars%5D');
   assert.deepEqual(maskCredentials({ postData: body }), { postData: expected });
   // Chrome splits a form with files into entries, so a later entry starts at a line end.
   assert.deepEqual(maskCredentials({ postDataEntries: [{ bytes: base64('\r\n' + body) }] }),
     { postDataEntries: [{ bytes: base64('\r\n' + expected) }] });
   assert.equal(maskCredentials(multipart([['name="password"', 'abcdef']], '').slice(0, -5)),
     '--example\r\nContent-Disposition: form-data; name="password"\r\n\r\n[redacted 3 chars]');
+});
+
+test('ends multipart fields only at the real boundary and leaves binary files alone', () => {
+  const expected = (value: string) => multipart([['name="password"', `[redacted ${value.length} chars]`]]);
+  const value = 'one\r\n--example-two\r\nthree';
+  assert.equal(maskCredentials(multipart([['name="password"', value]])), expected(value));
+  assert.equal(maskCredentials('preamble\r\n' + multipart([['name="password"', 'abc']])), 'preamble\r\n' + expected('abc'));
+  const mixed = (token: string) => Buffer.from(multipart([
+    ['name="file"; filename="a.bin"\r\nContent-Type: application/octet-stream', '{"token":"x"}\0\xff'],
+    ['name="details"', `{"note":"\\u0100","token":"${token}"}`],
+  ]), 'latin1').toString('base64');
+  assert.deepEqual(maskCredentials({ body: mixed('abc'), base64Encoded: true }), { body: mixed('[redacted 3 chars]'), base64Encoded: true });
 });
 
 test('masks text in base64 bodies and keeps binary bodies intact', () => {
@@ -80,6 +94,7 @@ test('masks text in base64 bodies and keeps binary bodies intact', () => {
     };
     assert.equal(masked(utf16('{"token":"abc"}')), utf16('{"token":"[redacted 3 chars]"}'));
   }
+  assert.deepEqual(maskCredentials({ response: { body: base64('{"token":"abc"}') } }), { response: { body: base64('{"token":"[redacted 3 chars]"}') } });
   const png = base64(Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0xff]));
   for (const body of [png, base64('password'), base64('plain text'), 'not base64!', '']) assert.equal(masked(body), body);
   assert.equal(masked(latin('{"city":"é","token":"abc"}'), 'postData'), latin('{"city":"é","token":"[redacted 3 chars]"}'));
@@ -87,6 +102,18 @@ test('masks text in base64 bodies and keeps binary bodies intact', () => {
     { dataLength: 15, data: base64('{"token":"[redacted 3 chars]"}') });
   assert.deepEqual(maskCredentials({ opcode: 2, payloadData: base64('{"token":"abc"}') }),
     { opcode: 2, payloadData: base64('{"token":"[redacted 3 chars]"}') });
+});
+
+test('masks UTF-16 bodies that Chrome gives as text with a zero beside each character', () => {
+  for (const wide of [(text: string) => text.replace(/[^]/g, '$&\0'), (text: string) => text.replace(/[^]/g, '\0$&')]) {
+    assert.deepEqual(maskCredentials({ postData: wide('a=1&token=abc') }), { postData: wide('a=1&token=%5Bredacted+3+chars%5D') });
+    assert.equal(maskBody(wide('a=1&token=abc'), 'application/x-www-form-urlencoded'), wide('a=1&token=%5Bredacted+3+chars%5D'));
+    assert.equal(maskBody(wide('{"token":"abc'), 'application/json'), undefined);
+    assert.equal(maskCredentials(wide('hello')), wide('hello'));
+  }
+  // U+2031 is two ASCII bytes, so it has no zero.
+  assert.equal(maskCredentials('a\0=\0\x31\x20&\0t\0o\0k\0e\0n\0=\0b\0'),
+    'a\0=\0\x31\x20&\0' + 'token=%5Bredacted+1+chars%5D'.replace(/./g, '$&\0'));
 });
 
 test('masks JSON that does not parse as one value', () => {
@@ -99,6 +126,9 @@ test('masks JSON that does not parse as one value', () => {
     ['{"auth":{"x":["}",1', '{"auth":"[redacted 11 chars]"'],
     [')]}\',\n{"token":"abc"}', ')]}\',\n{"token":"[redacted 3 chars]"}'],
     ['{"a":"{\\"token\\":\\"abc\\",\\"b\\":1}",', '{"a":"{\\"token\\":\\"[redacted 3 chars]\\",\\"b\\":1}",'],
+    [`for(;;);${JSON.stringify({ note: 'Use "token": "x"' })}`, `for(;;);${JSON.stringify({ note: 'Use "token": "x"' })}`],
+    ['\ufeff{"token":"abc","note":"Use \\"token\\": \\"x\\""}', '\ufeff{"token":"[redacted 3 chars]","note":"Use \\"token\\": \\"x\\""}'],
+    ['{"password\\n":"abc",', '{"password\\n":"[redacted 3 chars]",'],
     ['{"author":"Jo","max_tokens":5,', '{"author":"Jo","max_tokens":5,'],
   ];
   for (const [body, expected] of cases) assert.equal(maskCredentials(body), expected);
@@ -110,6 +140,12 @@ test('masks form bodies by their content type and keeps the other fields as sent
   const headers = { 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8' };
   assert.deepEqual(maskCredentials({ headers, postData: 'first name=a%20b&$password=abc&n=~' }),
     { headers, postData: 'first name=a%20b&$password=%5Bredacted+3+chars%5D&n=~' });
+  assert.deepEqual(maskCredentials({ headers, postData: '[filter]=a&token=abc', postDataEntries: [{ bytes: base64('$a=1&token=abc') }] }),
+    { headers, postData: '[filter]=a&token=%5Bredacted+3+chars%5D', postDataEntries: [{ bytes: base64('$a=1&token=%5Bredacted+3+chars%5D') }] });
+  const plain = { 'Content-Type': 'text/plain' };
+  assert.deepEqual(maskCredentials({ headers: plain, postData: 'first name=Jo\r\nmore text\r\npassword=abc\r\n' }),
+    { headers: plain, postData: 'first name=Jo\r\nmore text\r\npassword=[redacted 3 chars]\r\n' });
+  assert.equal(maskBody('first name=Jo\r\npassword=abc\r\n', 'text/plain'), 'first name=Jo\r\npassword=[redacted 3 chars]\r\n');
   assert.equal(maskCredentials('*id=1&token=abc'), '*id=1&token=%5Bredacted+3+chars%5D');
   assert.equal(maskCredentials('variables=%7B%22password%22%3A%22abc%22%7D&q=a%20b'),
     `variables=${encodeURIComponent('{"password":"[redacted 3 chars]"}').replaceAll('%20', '+')}&q=a%20b`);
@@ -119,8 +155,14 @@ test('masks form bodies by their content type and keeps the other fields as sent
 test('masks header text, nameless cookies and URLs without an http scheme', () => {
   assert.deepEqual(maskCredentials({ headersText: 'HTTP/1.1 200 OK\r\nSet-Cookie: a=b; Path=/\r\nX-Api-Key: abc\r\nDate: now\r\n\r\n' }),
     { headersText: 'HTTP/1.1 200 OK\r\nSet-Cookie: a=[redacted 1 chars]; Path=/\r\nX-Api-Key: [redacted 3 chars]\r\nDate: now\r\n\r\n' });
+  assert.deepEqual(maskCredentials({ headersText: 'X-Api-Key: abc\r\n def\r\nDate: now\r\n' }),
+    { headersText: 'X-Api-Key: [redacted 9 chars]\r\nDate: now\r\n' });
   assert.deepEqual(maskCredentials({ cookie: 'abc; b=c' }), { cookie: '[redacted 3 chars]; b=[redacted 1 chars]' });
   assert.equal(maskCredentials('wss://example.com/live?token=abc'), 'wss://example.com/live?token=%5Bredacted+3+chars%5D');
+  assert.deepEqual(maskCredentials({ location: '../next?token=abc', urlFragment: '#a=1&token=abc' }),
+    { location: '../next?token=%5Bredacted+3+chars%5D', urlFragment: '#a=1&token=%5Bredacted+3+chars%5D' });
+  assert.equal(maskCredentials('https://example.com/?token=1&a=2&auth=3&token=4'),
+    `https://example.com/?a=2&${['token', 'token', 'auth'].map((name) => name + '=%5Bredacted+1+chars%5D').join('&')}`);
   assert.deepEqual(maskCredentials({ location: '/next?a=1&token=abc#x' }), { location: '/next?a=1&token=%5Bredacted+3+chars%5D#x' });
 });
 
@@ -133,13 +175,13 @@ test('returns text without credentials unchanged and stays fast on large bodies'
   }
   const size = 1_000_000;
   const large = [
-    'x'.repeat(size), '/' + '?'.repeat(size) + ' ', '{"a":"' + 'x'.repeat(size), '{"a":' + '\\'.repeat(size), '{' + '"'.repeat(size), '{"token":' + '['.repeat(size),
+    'x'.repeat(size), 'x\0'.repeat(size / 2), '/' + '?'.repeat(size) + ' ', '{"a":"' + 'x'.repeat(size), '{"a":' + '\\'.repeat(size), '{' + '"'.repeat(size), '{"token":' + '['.repeat(size),
     '{"a":1}\n'.repeat(size / 8) + '{', 'a='.repeat(size / 2), '--b\r\ncontent-disposition: form-data; name="a"\r\n\r\n' + '\r\n--'.repeat(size / 4),
     '--b\r\ncontent-disposition: form-data; ' + ';a="'.repeat(size / 4), 'a=1\n'.repeat(size / 4), '{"token":"' + '\\"'.repeat(size / 2),
   ];
   for (const body of large) {
     const started = performance.now();
-    maskCredentials({ body });
+    maskCredentials({ body, cookie: 'a=b;' + ' '.repeat(size), headersText: 'a:' + '\r\n '.repeat(size / 3) });
     maskCredentials({ body: base64(body), base64Encoded: true });
     const elapsed = performance.now() - started;
     assert.ok(elapsed < 5_000, `${JSON.stringify(body.slice(0, 40))} took ${Math.round(elapsed)} ms`);

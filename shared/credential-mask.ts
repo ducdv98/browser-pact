@@ -14,13 +14,16 @@ function maskUrlValue(value: string) {
   return /^\[redacted \d+ chars\]$/.test(value) ? value : redacted(value);
 }
 
+/** Masked parameters go to the end, grouped by name: saved URLs are compared in this form. */
 function maskParameters(params: URLSearchParams) {
-  for (const name of new Set(params.keys())) {
-    if (!secret(name)) continue;
-    const values = params.getAll(name);
-    params.delete(name);
-    for (const value of values) params.append(name, maskUrlValue(value));
+  const open: [string, string][] = [];
+  const masked = new Map<string, [string, string][]>();
+  for (const [name, value] of params) {
+    if (!secret(name)) open.push([name, value]);
+    else if (masked.has(name)) masked.get(name)!.push([name, maskUrlValue(value)]);
+    else masked.set(name, [[name, maskUrlValue(value)]]);
   }
+  return new URLSearchParams([...open, ...[...masked.values()].flat()]).toString();
 }
 
 export function maskUrl(value: string) {
@@ -33,15 +36,12 @@ export function maskUrl(value: string) {
       try { decoded = decodeURIComponent(decoded); } catch { /* The URL may contain a malformed escape. */ }
       if (maskUrlValue(decoded) !== decoded) url[field] = redacted(url[field]);
     }
-    if ([...url.searchParams.keys()].some(secret)) maskParameters(url.searchParams);
+    if ([...url.searchParams.keys()].some(secret)) url.search = maskParameters(url.searchParams);
     if (url.hash.includes('=')) {
       const separator = url.hash.indexOf('?');
       const prefix = separator === -1 ? '' : url.hash.slice(1, separator + 1);
       const params = new URLSearchParams(url.hash.slice(separator === -1 ? 1 : separator + 1));
-      if ([...params.keys()].some(secret)) {
-        maskParameters(params);
-        url.hash = prefix + params.toString();
-      }
+      if ([...params.keys()].some(secret)) url.hash = prefix + maskParameters(params);
     }
     return url.href;
   } catch {
@@ -56,28 +56,32 @@ function maskHeader(name: string, value: unknown): unknown {
     return match ? `${match[1]} ${redacted(match[2])}` : redacted(value);
   }
   if (name.toLowerCase() === 'cookie' || name.toLowerCase() === 'set-cookie') {
-    return value.split('\n').map((line) => line.split(';').map((part, index) =>
-      name.toLowerCase() === 'set-cookie' && index > 0 ? part
-        : part.replace(/^(\s*[^=]*=)?([\s\S]*)$/, (_, name: string | undefined, content: string) =>
-          name === undefined && !content.trim() ? content
-            : name === undefined ? content.replace(/\S[\s\S]*/, redacted) : name + redacted(content)),
-    ).join(';')).join('\n');
+    return value.split('\n').map((line) => line.split(';').map((part, index) => {
+      if (name.toLowerCase() === 'set-cookie' && index > 0) return part;
+      const separator = part.indexOf('=');
+      const content = separator === -1 ? part.trimStart() : part.slice(separator + 1);
+      return separator === -1 && !content ? part : part.slice(0, part.length - content.length) + redacted(content);
+    }).join(';')).join('\n');
   }
   return redacted(value);
 }
 
-/** Masks a URL that may lack a scheme and host, and keeps one without credentials as written. */
+/** Masks a full or relative URL, and keeps one without credentials as written. */
 function maskAddress(value: string) {
-  const relative = value.startsWith('/');
-  const origin = 'http://relative.invalid';
-  try {
-    const { href } = new URL(value, relative ? origin : undefined);
-    const masked = maskUrl(href);
-    if (masked === href) return value;
-    return !relative ? masked : value.startsWith('//') ? masked.slice('http:'.length) : masked.replace(origin, '');
-  } catch {
-    return value;
+  if (/^(?:https?|wss?):/i.test(value)) {
+    try {
+      const { href } = new URL(value);
+      const masked = maskUrl(href);
+      return masked === href ? value : masked;
+    } catch {
+      return value;
+    }
   }
+  const path = value.slice(0, value.search(/[?#]/));
+  const origin = 'http://relative.invalid/';
+  const { href } = new URL(origin + value.slice(path.length));
+  const masked = maskUrl(href);
+  return masked === href ? value : path + masked.slice(origin.length);
 }
 
 function maskJson(value: string): string {
@@ -130,7 +134,7 @@ function jsonValueEnd(text: string, start: number, escapes: number) {
 
 /** Masks the values after sensitive keys in JSON that does not parse, up to the end of a cut value. */
 function maskBrokenJson(text: string) {
-  const key = /(\\{0,15})"((?:[^"\\]|\\+u[0-9a-f]{4}){1,256})\1"\s*:\s*/gi;
+  const key = /(\\{0,15})"((?:[^"\\]|\\{1,16}(?:u[0-9a-f]{4}|[bfnrt/])){1,256})\1"\s*:\s*/gi;
   let result = '';
   let copied = 0;
   for (let match = key.exec(text); match; match = key.exec(text)) {
@@ -151,29 +155,45 @@ function maskBrokenJson(text: string) {
   return result + text.slice(copied);
 }
 
+const multipartStart = /(?:^|\n)--([^\r\n]{1,200})\r?\n[\w-]+:/;
+
+function isBinary(text: string) {
+  return /[\0-\x08\x0e-\x1f]/.test(text.slice(0, 1024));
+}
+
 function maskMultipart(text: string) {
-  const start = /^(?:\r?\n)*--([^\r\n]{1,200})\r?\n/.exec(text);
+  const start = multipartStart.exec(text);
   if (!start) return text;
   const delimiter = '\n--' + start[1];
-  return ('\n' + text).split(delimiter).map((part, index) => {
+  // A line that only begins like the boundary belongs to the field.
+  const parts: string[] = [];
+  for (const piece of ('\n' + text).split(delimiter)) {
+    if (!parts.length || /^(?:--)?[ \t]*(?:\r?\n|$)/.test(piece)) parts.push(piece);
+    else parts.push(parts.pop() + delimiter + piece);
+  }
+  return parts.map((part, index) => {
     if (index === 0) return part;
     const blank = /\r?\n\r?\n/.exec(part);
     if (!blank) return part;
     const content = blank.index + blank[0].length;
     const head = part.slice(0, content);
+    const type = /^content-type:([^\r\n]*)/im.exec(head)?.[1] ?? '';
     const disposition = /^content-disposition:([^\r\n]*)/im.exec(head)?.[1] ?? '';
     // Reading every parameter in order keeps a name inside a quoted file name from being taken for the field name.
-    const names = [...disposition.matchAll(/;\s*([\w*]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;"]*))/g)]
-      .filter(([, parameter]) => /^name\*?$/i.test(parameter)).map(([, , quoted, plain]) => (quoted ?? plain).trim());
+    const parameters = [...disposition.matchAll(/;\s*([\w*]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^;"]*))/g)]
+      .map(([, name, quoted, plain]) => ({ name: name.toLowerCase(), value: (quoted ?? plain).trim() }));
+    const sensitive = parameters.some(({ name, value }) => /^name\*?$/.test(name) && secret(value));
+    const file = parameters.some(({ name }) => /^filename\*?$/.test(name));
     // The line end before the next delimiter belongs to the delimiter.
     const end = part.endsWith('\r') ? part.length - 1 : part.length;
     const value = part.slice(content, end);
-    return head + (names.some(secret) ? redacted(value) : maskValue(value) ?? value) + part.slice(end);
+    if (!sensitive && file && isBinary(value)) return part;
+    return head + (sensitive ? redacted(value) : maskValue(value, type) ?? value) + part.slice(end);
   }).join(delimiter).slice(1);
 }
 
 /** Masks fields in place, so the other fields stay as they were sent. */
-function maskForm(text: string) {
+function maskForm(text: string): string {
   return text.split('&').map((field) => {
     const separator = field.indexOf('=');
     if (separator === -1) return field;
@@ -185,39 +205,72 @@ function maskForm(text: string) {
 
 const formName = String.raw`[\p{L}\p{N}_.*%+\[\]-]+`;
 const formField = new RegExp(`^${formName}(?:=.*)?$`, 'su');
-const formLine = new RegExp(`^(${formName})=(.*)$`, 'su');
+const formLine = new RegExp(`^${formName}=`, 'u');
+const jsonGuard = /^\ufeff?(?:\)\]\}'[^\n]*\n|for\s*\(;;\);|while\s*\(1\);)?/;
 
-/** Masks a text that is one URL or JSON. Undefined for other text. */
-function maskValue(value: string) {
-  if (/^(?:(?:https?|wss?):\/\/|\/\S*$)/i.test(value)) return maskAddress(value);
-  if (/^(?:\)\]\}'[^\n]*\n|for\s*\(;;\);|while\s*\(1\);)?\s*[\[{]/.test(value)) return maskJson(value);
+/** Masks a text that is one URL, one JSON value or, by its type, a form. Undefined for other text. */
+function maskValue(value: string, type = ''): string | undefined {
+  if (/^\s*application\/x-www-form-urlencoded\s*(?:;|$)/i.test(type)) return maskForm(value);
+  if (/^(?:https?|wss?):\/\//i.test(value) || /^[^\s?#=&]*[?#]\S*$/.test(value)) return maskAddress(value);
+  // Some sites put a line of script before JSON, so that other sites cannot load it.
+  const guard = jsonGuard.exec(value)![0];
+  const json = value.slice(guard.length);
+  if (/^\s*[\[{]/.test(json)) return guard + maskJson(json);
 }
+
+/** Masks a text/plain form, which has one field on each line. Undefined for other text. */
+function maskFormLines(text: string, type: string) {
+  const lines = text.split(/(\r?\n)/);
+  // Without the type, only a text with nothing but fields is taken for a form.
+  const isForm = /^\s*text\/plain\s*(?:;|$)/i.test(type) ? lines[0].includes('=')
+    : lines.every((line) => !line.trim() || formLine.test(line));
+  if (lines.length < 3 || !isForm) return;
+  return lines.map((line) => {
+    const separator = line.indexOf('=');
+    const name = line.slice(0, Math.max(separator, 0));
+    return name === name.trim() && secret(name) ? `${name}=${redacted(line.slice(separator + 1))}` : line;
+  }).join('');
+}
+
+/** Masks UTF-16 that Chrome read as UTF-8, so that a zero stands beside most characters. */
+function maskWide(value: string, mask: (text: string) => string | undefined) {
+  const { text, encode } = decodeText(toBinary(value))!;
+  const masked = mask(text);
+  if (masked === undefined || masked === text) return masked && value;
+  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(toBytes(encode(masked)));
+}
+
+const wideText = /^(?:[^\0]\0|\0[^\0])/;
 
 /** Masks the credentials in a text of any kind. Text without credentials comes back unchanged. */
 function maskText(value: string, type = ''): string {
-  const masked = maskValue(value);
+  if (wideText.test(value)) return maskWide(value, (text) => maskText(text, type))!;
+  const masked = maskValue(value, type);
   if (masked !== undefined) return masked;
-  if (/^\s*--[^\r\n]{1,200}\r?\n/.test(value) && /^content-disposition:/im.test(value)) return maskMultipart(value);
+  if (/^content-disposition:/im.test(value) && multipartStart.test(value)) return maskMultipart(value);
   if (!value.includes('=')) return value;
-  if (/^\s*application\/x-www-form-urlencoded\s*(?:;|$)/i.test(type)) return maskForm(value);
-  // A text/plain form has one field on each line.
-  const lines = value.split(/(\r?\n)/);
-  if (lines.length > 3 && lines.every((line) => !line.trim() || formLine.test(line))) {
-    return lines.map((line) => {
-      const [, name, content] = formLine.exec(line) ?? [];
-      return name !== undefined && secret(name) ? `${name}=${redacted(content)}` : line;
-    }).join('');
-  }
-  return value.split('&').every((field) => field === '' || formField.test(field)) ? maskForm(value) : value;
+  return maskFormLines(value, type)
+    ?? (value.split('&').every((field) => field === '' || formField.test(field)) ? maskForm(value) : value);
+}
+
+function toBytes(binary: string) {
+  return Uint8Array.from({ length: binary.length }, (_, index) => binary.charCodeAt(index));
+}
+
+/** The UTF-8 bytes of a text, held as one character each. */
+function toBinary(text: string) {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (let at = 0; at < bytes.length; at += 8192) binary += String.fromCharCode(...bytes.subarray(at, at + 8192));
+  return binary;
 }
 
 /** Reads bytes, held as one character each, as text. Undefined for what is clearly not text. */
-function decodeText(binary: string): { text: string; encode: (text: string) => string } | undefined {
-  const bytes = (length = binary.length) => Uint8Array.from({ length }, (_, index) => binary.charCodeAt(index));
+export function decodeText(binary: string): { text: string; encode: (text: string) => string } | undefined {
   const little = /^(?:\xff\xfe|[^\0]\0)/.test(binary);
   if (little || /^(?:\xfe\xff|\0[^\0])/.test(binary)) {
     return {
-      text: new TextDecoder(little ? 'utf-16le' : 'utf-16be', { ignoreBOM: true }).decode(bytes()),
+      text: new TextDecoder(little ? 'utf-16le' : 'utf-16be', { ignoreBOM: true }).decode(toBytes(binary)),
       encode: (text) => Array.from({ length: text.length }, (_, index) => {
         const code = text.charCodeAt(index);
         const [low, high] = [String.fromCharCode(code & 255), String.fromCharCode(code >> 8)];
@@ -226,40 +279,41 @@ function decodeText(binary: string): { text: string; encode: (text: string) => s
     };
   }
   // A form may hold a binary file, so only other bodies are judged by their first bytes.
-  if (!/^\s*--/.test(binary) && /[\0-\x08\x0e-\x1f]/.test(binary.slice(0, 1024))) return;
+  if (isBinary(binary) && !multipartStart.test(binary)) return;
   try {
     return {
-      text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes()),
-      encode: (text) => {
-        const encoded = new TextEncoder().encode(text);
-        let result = '';
-        for (let at = 0; at < encoded.length; at += 8192) result += String.fromCharCode(...encoded.subarray(at, at + 8192));
-        return result;
-      },
+      text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(toBytes(binary)),
+      encode: toBinary,
     };
   } catch {
     // Another character set: names and structure are ASCII, and one character per byte keeps the rest intact.
-    return { text: binary, encode: (text) => text };
+    return {
+      text: binary,
+      // Masked JSON may spell out a character that was an escape and does not fit in one byte.
+      encode: (text) => text.replace(/[^\0-\xff]/g, (char) => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0')),
+    };
   }
 }
 
-function maskBase64(value: string) {
+function maskBase64(value: string, type?: string) {
   let binary: string;
-  try { binary = atob(value); } catch { return maskText(value); }
+  try { binary = atob(value); } catch { return maskText(value, type); }
   const decoded = decodeText(binary);
   if (!decoded) return value;
-  const masked = maskText(decoded.text);
+  const masked = maskText(decoded.text, type);
   return masked === decoded.text ? value : btoa(decoded.encode(masked));
 }
 
 function maskHeaderText(text: string) {
-  return text.replace(/^([^\s:]+)(:[ \t]*)([^\r\n]*)/gm, (line, name: string, separator: string, value: string) =>
+  return text.replace(/^([^\s:]+)(:[ \t]*)([^\r\n]*(?:\r?\n[ \t][^\r\n]*)*)/gm, (_, name: string, separator: string, value: string) =>
     name + separator + String(secret(name) ? maskHeader(name, value) : maskText(value)));
 }
 
 /** Whether Chrome gives this field of a browser protocol object as base64. */
 function isBase64Field(name: string, record: Record<string, unknown>) {
-  return record.base64Encoded === true && /^(?:body|content|data|postData)$/.test(name) || name === 'bytes' || name === 'bufferedData' ||
+  return record.base64Encoded === true && /^(?:content|data|postData)$/.test(name) ||
+    // A cached response has no flag. Text that is not base64 is masked as text.
+    name === 'body' && record.base64Encoded !== false || name === 'bytes' || name === 'bufferedData' ||
     name === 'data' && typeof record.dataLength === 'number' || name === 'payloadData' && record.opcode === 2;
 }
 
@@ -276,6 +330,10 @@ export function maskCredentials(value: unknown): unknown {
     }
     if (name === 'cookies' && Array.isArray(content)) return [name, content.map(maskCredentials)];
     if (name === 'cookie' && typeof content === 'object') return [name, maskCredentials(content)];
+    // Chrome gives the parts of a request body beside its headers.
+    if (name === 'postDataEntries' && Array.isArray(content)) {
+      return [name, content.map((entry) => typeof entry?.bytes === 'string' ? { ...entry, bytes: maskBase64(entry.bytes, requestType) } : entry)];
+    }
     if (typeof content === 'string') {
       if (/^(?:request|response)?headersText$/i.test(name)) return [name, maskHeaderText(content)];
       if (isBase64Field(name, record)) return [name, maskBase64(content)];
@@ -325,6 +383,7 @@ function multipartBody(body: string, type: string): string | undefined {
 /** Masks complete bodies before callers shorten previews. Undefined suppresses ambiguous structured data. */
 export function maskBody(body: string | undefined, type = ''): string | undefined {
   if (body === undefined) return;
+  if (wideText.test(body)) return maskWide(body, (text) => maskBody(text, type));
   const mime = type.split(';', 1)[0].trim().toLowerCase();
   if (mime.startsWith('multipart/')) return mime === 'multipart/form-data' ? multipartBody(body, type) : undefined;
   if (/^--[^\r\n]+\r?\n/.test(body) && /^content-disposition:/im.test(body)) return;
@@ -344,7 +403,7 @@ export function maskBody(body: string | undefined, type = ''): string | undefine
       decodeURIComponent(body);
       return maskForm(body);
     }
-    return maskText(body);
+    return maskText(body, type);
   } catch {
     return undefined;
   }
