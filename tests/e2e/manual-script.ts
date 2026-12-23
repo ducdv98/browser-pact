@@ -18,13 +18,13 @@ import { withHarness } from './harness.ts';
 
 export interface Operator {
   /**
-   * Asks for the verdict on a point. The scene, if given, repeats until the Person answers; its signal says
+   * Asks for the verdict on a point, and returns it. The scene, if given, repeats until the Person answers; its signal says
    * that they did. The state, if given, is what the script can see itself: it is shown at each change and
    * never replaces the verdict.
    */
   check(
     point: string, scene?: (answered: AbortSignal) => Promise<unknown>, state?: () => Promise<string>,
-  ): Promise<void>;
+  ): Promise<'pass' | 'fail'>;
   /**
    * What was tested, for the evidence. withManualHarness() names its browser. A script that tests an installed
    * release names the commit of that release; otherwise it is the checkout.
@@ -116,7 +116,7 @@ export async function runManualScript(script: ManualScript, name: string, {
     }
     const playing = Promise.all([play(), watch()]);
     try {
-      verdicts[point] = await Promise.race([
+      return verdicts[point] = await Promise.race([
         answer(question.signal), playing.then(() => new Promise<never>(() => {})),
       ]);
     } finally {

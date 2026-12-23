@@ -448,7 +448,7 @@ Two option groups are shared:
 
 | Tool | Parameters | Behaviour |
 | --- | --- | --- |
-| `browser_snapshot` | `tabId`, `scope` (viewport \| full_page, default viewport), `maxLines?` (int 50–5000), `root?` | Accessibility snapshot (format in Automation engine). `root` = one element or iframe by ref or selector, its whole subtree |
+| `browser_snapshot` | `tabId`, `scope` (viewport \| full_page, default viewport), `maxLines?` (int 50–5000), `root?` | Accessibility snapshot (format in Automation engine). `root` = one element or iframe by ref or selector, its whole subtree; keeps the snapshot of a big page small. Refs keep their numbers across snapshots until the tab loads a new page |
 | `browser_screenshot` | `tabId`, `fullPage` (false), `target?`, `format` (png \| jpeg \| webp), `quality?` (int 1–100), `path?`, `overwrite?` (bool), `inline?` (bool), `includeOverlay` (false), `hiDpi` (false) | Image in CSS pixels unless `hiDpi`. Overlay hidden for the capture unless asked. With `path` the image is not inline unless `inline: true`. Large images without a path go to `~/.browser-pact/captures`. Meta: `{mimeType, bytes, savedTo, viewport, contentSize, clip, fullPage, scale, note}`. A pinch-zoomed viewport is captured as is; `scale` = image px per CSS px |
 | `browser_evaluate` | `tabId`, `expression?` or `file?` (string; absolute .js/.mjs/.cjs file ≤ 1 MB), `frameId?`, `awaitPromise` (true), `timeoutMs?` (int ≤ 120,000) | Console-style: top-level `await` allowed, a returned Promise is awaited. Returns the JSON value or the exception. Not output-filtered |
 | `browser_network` | `tabId`, `action` (list \| get \| clear, default list), `requestId?`, `urlIncludes?`, `type?`, `status?` (int), `failedOnly?` (bool), `includeBody` (true), `limit` (int ≤ 400, default 50) | Traffic since the tab was first used; credentials masked |
@@ -489,34 +489,35 @@ A failed run always includes a snapshot unless paused. See “Scripts, repro rep
 | `browser_emulate` | `tabId`, `device?`, `width?` (int), `height?` (int), `deviceScaleFactor?` (number), `mobile?` (bool), `userAgent?`, `touch?` (bool), `colorScheme?` (light \| dark), `offline?` (bool), `reset?` (bool) | Presets: iPhone 15 (393×852, DPR 3), Pixel 8 (412×915, 2.625), iPad (820×1180, 2), Desktop 1440 (1440×900, 1), the three mobile ones with a matching user agent. Width/height without `touch` sets touch from `mobile`; a device without a UA restores the browser’s own |
 | `browser_trace` | `tabId`, `action` (start \| stop), `categories?`, `path?`, `overwrite?` (bool) | Saves Chrome trace JSON (loads in DevTools Performance) and a metrics summary. Default folder `~/.browser-pact/captures`. An existing file is refused and the trace keeps running for a retry; if the path fails after the trace ended, it is saved in captures with a warning |
 | `browser_debug` | `tabId`, `action` (enable \| disable \| set\_breakpoint \| remove\_breakpoint \| pause \| resume \| step\_over \| step\_into \| step\_out \| state \| evaluate), `url?`, `urlRegex?`, `line?` (1-based), `column?` (int), `condition?`, `breakpointId?`, `expression?` | JS debugger; `state` = call frames + locals; `evaluate` on the top paused frame |
-| `browser_cdp` | `tabId`, `method` (regex `^[A-Z][A-Za-z]+\.[a-z][A-Za-z]+$`), `params` (object, default {}), `sessionId?` | Any CDP command that passes the policy; `Input.*` goes through the input gate; results masked. Events appear in `browser_events` |
+| `browser_cdp` | `tabId`, `method` (regex `^[A-Z][A-Za-z]+\.[a-z][A-Za-z]+$`), `params` (object, default {}), `sessionId?` | Any CDP command that passes the policy (profile-wide cookie and cache operations are denied); `Input.*` goes through the input gate; results masked. Events appear in `browser_events` |
 | `browser_capabilities` | `tabId` | Probes which CDP domains work on this tab and whether the input gate is available (60 s timeout) |
 
 ### Agent instructions
 
 The MCP server sends these instructions in its `initialize` response. They are part of the product: agents behave well because of them. Ship them word for word.
 
+Claude Code cuts server instructions after 4,096 characters, and the description of a tool that loads upfront after the same length. Keep the instructions and every tool description at 4,000 characters or fewer; `npm run check:tool-schemas` checks this. Rules that protect the person come first. A detail that matters only once the agent has chosen a tool belongs in that tool’s description.
+
 ```text
 browser-pact drives the user's real Google Chrome through agent Spaces (dedicated windows), with explicit human/agent control.
 Rules:
-- Work inside a Space you own. Create one per user goal (spaces_create) and keep using its spaceId; it starts with one tab.
-- Prefer browser_snapshot (accessibility tree with @refs) to choose targets, then act with browser_click/browser_type using @refs. Use screenshots for visual checks and canvas-like pages. To read data from a page (table rows, values), use browser_evaluate or browser_run rather than screenshots.
-- Selectors (CSS, text=, xpath=) and snapshots reach into iframes: the top document is searched first, then iframes. text=File matches any element whose text contains "file", in any case (when several do and one says just "File", that one); text="File" matches the whole text exactly, case-sensitive.
-- Pages often keep changing after load. To wait for an element, pass waitFor to browser_navigate or use browser_wait with a selector; do not guess with fixed delays.
-- SPACE_CLOSED or TAB_CLOSED means the Space or tab is gone (the message says who closed it). Do not retry on it; tell the user or create a new Space. A tab that closed itself after starting a download says so: get the file with browser_downloads.
-- For many steps or repeated flows (test suites, filling many forms, checking many pages, or a multi-step task in a heavy web app), write a script file once and run it with browser_run instead of one tool call per step; it returns only what the script returns. Re-run the same file after fixing it.
-- Use browser_select for native <select> dropdowns, not browser_evaluate.
-- Pass snapshot: true to browser_click, browser_type, browser_select, browser_press, browser_drag, browser_navigate or browser_wait when you need to see the page after the action, instead of a separate browser_snapshot call. On big pages, pass root to browser_snapshot (the panel or iframe you work in) to keep it small; refs keep their numbers across snapshots.
-- To wait for something to finish when you do not know the final wording, use browser_wait with textGone (e.g. "Running...").
-- To confirm an action worked, pass waitForText (for example "Saved") to browser_click, browser_type, browser_select, browser_press or browser_drag: it waits for that text to appear because of the action, not text already on the page. Their results also list the requests the page made (method, URL, status; analytics and telemetry only as a count, and requests: false leaves the list out), an HTML modal the action opened (modal: its name and buttons), and navigated: "same-document" when an app changed its route without loading a new page. Action results include url and title only when they changed since you last saw them.
+- Work inside a Space you own. Create one per user goal (spaces_create) and keep using its spaceId.
 - A USER_IN_CONTROL error is a hard stop: the human took over. Do not retry or route around it. Tell the user, and resume only after they give control back (space_wait_for_control can wait for that).
-- A TIMEOUT from browser_click, browser_type, browser_press or browser_drag means none of its input reached the page, so retrying is safe, unless the message says "The action ran": then only its waitForText timed out, the action happened, and repeating it would do it twice; check the page instead. INPUT_INTERRUPTED means some of the input reached the page (the message says how much): check the page before you act again.
 - When the user must act (login without provided credentials, CAPTCHA, 2FA, permission prompts), call space_handoff with a short reason, end your turn, and resume later with space_resume.
-- A CERT_ERROR (untrusted certificate, Chrome's "Privacy error" page) cannot be bypassed from the extension: hand off so the user clicks "Proceed" once, then navigate again.
-- INPUT_BLOCKED means Chrome held the input back and the page did not get it, most likely because a browser dialog covers the tab (an HTTP sign-in prompt, a password breach warning), which page screenshots do not show. Hand off so the user closes it. Then retry if the message says to; when it says earlier input of the action went out first (or may have), check the page and do only what is missing.
-- To show a person how to reproduce a bug (QC, another developer), build a report while you reproduce it: browser_report start, then step before each step (in plain words a person can follow), note the key requests by requestId (what the API does, expected vs actual), then export. It writes report.md with screenshots and cURL.
-- To show it as a video too, browser_record start before the first step and stop after the last; export html gives a player page with the steps and requests as captions (mp4 or gif need ffmpeg: if it is missing, ask the user before installing anything).
-- Use browser_cdp for anything the higher-level tools do not cover. Profile-wide cookie/cache operations are denied by design.
+- INPUT_BLOCKED means Chrome held the input back and the page did not get it, most likely because a browser dialog covers the tab (an HTTP sign-in prompt, a password breach warning). Page screenshots do not show such a dialog. Hand off so the user closes it. Then retry if the message says to. If it says earlier input of the action went out first (or may have), check the page and do only what is missing.
+- A CERT_ERROR (untrusted certificate, Chrome's "Privacy error" page) cannot be bypassed from the extension. Hand off so the user clicks "Proceed" once, then navigate again.
+- SPACE_CLOSED or TAB_CLOSED means the Space or tab is gone (the message says who closed it). Do not retry on it; tell the user or create a new Space. If the message says the tab closed itself after starting a download, get the file with browser_downloads.
+- A TIMEOUT from browser_click, browser_type, browser_press or browser_drag means none of its input reached the page, so retrying is safe. The exception is a message that says "The action ran": the action happened and only its waitForText timed out. Do not repeat it, or it happens twice; check the page instead.
+- INPUT_INTERRUPTED means some of the input reached the page (the message says how much). Check the page before you act again.
+- Prefer browser_snapshot (accessibility tree with @refs) to choose targets, then act on the @refs with browser_click or browser_type. On big pages, pass root (the panel or iframe you work in) to browser_snapshot to keep it small. Use screenshots for visual checks and canvas-like pages. To read data (table rows, values), use browser_evaluate or browser_run, not screenshots.
+- Selectors (CSS, text=, xpath=) and snapshots reach into iframes; the top document is searched first. text=File matches any element whose text contains "file", in any case; if several do and one says just "File", it matches that one. text="File" matches the whole text exactly, case-sensitive.
+- Use browser_select for native <select> dropdowns, not browser_evaluate.
+- For many steps or repeated flows (test suites, filling many forms, checking many pages, a multi-step task in a heavy web app), write a script file once and run it with browser_run instead of one tool call per step.
+- Pages often keep changing after load. Do not guess with fixed delays. To wait for an element, pass waitFor to browser_navigate or a selector to browser_wait. To wait for something to finish when you do not know the final wording, pass textGone (e.g. "Running...") to browser_wait.
+- To confirm that a click, type, select, press or drag worked, pass waitForText (e.g. "Saved") to that tool. It waits for text that appears because of the action, not text already on the page.
+- To see the page after one of these actions, browser_navigate or browser_wait, pass snapshot: true to it instead of calling browser_snapshot separately.
+- To show a person how to reproduce a bug, build a report with browser_report while you reproduce it. To show it as a video too, call browser_record start before the first step and stop after the last. Exporting mp4 or gif needs ffmpeg; if it is missing, ask the user before installing anything.
+- Use browser_cdp for anything the higher-level tools do not cover.
 - When finished, close the Space with spaces_close (user-opened tabs are protected and kept).
 ```
 
@@ -647,24 +648,24 @@ The engine sends an `input.batch`. The service worker, at the head of the Space�
 
 1. Closes Chrome’s native gate (`Input.setIgnoreInputEvents(true)`) and has the top document acknowledge making its blocker inert. With iframes on the page, the overlay waits for one paint (at most 500 ms) before acknowledging, because Chrome routes input to cross-site frames by the last painted hit-test data.
 2. For each step:
-   1. **Find the destination document.** Pointer: the content script hit-tests its document (shadow roots included) and translates viewport coordinates through each iframe’s content box (2D transforms supported). Keyboard and text: follow focus through the frame tree. A captured pointer release or an ongoing touch stays with its original document.
-   2. **Identify the frame.** CDP finds the `<iframe>` owner element in the extension’s isolated world; the destination content script reports Chrome’s document id; the mapping is cached for the burst and execution context.
-   3. **Permit.** Only the destination document installs a short-lived permit for the step’s event types and local coordinates or key, and acknowledges. All other documents keep filtering.
-   4. **Dispatch.** Re-check Space control; open the native gate, send the step, close it; revoke the permit. After a wheel, the permit is revoked first and the native gate stays open until each document on the way has drawn (at most 0.5 s if Chrome is not drawing it, 0.9 s if it does not answer): Chrome passes the unused scroll of an iframe up to the page only after it answered, and drops it if the gate is closed.
+   1. **Find the destination document.** Pointer: the content script hit-tests its document (shadow roots included) and translates viewport coordinates through each iframe’s content box (2D transforms supported). Keyboard and text: follow focus through the frame tree. An ongoing touch stays with its original document, also across raw one-step bursts. While a button is held over another document than the one it went down in, both get the permit, because Chrome itself chooses which of the two gets the input.
+   2. **Identify the frame.** The content script posts a one-time nonce into the `<iframe>`, and the document that gets it claims it; an unused claim expires after 5 s. Requests are bound to that document: one that has replaced it gets no permit and no keys, and the step fails with `PAGE_NAVIGATED` (`INPUT_INTERRUPTED` once input went out).
+   3. **Permit.** Only the destination document (both of them for a held button, as above) installs a short-lived permit for the step’s event types, button and local coordinates or key, and acknowledges. A press permit admits no release and the other way round, and each press or release only once. All other documents keep filtering.
+   4. **Dispatch.** Re-check Space control; open the native gate, send the step, close it; revoke the permit. After a touch move, the permit stays until the document has drawn, because Chrome can answer the move before the page gets it. After a wheel, the permit is revoked first and the native gate stays open until each document on the way has drawn (at most 0.5 s if Chrome is not drawing it, 0.9 s if it does not answer): Chrome passes the unused scroll of an iframe up to the page only after it answered, and drops it if the gate is closed.
 3. At the end restore the top blocker and reopen native input to the shield’s control. The next burst on the tab starts only after this, also when Take over ended the action.
 
 **Timing rules.**
 
 | Rule | Value |
 | --- | --- |
-| Permit lifetime | 1.5 s (cleanup permit 500 ms), judged by when Chrome took the input, not by when a busy page handles it |
+| Permit lifetime | 1.5 s, judged by when Chrome took the input, not by when a busy page handles it. Input that Chrome took before the permit is refused too |
 | Minimum permit time left right before a step is sent | 100 ms, else the step fails undispatched |
 | Re-ask an unanswered destination | every 400 ms with a fresh lifetime, up to about 3 s total, never past the command deadline |
 | Synthetic gestures (touch scroll, pinch) | permit renewed while running, agent in control and deadline not passed |
 
 Every document asked during a step is revoked at its end, since an unanswered request may still have installed a permit. A burst that no longer owns the tab’s gate asks for no permit and does not re-arm the top document.
 
-**Deadline and results.** The input deadline and its timer share one object: the timer marks it expired before answering, so no step starts after. A step counts as dispatched once its command goes to Chrome.
+**Deadline and results.** The input deadline and its timer share one object: the timer marks it expired before answering, so no step starts after. A step counts as dispatched once its command goes to Chrome. If Chrome never answers it, the Space’s queue ends the action 3 s after the deadline, with the same outcome. An action that ends early after it sent input cancels its native drag and releases a held button or touch (without a permit, so the page is not told), unless Take over has already ended the debugger session; Chrome then forgets the button at the Person’s next mouse move.
 
 | Outcome | Error |
 | --- | --- |
@@ -678,7 +679,7 @@ Every document asked during a step is revoked at its end, since an unanswered re
 While the native gate is open for a step, human input gets as far as the shield’s listeners. Chrome has one mouse per page and pairs button events whoever sent them, so:
 
 - The shield cancels a human `mousedown` but not its `pointerdown` (it only stops propagation): a cancelled `pointerdown` would make Chrome hold back the agent’s `mousedown` too.
-- A human press or release between the agent’s press and release could break or redirect the click. The shield blocks such mouse activations (keyboard clicks with `detail 0` and label-forwarded clicks after the agent’s own are left alone). When the permit is revoked after the release, the document reports what the page saw. Same element and no click event at all → `INPUT_INTERRUPTED` “no click event reached the page”. Different elements, or no answer after a human button event → “the click could not be confirmed”. Each message says the page did get the press and release, to check the page before retrying, and the dispatched count.
+- A human press or release between the agent’s press and release could break or redirect the click. The shield blocks such mouse activations (keyboard clicks with `detail 0` and label-forwarded clicks after the agent’s own are left alone). When the permit is revoked after the release, the document reports what the page saw. Same element and no click event at all → `INPUT_INTERRUPTED` “no click event reached the page”. Different elements, or no answer after a human button event → “the click could not be confirmed”. The document reports such an event at once, since it may be too busy to answer later. Each message says the page did get the press and release, to check the page before retrying, and the dispatched count.
 
 ### Typing focus checks
 
@@ -703,8 +704,9 @@ Chrome drops all input to a tab while one of its own tab-modal dialogs covers it
 - If the page starts a native HTML5 drag during the pointer moves, Chrome reports `Input.dragIntercepted` with the page’s drag data. The burst skips its remaining `pointer` steps and runs `native` steps (`Input.dispatchDragEvent` enter, over, drop) with that data. Result `kind: "html5"`, else `"pointer"`.
 - The permit admits `dragstart` at the press origin. If a held-button move crosses into another document, the press document gets a separate `dragstart`-only permit. Both are revoked after dispatch.
 - Native drag events reach the page even while Chrome ignores input, so agent drag events carry an extra `application/x-browser-pact-drag` item holding a fresh secret per burst. The shield admits a `drop` in any frame only while the agent’s drop is dispatched, once, carrying that secret. A human drop during the burst is cancelled.
+- Chrome scrolls a page while a drag is within 20 px of its edge. `browser_drag` first scrolls a drop target that close to the top or bottom edge to the middle, so that it does not move away.
 - An aborted drag sends `dragCancel` (page gets `dragend`, no drop). A cancelled native drag counts as ended only once Chrome confirmed the cancel. The drag path is frozen after a short wait for a late native drag; a native drag intercepted later is cancelled.
-- Drag events cannot reach a cross-site (out-of-process) iframe. The extension hit-tests the press origin and, right before the drop, the drop point (with the shield inert): a frame element there means a cross-site iframe, and the drag is cancelled with `ELEMENT_NOT_ACTIONABLE`.
+- Drag events cannot reach a cross-site (out-of-process) iframe. The extension hit-tests the press origin before the press and the drop point before each native drag event (with the shield inert): a frame element there means a cross-site iframe, and the drag is cancelled with `ELEMENT_NOT_ACTIONABLE`.
 
 ### Cursor and visible activity
 
@@ -885,8 +887,9 @@ Applied to every tool that reads or writes a host file: upload, download save, s
 | State folder `~/.browser-pact` | nothing may be written; only `reports`, `recordings`, `captures` may be read |
 | Writes into any `.`-named file or folder deeper under home | refused (`.git/config`, `.envrc`, `.vscode/tasks.json`, `.mcp.json`: tools load and run those) |
 | Overwrite | saving a download, screenshot or trace never replaces an existing file unless `overwrite: true` |
-| Folders in raw file commands | may not contain the home or state folder (the page would get every file below it) |
-| Resolution | compared after resolving symlinks (also dangling ones and `..` after a link), and by file identity (device + inode) so another name for the same folder (macOS `/System/Volumes/Data/Users/...`, bind mounts) gets the same rule; case-insensitive on macOS |
+| Folders in raw file commands | may not contain the home or state folder (the page would get every file below it), by path or by file identity, also when `BROWSER_PACT_ALLOW_PATHS` names it |
+| Writing | the file is made in the folder that was checked, held open meanwhile, so a link that is put in place of a folder or the file during a save is not followed; a file with several hard links is not replaced |
+| Resolution | compared after resolving symlinks (also dangling ones, chains, and `..` after a link; links that lead only to each other are refused), and by file identity (device + inode) so another name for the same folder (macOS `/System/Volumes/Data/Users/...`, bind mounts) gets the same rule; case-insensitive on macOS |
 | Opt-out | `BROWSER_PACT_ALLOW_PATHS` in the MCP server’s environment: absolute folders separated by `:` (`;` on Windows). No tool parameter can lift a rule; the state folder stays protected even then |
 
 Files written by tools are owner-only (0600; folders 0700).
@@ -1081,7 +1084,7 @@ Each check prints ok or fail with the next step to take: platform (macOS, Linux 
 
 ### Isolated profile (`node scripts/isolated-chrome.mjs <name>`)
 
-Starts a separate browser process with its own profile under `~/.browser-pact/isolated/<name>/profile` and its own state folder (`.../state`: token, socket, broker), with the extension installed. The browser is controlled through `--remote-debugging-pipe` held only by the launcher (no TCP port); the launcher stays alive as the pipe holder and the browser exits with it. It prints the `claude mcp add` command for that instance (with `BROWSER_PACT_HOME` pointing at its state). Options `--browser`, `--headless`, `--url`. A profile stays with the browser that created it. Brave ignores `--user-data-dir` for native hosts: on Linux the launcher moves its per-user folders inside the profile (`XDG_CONFIG_HOME`); on macOS that would take cookies and passwords out of the Keychain, so isolated mode refuses Brave there.
+Starts a separate browser process with its own profile under `~/.browser-pact/isolated/<name>/profile` and its own state folder (`.../state`: token, socket, broker), with the extension installed. The browser is controlled through `--remote-debugging-pipe` held only by the launcher (no TCP port); the launcher stays alive as the pipe holder and the browser exits with it. If the Broker does not report the extension within 30 seconds, or the browser closes before that, the launcher ends the browser and the processes that it started, and exits with code 1. The profile stays. It prints the `claude mcp add` command for that instance (with `BROWSER_PACT_HOME` pointing at its state). Options `--browser`, `--headless`, `--url`. A profile stays with the browser that created it. Brave ignores `--user-data-dir` for native hosts: on Linux the launcher moves its per-user folders inside the profile (`XDG_CONFIG_HOME`); on macOS that would take cookies and passwords out of the Keychain, so isolated mode refuses Brave there.
 
 ### GNOME focus guard (Linux Wayland)
 
@@ -1123,7 +1126,7 @@ Tarball `manifest.json`: `{"name": "browser-pact", "version": "X.Y.Z", "protocol
 | `npm run typecheck` | `tsc` over everything |
 | `npm test` | Unit tests, `node --test tests/unit/*.test.ts`, under a minute |
 | `npm run test:e2e` | End-to-end tests, one at a time, in real Chrome |
-| `npm run manual -- NAME` | One manual script, `tests/e2e/NAME.manual.ts`, for a person at a terminal: sets up each scene, asks for a verdict on each point and writes `evidence/manual-NAME.json` |
+| `npm run manual -- NAME` | One manual script, `tests/e2e/NAME.manual.ts`, for a person at a terminal: sets up each scene, asks for a verdict on each point and writes `evidence/manual-NAME.json`. `demo-video` also writes `demo.mp4`, `demo.jpg` and `demo.vtt` in `site/` and needs ffmpeg; `claude-session` needs a Claude login and may cost money |
 | `npm run install:host`, `npm run doctor`, `npm run mcp` | Install, diagnose, run the MCP server from the checkout |
 | `npm run test-site`, `npm run demo-shop` | Local test pages (127.0.0.1:8765) and demo shop (127.0.0.1:8790) |
 | `npm run benchmark` | The scripted benchmark; writes `evidence/benchmark-scripted.json` and fails when a target is missed by more than 20%. `-- --out DIR` writes elsewhere; `--short` with `--out` takes few samples, to try the command |
@@ -1135,7 +1138,44 @@ Tarball `manifest.json`: `{"name": "browser-pact", "version": "X.Y.Z", "protocol
 
 ### Unit tests
 
-One file per module, pure where possible: control transitions (every cell of the transition table), executor (order, pause wait and timeout, cancel, exclusive), broker (auth, protocol, agentKey rules, size limits, events routing; runs the real broker against a fake extension over stdio), broker client, CDP policy (deny-list, site scope per method, trace config, known methods snapshot), path guard (every rule incl. symlinks and file identity), redaction, snapshot building from recorded AX trees, selector errors and ambiguity naming, receipt URLs and telemetry hosts, report Markdown, recorder, `browser_run` sandbox (no file, network, child process; hard stops; limits), input deadline, frame input routing, drag paths, focus checks, space recovery and checkpoint validation, updater (with a fake GitHub and fake Sigstore), tarball reading, install layout and refusals, release workflow file checks, version equality.
+One file per module, pure where possible. `tests/areas.ts` names the test files of each area below and of each end-to-end area. A test checks that every area has its files, that every test file has an area, and that the documents state the real number of files.
+
+- **Control transitions:** Every cell of the transition table.
+- **Executor:** Order, pause wait and timeout, cancel, exclusive.
+- **Broker:** Auth, protocol, agentKey rules, size limits, events routing; runs the real broker against a fake extension over stdio.
+- **Broker client:** Connection to the broker, matching replies, reconnect.
+- **CDP policy:** Deny-list, site scope per method, trace config, known methods snapshot.
+- **Path guard:** Every rule, including symlinks and file identity; saves while links are swapped.
+- **Redaction:** Credentials in bodies, forms, headers, cookies and URLs; other text stays as it is.
+- **Snapshot:** Building from recorded AX trees.
+- **Selector errors:** Messages and the naming of ambiguous matches.
+- **Receipts:** URLs and telemetry hosts.
+- **Reports:** Markdown, evidence of a step, writes that stay in the report folder.
+- **Recorder:** Frames, timeline and limits.
+- **`browser_run` sandbox:** No file, network or child process; hard stops; limits.
+- **Input deadline:** What was dispatched when the time ran out.
+- **Frame input routing:** The frame that receives a point.
+- **Drag paths:** The points between the start and the end.
+- **Focus checks:** Which element takes the text.
+- **Keys and emulation:** Key chords, device presets and URL rules.
+- **Tab authority:** Take over, Cancel on Chrome's debugging bar and local navigation end the running work; cleanup never touches a later debugger attachment.
+- **Space recovery:** Checkpoint validation, reclaim and expiry.
+- **Dock, Overview and badge:** Texts and actions per control state, Dock position, movement of the agent field.
+- **Updater:** Check, download, verification, switch, rollback; with a fake GitHub and fake Sigstore, and one real signed bundle.
+- **Tarball reading:** Paths, links, devices, size.
+- **Install:** Layout and refusals.
+- **Doctor:** A next step for each failed check.
+- **Identity and isolated profile:** Extension ID, state folder, the plan for a second browser, and the end of one that does not become ready.
+- **Focus guard:** The GNOME setting is lent for a short time and given back.
+- **Release workflow:** Reproducible build, licence notices, steps of the tag workflow.
+- **Version equality:** One version everywhere in a release.
+- **MCP log:** One line per call, without arguments or results.
+- **Tool schemas:** The registered tools match this specification.
+- **Demo shop:** The planted bugs can be reproduced and switched off.
+- **Benchmarks:** Statistics, quiz site, spend and comparison of runs.
+- **Documents:** Links, commands, test areas and file counts.
+- **Product site:** Links, only files of its own, publishing by hand only.
+- **Test tools:** Gate runners, retry, shards and manual scripts.
 
 ### End-to-end tests
 
@@ -1146,17 +1186,21 @@ The harness launches the installed Chrome with a temporary profile (never the pe
 | Area | What the tests prove |
 | --- | --- |
 | Acceptance | Create a Space, snapshot, click, type, navigate, take over, give back, pause, stop, hand-off; 10,000+ human clicks during a typing burst land nowhere while all agent keys land |
+| Spaces and control | Two Agents stay in their own Spaces, new windows stay in the background, take over, give back and stop, badge and shortcut, close Space |
 | Input | Navigation during input, human input racing agent clicks, blocked input, input deadlines, drags |
 | Selectors and iframes | Search order, refs across snapshots, cross-site frames, shadow roots, `text=` rules |
 | Results | Receipts: requests, modals, same-document navigation, url/title only when changed, waitForText |
 | CDP scope | Deny-list and site scope with real Chrome; isolated profile shares nothing |
 | Files | Upload, downloads, popups, local-file refusal |
 | UI | Overview (incl. theme), dock persistence and tuck, agent field, hand-off notifications, side panel, close Space |
-| Reports and recordings | Report export, recording start/stop/restart, HTML export, ffmpeg export when present |
+| Scripts, traces and debugger | `browser_run` stops on takeover, lost broker and closed Space; trace files; breakpoints |
+| Reports and recordings | Report export, recording start/stop/restart, HTML export, ffmpeg export when present; the demo video has a fixed length and size, no sound and no personal data |
 | Recovery | Spaces restored after service worker restart, extension reload and Chrome restart; reclaim proofs |
 | Emulation and screenshots | Device emulation lift and re-apply, HiDPI capture scale, screenshot settle, preview capture |
-| Release | A built release installs, starts and reports ready |
+| Release | A built release installs, starts and reports ready; a stand-in for Claude Code works through it, and the person's own files stay the same however the session script ends |
 | Platform | GNOME focus guard (needs a Wayland session), other extensions’ frames removed |
+| Product site | Phone and desktop width, both themes, contrast, keyboard, reduced motion, the sample Dock, the video; no request to another host |
+| Test tools | The harness, both benchmark runners |
 
 ### CI (GitHub Actions)
 

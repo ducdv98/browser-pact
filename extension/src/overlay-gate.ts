@@ -9,10 +9,26 @@ const MOUSE_TYPES = new Set([
   'pointerenter', 'pointerleave', 'mousedown', 'mouseup', 'mousemove', 'mouseover', 'mouseout', 'mouseenter',
   'mouseleave', 'click', 'auxclick', 'dblclick', 'contextmenu',
 ]);
-const KEY_TYPES = new Set(['keydown', 'keypress', 'keyup']);
+const TOUCH_TYPES = new Set(['touchstart', 'touchmove', 'touchend', 'touchcancel']);
+/** What a press or a release makes besides pointer moves. A step of one kind never admits the other kind. */
+const BUTTON_TYPES = {
+  down: new Set(['pointerdown', 'mousedown', 'contextmenu']),
+  up: new Set(['pointerup', 'mouseup', 'click', 'auxclick', 'dblclick', 'contextmenu']),
+};
+const KEY_TYPES = { down: new Set(['keydown', 'keypress']), up: new Set(['keyup']) };
+/** Events that one step makes only once. A second one is the Person's. */
+const SINGLE_TYPES = new Set(['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'keydown', 'keyup']);
 const DRAG_TYPES = new Set(['dragstart', 'dragenter', 'dragover', 'dragleave', 'drop']);
 const TOLERANCE = 1.5;
+/** Event times and the clock are rounded, each in its own way. */
+const CLOCK_MS = 0.2;
 const DRAG_MARK = 'application/x-browser-pact-drag';
+
+/** Whether a finger made this pointer, mouse or click event, and not a mouse. */
+function fromTouch(event: MouseEvent) {
+  if (event instanceof PointerEvent) return event.pointerType === 'touch';
+  return (event as MouseEvent & { sourceCapabilities?: { firesTouchEvents: boolean } }).sourceCapabilities?.firesTouchEvents === true;
+}
 
 function describe(target: EventTarget | null) {
   return target instanceof Element ? describeElement(target) : '';
@@ -29,17 +45,41 @@ function deepElementAt(x: number, y: number, skip: Element): Element | null {
   return element;
 }
 
+/** The linear part of the 2D transform from an element's own box to the viewport. */
+function transformOf(element: Element) {
+  let matrix = new DOMMatrix();
+  for (let node: Element | null = element; node;) {
+    const style = getComputedStyle(node);
+    if (node === element || (style.display !== 'inline' && style.display !== 'contents')) {
+      const parts = [
+        style.rotate !== 'none' && `rotate(${style.rotate})`,
+        style.scale !== 'none' && `scale(${style.scale.split(' ').slice(0, 2).join()})`,
+        style.transform !== 'none' && style.transform,
+      ].filter(Boolean).join(' ');
+      // A rotation about another axis than z is not supported.
+      try { if (parts) matrix = new DOMMatrix(parts).multiply(matrix); } catch { /* left as it is */ }
+    }
+    // The transform of an ancestor does not reach the top layer.
+    if (node.matches(':modal, :popover-open, :fullscreen')) break;
+    const root: Node = node.getRootNode();
+    node = node.assignedSlot ?? node.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+  }
+  return matrix;
+}
+
 export function createGate(options: {
   host: Element;
   blocker: HTMLElement;
   overDock: (x: number, y: number) => boolean;
   reply: (id: number, result?: unknown) => void;
   claim: (nonce: string) => void;
+  humanButton: () => void;
 }) {
   const { host, blocker } = options;
   // A script injected after the document began loading may have missed input that came before it.
   const lateOverlay = document.readyState !== 'loading';
-  let permit: (Permit & { until: number }) | undefined;
+  let permit: (Permit & { from: number; until: number }) | undefined;
+  const taken = new Set<string>();
   let armed = false;
   let saw = 0;
   let admitted = false;
@@ -54,37 +94,58 @@ export function createGate(options: {
   let marked: Element | null = null;
   let lastClickTarget: EventTarget | null = null;
   let pressOrigin: { x: number; y: number } | undefined;
-  const claims = new Map<string, Element>();
 
   function near(value: number, expected: number | undefined) {
     return expected === undefined || Math.abs(value - expected) <= TOLERANCE;
   }
 
+  /** Whether each point is where a finger of the touch step is. */
+  function touches(points: { clientX: number; clientY: number }[], active: Permit) {
+    return points.every(({ clientX, clientY }) =>
+      (active.touches ?? [{ x: active.x, y: active.y }]).some(({ x, y }) => near(clientX, x) && near(clientY, y)));
+  }
+
   function matches(event: Event, active: Permit) {
     if (MOUSE_TYPES.has(event.type) && event instanceof MouseEvent) {
-      return (active.kind === 'mouse' || active.kind === 'drag') && near(event.clientX, active.x) && near(event.clientY, active.y);
+      // A tap also makes pointer, mouse and click events.
+      if (active.kind === 'touch') return fromTouch(event) && touches([event], active);
+      if ((active.kind !== 'mouse' && active.kind !== 'drag') || !near(event.clientX, active.x) || !near(event.clientY, active.y)) return false;
+      if (!BUTTON_TYPES.down.has(event.type) && !BUTTON_TYPES.up.has(event.type)) return true;
+      if (active.kind === 'mouse' && active.press === undefined) return true;
+      return (active.press === 'down' || active.press === 'up') && BUTTON_TYPES[active.press].has(event.type)
+        && (active.button === undefined || event.button === active.button);
     }
     if (event.type === 'wheel' && event instanceof MouseEvent) {
       return active.kind === 'wheel' && near(event.clientX, active.x) && near(event.clientY, active.y);
     }
-    if (KEY_TYPES.has(event.type) && event instanceof KeyboardEvent) return active.kind === 'key' && (active.key === undefined || event.key === active.key);
+    if (event instanceof KeyboardEvent) {
+      return active.kind === 'key' && KEY_TYPES[active.press === 'up' ? 'up' : 'down'].has(event.type)
+        && (active.key === undefined || event.key === active.key);
+    }
     if (event.type === 'beforeinput') return active.kind === 'text' || active.kind === 'key';
-    if (event.type.startsWith('touch') && event instanceof TouchEvent) {
-      const touch = event.changedTouches[0];
-      return active.kind === 'touch' && (!touch || (near(touch.clientX, active.x) && near(touch.clientY, active.y)));
+    if (TOUCH_TYPES.has(event.type) && event instanceof TouchEvent) {
+      return active.kind === 'touch' && touches(Array.from(event.changedTouches), active);
     }
     return false;
   }
 
   /** A busy page can handle an input long after Chrome took it, so a permit covers the time it was taken. */
-  function inTime(event: Event, active: Permit & { until: number }) {
+  function inTime(event: Event, active: Permit & { from: number; until: number }) {
     // A key's text event is stamped when the page makes it, not when the key was pressed.
     if (event.type === 'beforeinput' && active.kind === 'key') return admitted;
-    return event.timeStamp <= active.until;
+    return event.timeStamp >= active.from - CLOCK_MS && event.timeStamp <= active.until;
   }
 
   function human(event: Event) {
     return event.type === 'mousedown' || event.type === 'mouseup' || event.type === 'pointerdown' || event.type === 'pointerup';
+  }
+
+  function refuse(event: Event) {
+    if (!agentButtonDown || !human(event)) return false;
+    // The page may be too busy to report it when the worker asks.
+    if (!humanButtons) options.humanButton();
+    humanButtons += 1;
+    return false;
   }
 
   function isAgentInput(event: Event) {
@@ -92,7 +153,7 @@ export function createGate(options: {
     if (matches(event, permit)) return true;
     if (!(event instanceof MouseEvent)) return false;
     if (permit.kind === 'key') return event.type === 'click' && event.detail === 0;
-    return permit.kind === 'touch' && near(event.clientX, permit.x) && near(event.clientY, permit.y);
+    return false;
   }
 
   /** Called for every trusted input event the shield sees. Returns true when the event is admitted. */
@@ -109,9 +170,8 @@ export function createGate(options: {
       return marked;
     }
     if (!permit || !inTime(event, permit)) {
-      if (permit && matches(event, permit)) refusedLate = true;
-      if (agentButtonDown && human(event)) humanButtons += 1;
-      return false;
+      if (permit && event.timeStamp > permit.until && matches(event, permit)) refusedLate = true;
+      return refuse(event);
     }
     saw += 1;
     if (!matches(event, permit)) {
@@ -122,8 +182,11 @@ export function createGate(options: {
           && Array.from(target.labels ?? []).includes(lastClickTarget);
         if ((event as MouseEvent).detail === 0 || forwarded) return true;
       }
-      if (agentButtonDown && human(event)) humanButtons += 1;
-      return false;
+      return refuse(event);
+    }
+    if (permit.press && SINGLE_TYPES.has(event.type)) {
+      if (taken.has(event.type)) return refuse(event);
+      taken.add(event.type);
     }
     admitted = true;
     if (event.type === 'mousedown') {
@@ -138,25 +201,31 @@ export function createGate(options: {
   function content(element: HTMLIFrameElement | HTMLFrameElement): Box {
     const rect = element.getBoundingClientRect();
     const style = getComputedStyle(element);
-    const scaleX = element.offsetWidth ? rect.width / element.offsetWidth : 1;
-    const scaleY = element.offsetHeight ? rect.height / element.offsetHeight : 1;
-    const left = rect.left + (element.clientLeft + parseFloat(style.paddingLeft || '0')) * scaleX;
-    const top = rect.top + (element.clientTop + parseFloat(style.paddingTop || '0')) * scaleY;
+    const { offsetWidth, offsetHeight } = element;
+    const left = element.clientLeft + parseFloat(style.paddingLeft || '0');
+    const top = element.clientTop + parseFloat(style.paddingTop || '0');
     const width = element.clientWidth - parseFloat(style.paddingLeft || '0') - parseFloat(style.paddingRight || '0');
     const height = element.clientHeight - parseFloat(style.paddingTop || '0') - parseFloat(style.paddingBottom || '0');
-    const w = width * scaleX;
-    const h = height * scaleY;
-    return {
-      width, height,
-      quad: [{ x: left, y: top }, { x: left + w, y: top }, { x: left + w, y: top + h }, { x: left, y: top + h }],
+    // The middle of the bounding box is the middle of the element, however it is turned.
+    const { a, b, c, d } = transformOf(element);
+    // Whatever else scales the element, such as CSS zoom, shows in the size of the bounding box.
+    const scaleX = rect.width / (Math.abs(a) * offsetWidth + Math.abs(c) * offsetHeight) || 1;
+    const scaleY = rect.height / (Math.abs(b) * offsetWidth + Math.abs(d) * offsetHeight) || 1;
+    const at = (x: number, y: number) => {
+      const dx = x - offsetWidth / 2;
+      const dy = y - offsetHeight / 2;
+      return {
+        x: rect.left + rect.width / 2 + scaleX * (a * dx + c * dy),
+        y: rect.top + rect.height / 2 + scaleY * (b * dx + d * dy),
+      };
     };
+    return { width, height, quad: [at(left, top), at(left + width, top), at(left + width, top + height), at(left, top + height)] };
   }
 
   function frameResult(element: HTMLIFrameElement | HTMLFrameElement): HitResult {
     const nonce = crypto.randomUUID();
-    claims.set(nonce, element);
     try { element.contentWindow?.postMessage({ [CLAIM_KEY]: nonce }, '*'); } catch { /* the frame may be gone */ }
-    return { kind: 'frame', nonce, box: content(element) };
+    return { kind: 'frame', nonce, box: content(element), sameOrigin: !!element.contentDocument };
   }
 
   function hit(x: number, y: number): HitResult {
@@ -211,7 +280,8 @@ export function createGate(options: {
       case 'gate-hit': options.reply(message.id, hit(message.x, message.y)); break;
       case 'gate-focus': options.reply(message.id, focusOwner()); break;
       case 'gate-permit':
-        permit = { ...message.permit, until: performance.now() + message.permit.lifetimeMs };
+        permit = { ...message.permit, from: performance.now(), until: performance.now() + message.permit.lifetimeMs };
+        taken.clear();
         saw = 0; seenSinceArm = 0; admitted = false; refusedLate = false; clicked = false;
         if (message.permit.press === 'down') { humanButtons = 0; pressTarget = undefined; releaseTarget = undefined; }
         if (message.permit.secret) dragSecret = message.permit.secret;

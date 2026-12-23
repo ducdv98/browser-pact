@@ -8,8 +8,9 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { BrokerClient } from '../../mcp/broker-client.ts';
 import { Engine } from '../../mcp/engine.ts';
+import { openFolder } from '../../mcp/host-file.ts';
 import { createReport } from '../../mcp/report.ts';
-import { browserReport, createReportTool, openReportDirectory, panelReportView, saveReport } from '../../mcp/report-tool.ts';
+import { browserReport, createReportTool, panelReportView, saveReport } from '../../mcp/report-tool.ts';
 import type { Operation, OperationArgs, PanelReport } from '../../shared/protocol.ts';
 import { ProtocolFailure } from '../../shared/protocol-error.ts';
 
@@ -26,7 +27,7 @@ test('report writes and rollback stay in the pinned directory after a parent swa
   const outside = join(root, 'outside');
   await mkdir(join(original, 'report'), { recursive: true });
   await mkdir(join(outside, 'report'), { recursive: true });
-  const pinned = openReportDirectory(join(original, 'report'));
+  const pinned = openFolder(join(original, 'report'));
   try {
     await rename(original, moved);
     await symlink(outside, original, 'dir');

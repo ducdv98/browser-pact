@@ -6,6 +6,7 @@ import { actionability, declaration, expression, findElements } from './page-scr
 import type { Actionable, MatchInfo, TargetSpec } from './page-scripts.ts';
 import type { RequestRecord } from './receipt.ts';
 import { summarizeRequests } from './receipt.ts';
+import type { Point } from '../shared/drag-paths.ts';
 import { ambiguousTarget, checkSelectorSyntax, coveredTarget, notFoundTarget, removedTarget, staleRef } from './selector-errors.ts';
 import type { TargetError } from './selector-errors.ts';
 import { buildSnapshot, createSnapshotRefs } from './snapshot.ts';
@@ -501,26 +502,29 @@ export class Engine {
   }
 
   /**
-   * Offset of a frame's viewport inside the top viewport. Chrome reports an iframe's content quad in the
-   * coordinates of the process that renders it, so quads are added only across cross-site boundaries.
+   * Maps points of a frame's viewport into the top viewport, through the frame's 2D transform. Chrome reports an
+   * iframe's content quad in the coordinates of the process that renders it, so quads are joined only across
+   * cross-site boundaries.
    */
-  async frameOffset(tabId: number, frame: FrameInfo, all: FrameInfo[]): Promise<{ x: number; y: number }> {
-    if (!frame.parentId) return { x: 0, y: 0 };
+  async toTopPoints(tabId: number, frame: FrameInfo, all: FrameInfo[], points: Point[]): Promise<Point[]> {
+    if (!frame.parentId) return points;
     const parent = all.find((item) => item.frameId === frame.parentId);
-    if (!parent) return { x: 0, y: 0 };
+    if (!parent) return points;
     const owner = await this.cdp<{ backendNodeId: number }>(tabId, 'DOM.getFrameOwner', { frameId: frame.frameId }, parent.sessionId);
-    const quads = await this.cdp<{ quads: number[][] }>(tabId, 'DOM.getContentQuads', { backendNodeId: owner.backendNodeId }, parent.sessionId);
-    const quad = quads.quads[0];
-    if (!quad) return { x: 0, y: 0 };
-    let base = { x: 0, y: 0 };
-    if (parent.sessionId !== undefined) {
-      const root = all.find((item) => item.sessionRoot && item.sessionId === parent.sessionId);
-      if (root) base = await this.frameOffset(tabId, root, all);
-    }
-    return { x: quad[0] + base.x, y: quad[1] + base.y };
+    // Not DOM.getContentQuads, which includes the border and padding.
+    const { model: { content: quad } } = await this.cdp<{ model: { content: number[] } }>(tabId, 'DOM.getBoxModel', { backendNodeId: owner.backendNodeId }, parent.sessionId);
+    const [width, height] = await this.evaluate<[number, number]>(tabId, '[innerWidth, innerHeight]', { frameId: frame.frameId });
+    const [x0, y0, x1, y1, , , x3, y3] = quad;
+    const mapped = points.map(({ x, y }) => ({
+      x: x0 + (x1 - x0) * x / width + (x3 - x0) * y / height,
+      y: y0 + (y1 - y0) * x / width + (y3 - y0) * y / height,
+    }));
+    const root = parent.sessionId === undefined ? undefined
+      : all.find((item) => item.sessionRoot && item.sessionId === parent.sessionId);
+    return root ? this.toTopPoints(tabId, root, all, mapped) : mapped;
   }
 
-  async resolve(tabId: number, targetText: string, options: { force?: boolean } = {}): Promise<Resolved> {
+  async resolve(tabId: number, targetText: string, options: { force?: boolean; dropTarget?: boolean } = {}): Promise<Resolved> {
     const state = await this.ensureTab(tabId);
     const parsed = parseTarget(targetText);
     if (parsed.kind === 'point') {
@@ -579,15 +583,22 @@ export class Engine {
       frame = hit.frame;
       sessionId = hit.frame.sessionId;
     }
-    const check = await this.callOn<Actionable>(tabId, objectId!, declaration(actionability), [options.force ?? false], sessionId)
+    const check = await this.callOn<Actionable>(tabId, objectId!, declaration(actionability), [options.force ?? false, options.dropTarget ?? false], sessionId)
       .catch((): undefined => undefined);
     if (!check || check.removed) fromTargetError(removedTarget());
     if (check.coveredBy) fromTargetError(coveredTarget(check.coveredBy));
-    const offset = frame ? await this.frameOffset(tabId, frame, all) : { x: 0, y: 0 };
+    const { x, y, width, height } = check.box;
+    const inFrame = [{ x: check.x, y: check.y }, { x, y }, { x: x + width, y }, { x: x + width, y: y + height }, { x, y: y + height }];
+    const [point, ...corners] = frame ? await this.toTopPoints(tabId, frame, all, inFrame) : inFrame;
+    const left = Math.min(...corners.map((corner) => corner.x));
+    const top = Math.min(...corners.map((corner) => corner.y));
     return {
-      point: { x: check.x + offset.x, y: check.y + offset.y }, desc: check.desc, target: targetText, frameId: frame?.frameId,
+      point, desc: check.desc, target: targetText, frameId: frame?.frameId,
       sessionId, objectId, disabled: check.disabled, tag: check.tag, inFrame: check.inFrame || !!frame?.parentId,
-      box: { x: check.box.x + offset.x, y: check.box.y + offset.y, width: check.box.width, height: check.box.height },
+      box: {
+        x: left, y: top,
+        width: Math.max(...corners.map((corner) => corner.x)) - left, height: Math.max(...corners.map((corner) => corner.y)) - top,
+      },
     };
   }
 

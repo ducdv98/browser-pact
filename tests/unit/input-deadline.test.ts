@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 // @ts-ignore Input deadline accounting is added by a later ticket.
-import { createInputDeadline, inputOutcome, permitHasTime } from '../../shared/input-deadline.ts';
+import { askTimeoutMs, createInputDeadline, inputOutcome, permitHasTime } from '../../shared/input-deadline.ts';
 
 test('the timer and dispatch share the expired state', () => {
   let now = 1_000;
@@ -30,6 +30,7 @@ test('the input outcome depends on dispatch and confirmation, including late gat
     assert.equal(result.ok, false);
     assert.equal(result.error.code, code);
     if (code !== 'TIMEOUT') assert.equal(result.error.data.dispatched, dispatched);
+    if (code === 'TIMEOUT') assert.match(result.error.message, /safe to retry/i);
     if (code === 'INPUT_INTERRUPTED') assert.match(result.error.message, /check.*page.*retry/i);
   }
   assert.deepEqual(inputOutcome({ dispatched: 3, confirmed: 3, total: 3, expired: true }), { ok: true });
@@ -38,4 +39,13 @@ test('the input outcome depends on dispatch and confirmation, including late gat
 test('admits a permit at 100 ms remaining and refuses it at 99 ms', () => {
   assert.equal(permitHasTime(1_500, 1_400), true);
   assert.equal(permitHasTime(1_500, 1_401), false);
+});
+
+test('an unanswered request is asked again for about 3 s and never waits past the deadline', () => {
+  assert.equal(askTimeoutMs(0, 400, 10_000), 400);
+  assert.equal(askTimeoutMs(2_600, 400, 10_000), 400);
+  assert.equal(askTimeoutMs(2_601, 400, 10_000), 0);
+  assert.equal(askTimeoutMs(400, 400, 150), 150);
+  assert.equal(askTimeoutMs(0, 900, 0), 0);
+  assert.equal(askTimeoutMs(0, 900, -5), 0);
 });

@@ -38,6 +38,8 @@ export class ChromePipe {
   private readonly directory: string;
   private readonly profile?: string;
   private readonly pending = new Map<number, Pending>();
+  /** Gets the events of the pages that this connection attached to. */
+  onEvent?: (event: { method: string; params: unknown; sessionId?: string }) => void;
   private nextId = 0;
   private failure?: Error;
 
@@ -73,8 +75,9 @@ export class ChromePipe {
         const frame = buffer.slice(0, end);
         buffer = buffer.slice(end + 1);
         try {
-          const message: Message = JSON.parse(frame);
+          const message: Message & { method?: string; params?: unknown; sessionId?: string } = JSON.parse(frame);
           if (message.id !== undefined) this.pending.get(message.id)?.resolve(message);
+          else if (message.method) this.onEvent?.({ method: message.method, params: message.params, sessionId: message.sessionId });
         } catch (error) {
           this.disconnect(new Error('Invalid Chrome debugging pipe message', { cause: error }));
         }

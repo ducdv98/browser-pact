@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { buildDragPaths } from '../../shared/drag-paths.ts';
 import { expectToolError, toolResult, waitFor } from './g1-tools.ts';
-import { center, openPage, snapshotRef, textBlock } from './g2-tools.ts';
+import { brokerError, brokerResult, center, keyStep, openBrokerPage, openPage, snapshotRef, textBlock } from './g2-tools.ts';
 import { withHarness } from './harness.ts';
 
 test('stitches nested frames and resolves stable refs, loose and exact text, CSS, XPath, and open shadow roots', async () => {
@@ -97,5 +98,191 @@ test('does pointer and HTML5 drags in the top and child documents, refuses a cro
     await page.drag(await center(page, '#native'), await center(page, '#drop'), 'html5');
     await waitFor(() => page.evaluate('drags'), (value) => Array.isArray(value) && value.length === 3, 'The Person should be able to drag');
     assert.deepEqual(await page.evaluate('drags'), ['pointer', 'Native card', 'Native card']);
+  });
+});
+
+test('clicks land where they are aimed in scaled, rotated and skewed iframes', async () => {
+  await withHarness({}, async (harness) => {
+    const cross = `${harness.urls.localhost}/frame.html?${new URLSearchParams({ name: 'cross', nested: '1' })}`;
+    const { page, call, action } = await openPage(harness, 'Transformed frames', `${harness.urls.main}/waits.html`);
+    await page.evaluate(`{
+      document.querySelector('#controls').hidden = true;
+      const holder = document.createElement('div');
+      holder.id = 'holder';
+      holder.style.cssText = 'position: absolute; left: 260px; top: 160px';
+      document.body.append(holder);
+      for (const [name, src] of [['same', '/frame.html?name=same'], ['cross', ${JSON.stringify(cross)}]]) {
+        const frame = document.createElement('iframe');
+        Object.assign(frame, { id: name, src });
+        frame.style.cssText = 'width: 420px; height: 260px; border: 5px solid red; padding: 7px';
+        holder.append(frame);
+      }
+    }`);
+    const { frames } = await waitFor(() => action<{ frames: { name: string; url: string; frameId: string }[] }>('frames'),
+      ({ frames }) => frames.length === 4, 'The frames should load');
+    const frameId = (part: string) => frames.find(({ url }) => url.includes(part))!.frameId;
+    for (const [name, other, styles] of [
+      ['same', 'cross', ['transform: scale(.6)', 'transform: rotate(25deg)', 'transform: skewX(20deg) rotate(-15deg)', 'rotate: 90deg; scale: .7 .9', 'zoom: .8']],
+      ['cross', 'same', ['transform: scale(.6)', 'transform: rotate(25deg)', 'transform: skewX(20deg) rotate(-15deg)', 'rotate: 90deg; scale: .7 .9', 'zoom: .8']],
+    ] as const) {
+      await page.evaluate(`{
+        document.querySelector('#${other}').style.display = 'none';
+        document.querySelector('#${name}').style.display = 'block';
+      }`);
+      for (const style of styles) {
+        // The transform of an ancestor moves the frame as its own does.
+        for (const on of ['holder', name]) {
+          await page.evaluate(`{
+            for (const id of ['holder', '${name}']) {
+              const element = document.querySelector('#' + id);
+              for (const property of ['transform', 'rotate', 'scale', 'zoom']) element.style.removeProperty(property);
+            }
+            document.querySelector('#${on}').style.cssText += ';${style}';
+          }`);
+          const inFrame = (expression: string) => call('evaluate', { frameId: frameId(`name=${name}`), expression });
+          await inFrame(`{
+            document.querySelector('output').value = '';
+            window.miss = undefined;
+            document.querySelector('#${name}-choice').addEventListener('click', ({ clientX, clientY, currentTarget }) => {
+              const box = currentTarget.getBoundingClientRect();
+              miss = Math.hypot(clientX - box.x - box.width / 2, clientY - box.y - box.height / 2);
+            }, { once: true });
+          }`);
+          await action('click', { target: `#${name}-choice` });
+          assert.equal(await inFrame('document.querySelector("output").value'), `${name} activated`, `${style} on ${on}, ${name} frame`);
+          const miss = await inFrame('miss') as number;
+          assert.ok(miss < 1.5, `${style} on ${on}, ${name} frame: ${miss} px from the centre`);
+        }
+      }
+    }
+    // A frame in a transformed cross-site frame.
+    await page.evaluate("document.querySelector('#cross').style.cssText += ';zoom: 1; transform: rotate(12deg) scale(.9)'");
+    await action('click', { target: '#inner-choice' });
+    assert.equal(await call('evaluate', { frameId: frameId('name=inner'), expression: 'document.querySelector("output").value' }), 'inner activated');
+  });
+});
+
+test('raw touches and held buttons stay with the frame they started in, one command at a time', async () => {
+  await withHarness({}, async (harness) => {
+    const frame = `${harness.urls.localhost}/frame.html?name=touch-child`;
+    const { page, action, call } = await openPage(harness, 'Ongoing touch',
+      `${harness.urls.main}/waits.html?${new URLSearchParams({ frame })}`);
+    const child = await harness.person.connectFrame(frame);
+    const record = `{
+      window.seen = [];
+      for (const type of ['touchstart', 'touchmove', 'touchend', 'pointerdown', 'mousedown', 'mouseup']) {
+        addEventListener(type, (event) => { if (event.isTrusted) seen.push(type); }, { capture: true, passive: true });
+      }
+    }`;
+    await child.evaluate(record);
+    // A page that pans takes the touch away from its listeners.
+    await child.evaluate(`new Promise((resolve) => {
+      document.documentElement.style.touchAction = 'none';
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    })`);
+    await page.evaluate(record);
+    const inside = await center(page, 'iframe');
+    const outside = { x: inside.x, y: inside.y - 130 };
+    const touch = (type: string, ...touchPoints: { x: number; y: number }[]) =>
+      action('cdp', { method: 'Input.dispatchTouchEvent', params: { type, touchPoints } });
+    await touch('touchStart', inside);
+    await touch('touchMove', { x: inside.x, y: inside.y - 40 });
+    await touch('touchMove', outside);
+    await touch('touchEnd');
+    assert.deepEqual(await child.evaluate("seen.filter((type) => type.startsWith('touch'))"),
+      ['touchstart', 'touchmove', 'touchmove', 'touchend']);
+    assert.deepEqual(await page.evaluate('seen'), []);
+    const frameAt = await page.evaluate<{ x: number; y: number }>("(({ x, y }) => ({ x, y }))(document.querySelector('iframe').getBoundingClientRect())");
+    const button = await center(child, 'button');
+    // A touch that does not move is a tap, which clicks.
+    await touch('touchStart', { x: frameAt.x + button.x, y: frameAt.y + button.y });
+    await touch('touchEnd');
+    await waitFor(() => child.evaluate("document.querySelector('output').value"), (value) => value === 'touch-child activated', 'The tap should click');
+    await child.evaluate("document.querySelector('output').value = ''");
+    await action('cdp', { method: 'Input.synthesizeTapGesture', params: { x: frameAt.x + button.x, y: frameAt.y + button.y, gestureSourceType: 'mouse' } });
+    await waitFor(() => child.evaluate("document.querySelector('output').value"), (value) => value === 'touch-child activated', 'A tap with the mouse should click');
+
+    // Chrome itself chooses which of the two documents gets the release. It must arrive there, once.
+    const mouse = (type: string, at: { x: number; y: number }, buttons: number) =>
+      action('cdp', { method: 'Input.dispatchMouseEvent', params: { type, ...at, button: 'left', buttons, clickCount: 1 } });
+    const events = "seen.splice(0).filter((type) => type.startsWith('mouse'))";
+    await child.evaluate("void (document.querySelector('input').value = 'some text to select')");
+    for (const selector of ['button', 'input']) {
+      await page.evaluate(events);
+      await child.evaluate(events);
+      const at = await center(child, selector);
+      const from = { x: frameAt.x + at.x, y: frameAt.y + at.y };
+      await mouse('mousePressed', from, 1);
+      await mouse('mouseMoved', { x: from.x - 5, y: from.y }, 1);
+      await mouse('mouseMoved', outside, 1);
+      // The press and the release are apart, so there is no click, whichever document reports.
+      expectToolError(await call('cdp', { method: 'Input.dispatchMouseEvent', params: { type: 'mouseReleased', ...outside, button: 'left', buttons: 0, clickCount: 1 } }), 'INPUT_INTERRUPTED');
+      const seen = [...await child.evaluate<string[]>(events), ...await page.evaluate<string[]>(events)];
+      assert.deepEqual(seen, ['mousedown', 'mouseup'], selector);
+    }
+  });
+});
+
+test('the extension refuses a drag into or out of a cross-site iframe that reaches it', async () => {
+  await withHarness({}, async (harness) => {
+    const cross = `${harness.urls.localhost}/drag.html?name=cross`;
+    const { page, batch } = await openBrokerPage(harness, 'Refused drags',
+      `${harness.urls.main}/drag.html?${new URLSearchParams({ child: '1', cross })}`);
+    const child = await harness.person.connectFrame(cross);
+    await page.evaluate("window.ended = 0, addEventListener('dragend', () => { ended++; }, true)");
+    const inCross = async (selector: string, reveal = true) => {
+      if (reveal) await child.evaluate(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({ block: 'center' })`);
+      const at = await center(child, selector);
+      const frame = await page.evaluate<{ x: number; y: number }>(`(() => {
+        const frame = document.querySelector('#cross-drag');
+        const box = frame.getBoundingClientRect();
+        return { x: box.x + frame.clientLeft, y: box.y + frame.clientTop };
+      })()`);
+      return { x: at.x + frame.x, y: at.y + frame.y };
+    };
+    const drag = (from: { x: number; y: number }, to: { x: number; y: number }) => {
+      const { pointer, native } = buildDragPaths(from, to);
+      return batch([...pointer, ...native]);
+    };
+    // Bringing the drop target into view can scroll the page, so the source is measured after it.
+    const drop = await inCross('#cross-drop');
+    const into = brokerError(await drag(await center(page, '#native'), drop), 'ELEMENT_NOT_ACTIONABLE');
+    assert.match(into.message, /cross-site iframe/);
+    assert.equal(await page.evaluate('ended'), 1, 'The page should hear that the drag ended');
+    const out = brokerError(await drag(await inCross('#cross-native'), await center(page, '#drop')), 'ELEMENT_NOT_ACTIONABLE');
+    assert.match(out.message, /cross-site iframe/);
+    assert.deepEqual([await page.evaluate('drags'), await child.evaluate('drags')], [[], []]);
+    // The page is scrolled: the check uses the point on the screen.
+    await page.evaluate("document.body.style.minHeight = '3000px', scrollTo(0, 60)");
+    brokerResult(await drag(await center(page, '#native'), await center(page, '#drop')));
+    await inCross('#cross-drop');
+    await page.evaluate('scrollTo(0, 60)');
+    const scrolledDrop = await inCross('#cross-drop', false);
+    brokerError(await drag(await center(page, '#native'), scrolledDrop), 'ELEMENT_NOT_ACTIONABLE');
+    assert.deepEqual(await page.evaluate('drags'), ['Native card']);
+  });
+});
+
+test('keys do not go to a new document in the frame that had the focus', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, batch } = await openBrokerPage(harness, 'Frame navigates', `${harness.urls.main}/drag.html?child=1`);
+    await page.evaluate(`new Promise((resolve) => {
+      const frame = document.querySelector('#same-drag');
+      frame.onload = () => {
+        if (!frame.contentDocument.querySelector('#editor')) return;
+        frame.contentWindow.focus();
+        frame.contentDocument.querySelector('#editor').focus();
+        frame.onload = () => frame.contentDocument.querySelector('input').focus();
+        resolve();
+      };
+      frame.src = '/input.html?navigate=1';
+    })`);
+    const error = brokerError(await batch([
+      keyStep('keyDown', 'a'), keyStep('keyUp', 'a'), keyStep('keyDown', 'b', 700), keyStep('keyUp', 'b'),
+    ]), 'INPUT_INTERRUPTED');
+    assert.equal(error.data?.dispatched, 2);
+    const inside = 'document.querySelector("#same-drag").contentWindow';
+    assert.deepEqual(await page.evaluate(`[${inside}.location.pathname, ${inside}.document.querySelector("#fresh").value]`),
+      ['/input-next.html', '']);
   });
 });

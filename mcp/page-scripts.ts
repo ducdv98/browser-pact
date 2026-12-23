@@ -104,7 +104,7 @@ export interface Actionable {
 }
 
 /** Called with `this` set to the element. Scrolls it into view and reports the click point and what covers it. */
-export function actionability(this: Element, force: boolean): Actionable {
+export function actionability(this: Element, force: boolean, dropTarget = false): Actionable {
   const element = this;
   const describe = (node: Element) => {
     const name = node.localName;
@@ -125,6 +125,12 @@ export function actionability(this: Element, force: boolean): Actionable {
   } else if (window !== window.top) {
     // The frame itself may be clipped by its parents; this reveals it without moving anything that is already visible.
     element.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' as ScrollBehavior });
+    rect = element.getBoundingClientRect();
+  }
+  // Chrome scrolls a page while a drag is within 20 px of its edge, which would move the target away from the drop.
+  const toEdge = Math.min(rect.top + rect.height / 2, window.innerHeight - rect.top - rect.height / 2);
+  if (dropTarget && toEdge < 25) {
+    element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' as ScrollBehavior });
     rect = element.getBoundingClientRect();
   }
   const x = rect.left + rect.width / 2;

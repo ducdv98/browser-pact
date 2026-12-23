@@ -90,6 +90,19 @@ test('the check reports format and other constraints emitted by the source schem
   assert.match(result.stderr, /spaces_close\.spaceId: multipleOf: expected unset, got 2/);
 });
 
+test('the check reports instructions and tool descriptions that an Agent client would cut', () => {
+  const result = checkFixture(specification.replace('Work inside a Space you own.', `$& ${'x'.repeat(4_000)}`), `
+    const long = tools.find(({ name }) => name === 'browser_click');
+    long.description = 'x'.repeat(4_001);
+    const longest = tools.find(({ name }) => name === 'browser_type');
+    longest.description = 'x'.repeat(4_000);
+  `);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /^Agent instructions: \d+ characters, maximum 4000$/m);
+  assert.match(result.stderr, /^browser_click: description: 4001 characters, maximum 4000$/m);
+  assert.doesNotMatch(result.stderr, /browser_type: description/);
+});
+
 test('length limits count Unicode code points for tool parameters and nested strings', async () => {
   const { tools } = await import('../../mcp/tool-schemas.ts');
   const create = tools.find(({ name }) => name === 'spaces_create')!.inputSchema;

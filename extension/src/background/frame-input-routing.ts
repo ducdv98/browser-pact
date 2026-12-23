@@ -7,13 +7,13 @@ export function toFramePoint(point: Point, box: FrameBox, allowOutside = false):
   const u = { x: p1.x - p0.x, y: p1.y - p0.y };
   const v = { x: p3.x - p0.x, y: p3.y - p0.y };
   const d = { x: point.x - p0.x, y: point.y - p0.y };
-  const uu = u.x * u.x + u.y * u.y;
-  const vv = v.x * v.x + v.y * v.y;
-  if (uu === 0 || vv === 0) return null;
-  const du = d.x * u.x + d.y * u.y;
-  const dv = d.x * v.x + d.y * v.y;
-  if (!allowOutside && (du < 0 || du > uu || dv < 0 || dv > vv)) return null;
-  return { x: (du * box.width) / uu, y: (dv * box.height) / vv };
+  // The sides of a skewed frame are not at right angles, so solve d = across * u + down * v.
+  const area = u.x * v.y - u.y * v.x;
+  if (area === 0) return null;
+  const across = (d.x * v.y - d.y * v.x) / area;
+  const down = (u.x * d.y - u.y * d.x) / area;
+  if (!allowOutside && (across < 0 || across > 1 || down < 0 || down > 1)) return null;
+  return { x: across * box.width, y: down * box.height };
 }
 
 export interface RoutedDocument { documentId: string; focusedChild?: string; sessionId?: string }
@@ -50,7 +50,8 @@ export function routeInputDocument(
       return state.hit;
     }
     case 'Input.dispatchTouchEvent':
-      return type !== 'touchStart' && state.ongoingTouch ? state.ongoingTouch : state.hit;
+      // A second finger also goes to the document of the first.
+      return state.ongoingTouch ?? state.hit;
     default:
       return state.hit;
   }

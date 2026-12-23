@@ -6,6 +6,10 @@ export function failure(code: ErrorCode, message: string) {
   return new ProtocolFailure({ code, message });
 }
 
+export function errorCode(error: unknown): ErrorCode | undefined {
+  return error && typeof error === 'object' && 'code' in error ? (error as { code: ErrorCode }).code : undefined;
+}
+
 export function checkedFailure(error: unknown) {
   if (error instanceof ProtocolFailure) return error;
   if (error instanceof Error && 'code' in error && ERROR_CODES.some((code) => code === error.code)) {

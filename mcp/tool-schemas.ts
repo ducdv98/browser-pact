@@ -17,7 +17,7 @@ const actionOpts = {
   waitTimeoutMs: z.int().min(100).max(60_000).default(10_000),
   requests: z.boolean().default(true),
 };
-const actionReceipt = 'Reports the action’s requests, modal and navigation, with an optional settled snapshot. Use waitForText to wait for text the action causes to appear. Stop on USER_IN_CONTROL. After an interrupted action, check the page before trying again.';
+const actionReceipt = 'Reports up to 10 requests the page made (method, URL and status, without images, scripts and other page files; analytics and telemetry only as a count; requests: false leaves the list out), an HTML modal the action opened (modal: its name and buttons) and navigation, with navigated: "same-document" when an app changed its route without loading a new page. Gives url and title only when they changed since you last saw them. Can add a settled snapshot. Use waitForText to wait for text the action causes to appear. Stop on USER_IN_CONTROL. After an interrupted action, check the page before trying again.';
 
 function tool<const Name extends string, const Shape extends z.ZodRawShape>(
   name: Name, shape: Shape, description: string,
@@ -91,7 +91,7 @@ export const tools = [
     scope: snapshotScope,
     maxLines: z.int().min(50).max(5000).optional(),
     root: z.string().optional(),
-  }, 'Read an accessibility snapshot with stable element refs. Use root to capture the subtree of an element or iframe by ref or selector.'),
+  }, 'Read an accessibility snapshot with element refs that keep their numbers across snapshots until the tab loads a new page; then take a new snapshot. Use root to capture the subtree of an element or iframe by ref or selector. On big pages, pass the panel or iframe you work in as root to keep the snapshot small.'),
   tool('browser_screenshot', {
     tabId,
     fullPage: z.boolean().default(false),
@@ -219,7 +219,7 @@ export const tools = [
     timeoutMs: z.int().min(1000).max(600_000).default(120_000),
     maxSteps: z.int().min(1).max(5000).default(1000),
     ...snapshotOpts,
-  }, 'Run a script file or up to 100,000 Unicode code points of inline script using the browser script API. Pass optional JSON args. A failed run includes a snapshot unless paused.'),
+  }, 'Run a script file or up to 100,000 Unicode code points of inline script using the browser script API. Pass optional JSON args. Of the page data it reads, you get only what the script returns (result) or logs, with a short trail of its calls. Click, type, select, press and drag calls return the same results as the tools of those names. After fixing a script file, run the same file again; if steps already ran, check the page first so that nothing is done twice. A failed run includes a snapshot unless paused.'),
   tool('browser_report', {
     tabId,
     action: z.enum(['start', 'step', 'note', 'update', 'get', 'export']),
@@ -244,7 +244,7 @@ export const tools = [
     })).max(20).optional(),
     note: textLength(1000).optional(),
     dir: z.string().optional(),
-  }, 'Build a repro report on this tab. Start with a title, call step before each step, and use note to describe key requests by requestId or add a plain note. Update the report with fields, attempt counts or a hypothesis, get the Markdown draft, or export Markdown, JSON, and step screenshots to a guarded directory.'),
+  }, 'Build a repro report on this tab. Build it while you reproduce the bug: call start with a title, then step before each step, in plain words that a person (QC, another developer) can follow. Call note for each key request by requestId (what the API does, expected and actual values). A note without a requestId adds plain text. Update the report with fields, attempt counts or a hypothesis, get the Markdown draft, or export it. When the steps are done, export: it writes to a guarded directory report.md with step screenshots and cURL commands, and JSON.'),
   tool('browser_record', {
     tabId: tabId.optional(),
     action: z.enum(['start', 'stop', 'status', 'export']),
@@ -254,7 +254,7 @@ export const tools = [
     format: z.enum(['html', 'mp4', 'gif']).optional(),
     skipIdle: z.boolean().optional(),
     maxIdleMs: z.int().min(300).max(10_000).optional(),
-  }, 'Start, stop, inspect, or export a tab recording. Live mode includes the cursor and labels. Recording stops at maxMinutes or 400 MB. Export an HTML player or render MP4 or GIF, which requires an installed video encoder and returns FFMPEG_MISSING when it is unavailable.'),
+  }, 'Start, stop, inspect, or export a tab recording. Live mode includes the cursor and labels. Recording stops at maxMinutes or 400 MB. To go with a report, start before the first step and stop after the last. Export html gives a player page with the report’s steps and requests as captions. Export mp4 or gif needs ffmpeg and returns FFMPEG_MISSING without it: ask the person before installing anything.'),
 
   tool('browser_intercept', {
     tabId,
@@ -304,29 +304,28 @@ export const tools = [
     method: z.string().regex(/^[A-Z][A-Za-z]+\.[a-z][A-Za-z]+$/),
     params: z.looseObject({}).default({}),
     sessionId: z.string().optional(),
-  }, 'Call a CDP method permitted by policy. Input commands go through the input gate. Results are masked, and emitted events can be read through browser_events.'),
+  }, 'Call a CDP method permitted by policy. Profile-wide cookie and cache operations are denied by design. Input commands go through the input gate. Results are masked, and emitted events can be read through browser_events.'),
   tool('browser_capabilities', { tabId },
     'Probe which CDP domains work on this tab and whether the input gate is available. Times out after 60 seconds.'),
 ] as const;
 
 export const agentInstructions = `browser-pact drives the user's real Google Chrome through agent Spaces (dedicated windows), with explicit human/agent control.
 Rules:
-- Work inside a Space you own. Create one per user goal (spaces_create) and keep using its spaceId; it starts with one tab.
-- Prefer browser_snapshot (accessibility tree with @refs) to choose targets, then act with browser_click/browser_type using @refs. Use screenshots for visual checks and canvas-like pages. To read data from a page (table rows, values), use browser_evaluate or browser_run rather than screenshots.
-- Selectors (CSS, text=, xpath=) and snapshots reach into iframes: the top document is searched first, then iframes. text=File matches any element whose text contains "file", in any case (when several do and one says just "File", that one); text="File" matches the whole text exactly, case-sensitive.
-- Pages often keep changing after load. To wait for an element, pass waitFor to browser_navigate or use browser_wait with a selector; do not guess with fixed delays.
-- SPACE_CLOSED or TAB_CLOSED means the Space or tab is gone (the message says who closed it). Do not retry on it; tell the user or create a new Space. A tab that closed itself after starting a download says so: get the file with browser_downloads.
-- For many steps or repeated flows (test suites, filling many forms, checking many pages, or a multi-step task in a heavy web app), write a script file once and run it with browser_run instead of one tool call per step; it returns only what the script returns. Re-run the same file after fixing it.
-- Use browser_select for native <select> dropdowns, not browser_evaluate.
-- Pass snapshot: true to browser_click, browser_type, browser_select, browser_press, browser_drag, browser_navigate or browser_wait when you need to see the page after the action, instead of a separate browser_snapshot call. On big pages, pass root to browser_snapshot (the panel or iframe you work in) to keep it small; refs keep their numbers across snapshots.
-- To wait for something to finish when you do not know the final wording, use browser_wait with textGone (e.g. "Running...").
-- To confirm an action worked, pass waitForText (for example "Saved") to browser_click, browser_type, browser_select, browser_press or browser_drag: it waits for that text to appear because of the action, not text already on the page. Their results also list the requests the page made (method, URL, status; analytics and telemetry only as a count, and requests: false leaves the list out), an HTML modal the action opened (modal: its name and buttons), and navigated: "same-document" when an app changed its route without loading a new page. Action results include url and title only when they changed since you last saw them.
+- Work inside a Space you own. Create one per user goal (spaces_create) and keep using its spaceId.
 - A USER_IN_CONTROL error is a hard stop: the human took over. Do not retry or route around it. Tell the user, and resume only after they give control back (space_wait_for_control can wait for that).
-- A TIMEOUT from browser_click, browser_type, browser_press or browser_drag means none of its input reached the page, so retrying is safe, unless the message says "The action ran": then only its waitForText timed out, the action happened, and repeating it would do it twice; check the page instead. INPUT_INTERRUPTED means some of the input reached the page (the message says how much): check the page before you act again.
 - When the user must act (login without provided credentials, CAPTCHA, 2FA, permission prompts), call space_handoff with a short reason, end your turn, and resume later with space_resume.
-- A CERT_ERROR (untrusted certificate, Chrome's "Privacy error" page) cannot be bypassed from the extension: hand off so the user clicks "Proceed" once, then navigate again.
-- INPUT_BLOCKED means Chrome held the input back and the page did not get it, most likely because a browser dialog covers the tab (an HTTP sign-in prompt, a password breach warning), which page screenshots do not show. Hand off so the user closes it. Then retry if the message says to; when it says earlier input of the action went out first (or may have), check the page and do only what is missing.
-- To show a person how to reproduce a bug (QC, another developer), build a report while you reproduce it: browser_report start, then step before each step (in plain words a person can follow), note the key requests by requestId (what the API does, expected vs actual), then export. It writes report.md with screenshots and cURL.
-- To show it as a video too, browser_record start before the first step and stop after the last; export html gives a player page with the steps and requests as captions (mp4 or gif need ffmpeg: if it is missing, ask the user before installing anything).
-- Use browser_cdp for anything the higher-level tools do not cover. Profile-wide cookie/cache operations are denied by design.
+- INPUT_BLOCKED means Chrome held the input back and the page did not get it, most likely because a browser dialog covers the tab (an HTTP sign-in prompt, a password breach warning). Page screenshots do not show such a dialog. Hand off so the user closes it. Then retry if the message says to. If it says earlier input of the action went out first (or may have), check the page and do only what is missing.
+- A CERT_ERROR (untrusted certificate, Chrome's "Privacy error" page) cannot be bypassed from the extension. Hand off so the user clicks "Proceed" once, then navigate again.
+- SPACE_CLOSED or TAB_CLOSED means the Space or tab is gone (the message says who closed it). Do not retry on it; tell the user or create a new Space. If the message says the tab closed itself after starting a download, get the file with browser_downloads.
+- A TIMEOUT from browser_click, browser_type, browser_press or browser_drag means none of its input reached the page, so retrying is safe. The exception is a message that says "The action ran": the action happened and only its waitForText timed out. Do not repeat it, or it happens twice; check the page instead.
+- INPUT_INTERRUPTED means some of the input reached the page (the message says how much). Check the page before you act again.
+- Prefer browser_snapshot (accessibility tree with @refs) to choose targets, then act on the @refs with browser_click or browser_type. On big pages, pass root (the panel or iframe you work in) to browser_snapshot to keep it small. Use screenshots for visual checks and canvas-like pages. To read data (table rows, values), use browser_evaluate or browser_run, not screenshots.
+- Selectors (CSS, text=, xpath=) and snapshots reach into iframes; the top document is searched first. text=File matches any element whose text contains "file", in any case; if several do and one says just "File", it matches that one. text="File" matches the whole text exactly, case-sensitive.
+- Use browser_select for native <select> dropdowns, not browser_evaluate.
+- For many steps or repeated flows (test suites, filling many forms, checking many pages, a multi-step task in a heavy web app), write a script file once and run it with browser_run instead of one tool call per step.
+- Pages often keep changing after load. Do not guess with fixed delays. To wait for an element, pass waitFor to browser_navigate or a selector to browser_wait. To wait for something to finish when you do not know the final wording, pass textGone (e.g. "Running...") to browser_wait.
+- To confirm that a click, type, select, press or drag worked, pass waitForText (e.g. "Saved") to that tool. It waits for text that appears because of the action, not text already on the page.
+- To see the page after one of these actions, browser_navigate or browser_wait, pass snapshot: true to it instead of calling browser_snapshot separately.
+- To show a person how to reproduce a bug, build a report with browser_report while you reproduce it. To show it as a video too, call browser_record start before the first step and stop after the last. Exporting mp4 or gif needs ffmpeg; if it is missing, ask the user before installing anything.
+- Use browser_cdp for anything the higher-level tools do not cover.
 - When finished, close the Space with spaces_close (user-opened tabs are protected and kept).`;

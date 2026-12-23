@@ -1,8 +1,8 @@
 import { constants } from 'node:fs';
-import { open, readdir, realpath, stat } from 'node:fs/promises';
+import { lstat, open, readdir, readlink, realpath, stat } from 'node:fs/promises';
 import type { BigIntStats } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, dirname, extname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, delimiter, dirname, extname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { resolveStateFolder } from '../shared/identity.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 
@@ -53,7 +53,8 @@ async function blockedByIdentity(path: string, home: string, state: string, allo
   const hidden = (await readdir(home)).filter((name) => name.startsWith('.'));
   const library = join(home, 'Library');
   const ancestors = [];
-  for (let folder = dirname(path); ; folder = dirname(folder)) {
+  // The path itself can be a folder: a report is saved into it, and a raw command can name one.
+  for (let folder = path; ; folder = dirname(folder)) {
     ancestors.push(folder);
     if (folder === dirname(folder)) break;
   }
@@ -117,7 +118,53 @@ export async function readEvaluationFile(path: string) {
   }
 }
 
-/** The host file rules for a path an agent names, for reading (upload) or writing (saves). */
+/**
+ * The place a path leads to, also when it does not exist yet. realpath fails on a link to a missing target,
+ * but the system still creates a file there, so the links are followed here one by one.
+ */
+async function destination(path: string) {
+  const { root } = parse(path);
+  const names = path.slice(root.length).split(sep).reverse();
+  let place = root;
+  for (let links = 0; names.length;) {
+    const name = names.pop()!;
+    // `place` holds no link, so its parent in the text is its parent on the disk.
+    const next = resolve(place, name);
+    const info = await lstat(next).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+    });
+    if (!info?.isSymbolicLink()) {
+      place = next;
+      continue;
+    }
+    if (++links > 40) throw new Error('Too many links.');
+    const target = await readlink(next);
+    names.push(...target.split(sep).reverse());
+    if (isAbsolute(target)) place = parse(target).root;
+  }
+  // The part that exists gets the spelling of the disk, which matters where case does not.
+  const missing: string[] = [];
+  for (let base = place; ; base = dirname(base)) {
+    const real = await realpath(base).catch(() => undefined);
+    if (real !== undefined) return join(real, ...missing);
+    if (base === dirname(base)) return place;
+    missing.unshift(basename(base));
+  }
+}
+
+/** Whether a folder holds one of `roots`, by its path or as another name for the same folder. */
+async function contains(folder: string, roots: string[]) {
+  if (roots.some((root) => within(folder, root))) return true;
+  const ancestors = roots.flatMap((root) => {
+    const folders = [root];
+    while (dirname(folders[0]) !== folders[0]) folders.unshift(dirname(folders[0]));
+    return folders;
+  });
+  const [own, above] = await Promise.all([directoryIdentities([folder]), directoryIdentities(ancestors)]);
+  return [...own].some((entry) => above.has(entry));
+}
+
+/** The host file rules for a path an agent names, for reading (upload) or writing (saves). Answers with the place it leads to. */
 export async function checkHostPath(path: string, mode: 'read' | 'write') {
   if (!isAbsolute(path)) badFile('Pass absolute paths.');
   const home = homedir();
@@ -127,11 +174,14 @@ export async function checkHostPath(path: string, mode: 'read' | 'write') {
     canonical(home), canonical(state),
     Promise.all((process.env.BROWSER_PACT_ALLOW_PATHS ?? '').split(delimiter).filter(isAbsolute).map(canonical)),
   ]);
-  // A file that does not exist yet is checked through the folder that will hold it.
-  const resolved = await realpath(path).catch(async () => join(await canonical(dirname(path)), path.slice(dirname(path).length + 1)));
+  const resolved = await destination(path).catch(() => badFile('Could not follow that path.'));
   if (blocked(path, home, state, allowed) || blocked(resolved, realHome, realState, allowed)
       || await blockedByIdentity(resolved, realHome, realState, allowed, mode === 'write').catch(() => true)) {
     badFile('That path is in a protected folder.');
+  }
+  // A page gets every file below a folder that it is given.
+  if (mode === 'read' && await contains(resolved, [realHome, realState]).catch(() => true)) {
+    badFile('That folder contains a protected folder.');
   }
   if (mode === 'write') {
     if (within(realState, resolved) || within(state, path)) badFile('Nothing may be written to the state folder.');
