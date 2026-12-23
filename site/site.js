@@ -32,14 +32,18 @@ function show(control) {
 show('agent');
 find('.try').hidden = false;
 
-// The browser's own controls would cover the Dock in the first picture. They come when the video starts.
+// The browser's own controls cover the Dock in the video until they fade. They come when the video starts, and
+// the focus stays on this button, because they do not fade while the video has it.
 const video = /** @type {HTMLVideoElement} */ (find('video'));
 const play = find('.play');
 video.controls = false;
 play.hidden = false;
-play.addEventListener('click', () => {
+function toggle() {
   video.controls = true;
-  play.hidden = true;
-  video.focus();
-  void video.play();
-});
+  if (video.paused) void video.play();
+  else video.pause();
+}
+play.addEventListener('click', toggle);
+video.addEventListener('click', () => { if (!video.controls) toggle(); });
+video.addEventListener('play', () => { play.textContent = 'Pause the demo'; });
+video.addEventListener('pause', () => { play.textContent = 'Play the demo'; });

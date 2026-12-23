@@ -19,7 +19,7 @@ export default {
     'Phone, light theme': 'The page is as wide as a phone, in one column. Scroll to the end: the text is large enough, nothing is cut off, '
       + 'and the page does not move sideways.',
     'Phone, dark theme': 'The same narrow page in dark colours, with everything as easy to read.',
-    Video: 'Nothing plays by itself. Press Play the demo: the video plays without sound, and the captions fit and do not cover the Dock in the video.',
+    Video: 'Nothing plays by itself. Press Play the demo: the video plays without sound, the controls of the browser fade after a few seconds, and the captions fit and do not cover the Dock in the video.',
     'Video on a phone': 'Press Play the demo on the narrow page: the captions can be read and do not cover the Dock in the video.',
     'Sample Dock': 'The page has a red edge and dots. Take over removes both, Give back brings them back, and Pause makes them amber until Resume.',
     'Keyboard only': 'Do not use the mouse. Tab goes through all links and buttons in the order they are read, always with a clear ring. '

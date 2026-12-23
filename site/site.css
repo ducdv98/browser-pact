@@ -58,10 +58,8 @@ nav { display: flex; flex-wrap: wrap; gap: .35rem 1rem; font-size: 1rem; }
 .intro { display: grid; gap: 1.75rem 2.75rem; padding-top: clamp(.75rem, 3vw, 2rem); }
 .intro > * { min-width: 0; }
 video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; background: #f7f6f0; border: 1px solid var(--line); border-radius: 10px; }
-.player { position: relative; }
-.play { position: absolute; left: 5%; bottom: 7%; padding: .6rem 1rem; border: 0; border-radius: 8px; outline-color: #181a1e; background: #181a1e; color: #fff; font: inherit; font-weight: 650; cursor: pointer; }
-.play:hover { background: #3a3f46; }
-@media (max-width: 30rem) { .play { padding: .4rem .7rem; font-size: .875rem; } }
+.play { min-width: 9.5rem; margin-top: .75rem; padding: .5rem 1rem; border: 1px solid var(--text); border-radius: 8px; background: var(--surface); color: inherit; font: inherit; font-weight: 650; cursor: pointer; }
+.play:hover { text-decoration: underline; }
 figcaption { margin-top: .75rem; color: var(--muted); font-size: .9375rem; }
 .pitch { display: grid; gap: 1rem; align-content: start; }
 .main-link { display: inline-block; padding: .65rem 1.15rem; border-radius: 8px; background: var(--text); color: var(--ground); font-weight: 650; text-decoration: none; }

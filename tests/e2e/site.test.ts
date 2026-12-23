@@ -107,6 +107,22 @@ test('the product site works at both widths, by keyboard, and loads only its own
       assert.deepEqual(await state(), driving);
       assert.equal(await page.evaluate(`document.getAnimations().length`), 0, 'Nothing should move with reduced motion');
 
+      const dockBrightness = async () => {
+        const clip = await page.evaluate<object>(`(({ x, y, width, height }) => (
+          { x: x + scrollX + width * 0.7, y: y + scrollY + height * 0.94, width: width * 0.25, height: height * 0.04, scale: 1 }
+        ))(document.querySelector('video').getBoundingClientRect())`);
+        const { data } = await page.command<{ data: string }>('Page.captureScreenshot', { format: 'png', clip });
+        // The policy of the site allows no data: pictures, so the bytes go in directly.
+        return page.evaluate<number>(`(async () => {
+          const bytes = Uint8Array.from(atob('${data}'), (letter) => letter.charCodeAt(0));
+          const picture = await createImageBitmap(new Blob([bytes]));
+          const canvas = new OffscreenCanvas(picture.width, picture.height).getContext('2d');
+          canvas.drawImage(picture, 0, 0);
+          const pixels = canvas.getImageData(0, 0, picture.width, picture.height).data;
+          return pixels.reduce((sum, part) => sum + part, 0) / pixels.length;
+        })()`);
+      };
+
       // The video waits for the Person, is silent and has captions.
       const video = () => page.evaluate<object>(`(({ paused, autoplay, muted, controls, currentTime }) => (
         { paused, autoplay, muted, controls, currentTime }))(document.querySelector('video'))`);
@@ -117,7 +133,14 @@ test('the product site works at both widths, by keyboard, and loads only its own
       await page.keys(enter);
       await waitFor(() => page.evaluate<number>(`document.querySelector('video').currentTime`), (time) => time > 0.2, 'The video should play');
       assert.partialDeepStrictEqual(await video(), { muted: true, controls: true });
-      assert.equal(await page.evaluate(`document.activeElement.localName`), 'video');
+      const label = () => page.evaluate<string>(`document.activeElement.textContent`);
+      assert.equal(await label(), 'Pause the demo');
+      // A picture of the Dock in the video, which the browser's controls cover until they fade.
+      await page.evaluate(`document.querySelector('video').currentTime = 5`);
+      await waitFor(dockBrightness, (light) => light > 200, 'The controls should fade and show the Dock in the video');
+      await page.keys(enter);
+      await waitFor(label, (text) => text === 'Play the demo', 'The button should pause the video and offer to play it');
+      assert.partialDeepStrictEqual(await video(), { paused: true });
       assert.equal(await page.evaluate(`document.querySelector('video').textTracks[0].cues.length`), 5);
 
       await delay(500); // A late request would come after the load.
