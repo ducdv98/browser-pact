@@ -186,7 +186,7 @@ export interface OperationArgs {
   cdp: TabIdArgs & { method: string; params: JsonObject; sessionId?: string; deadlineMs?: number; frameId?: string; evaluate?: boolean };
   'input.batch': TabIdArgs & { steps: InputStep[]; label?: string; deadlineMs?: number };
   screenshot: TabIdArgs & JsonObject;
-  'record.state': TabIdArgs & { mode: 'live' | 'clean' | null; ready?: boolean };
+  'record.state': TabIdArgs & { mode: 'live' | 'clean' | null };
   'panel.report': TabIdArgs & { report?: PanelReport; recording?: PanelRecording | null };
   'panel.report-copy': TabIdArgs & { requestId: string; chunk: string; done: boolean };
   'run.cancel': { runId: string };

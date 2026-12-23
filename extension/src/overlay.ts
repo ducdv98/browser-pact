@@ -42,6 +42,8 @@ let expiry: number | undefined;
 /** What had the focus in this frame when Tab led to the Dock. Chrome clears it when another frame takes the focus. */
 let frameFocus: Element | null = null;
 const agentPointers = new Set<number>();
+/** Where the Person's mouse was seen last, on the screen. */
+let mousePlace: { x: number; y: number } | undefined;
 let heartbeat: number | undefined;
 
 const inputEvents = [
@@ -82,10 +84,18 @@ function targetsDock(event: Event) {
   return dock.element.contains(point ? shadow.elementFromPoint(point.clientX, point.clientY) : shadow.activeElement);
 }
 
+/** Chrome also sends pointerover to a resting mouse, when the shield or the page changes under it. */
+function mouseMoved({ type, screenX: x, screenY: y }: PointerEvent) {
+  const before = mousePlace;
+  if (!before || type === 'pointermove') mousePlace = { x, y };
+  return type === 'pointermove' && !!before && (before.x !== x || before.y !== y);
+}
+
 function filterInput(event: Event) {
   if (!event.isTrusted) return;
   if (event instanceof PointerEvent && event.pointerType === 'mouse'
-    && (event.type === 'pointermove' || event.type === 'pointerover') && !gate.armed && !gate.isAgentInput(event)) {
+    && (event.type === 'pointermove' || event.type === 'pointerover') && !gate.armed && !gate.isAgentInput(event)
+    && mouseMoved(event)) {
     dock?.revealRecording();
   }
   const overDock = targetsDock(event);

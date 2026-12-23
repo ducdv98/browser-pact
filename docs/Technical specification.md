@@ -813,7 +813,7 @@ The cURL keeps method, URL, body and only `content-type`, `accept`, `accept-lang
 
 | Action | Behaviour |
 | --- | --- |
-| `start` | `live` (default true) keeps the real agent cursor and labels in frames; `live: false` hides the cursor too and export draws a cursor and click rings from the timeline. While recording the dock, dot field and edge light are hidden (the shield still works); moving the mouse over the page shows the dock briefly with a REC mark; the toolbar icon shows REC. On hand-off the dock shows as usual. Auto-stop after `maxMinutes` (default 5, max 15) or 400 MB |
+| `start` | Hides the overlay, waits until the page has painted without it, starts the screencast, and returns once the first frame is there (at most 2 s): a recording begins with the page and never with the overlay. `live` (default true) keeps the real agent cursor and labels in frames; `live: false` hides the cursor too and export draws a cursor and click rings from the timeline. While recording the dock, dot field and edge light are hidden (the shield still works); moving the mouse over the page shows the dock briefly with a REC mark (a mouse at rest does not, also when the page changes under it); the toolbar icon shows REC. On hand-off the dock shows as usual. Auto-stop after `maxMinutes` (default 5, max 15) or 400 MB |
 | `stop` | Returns the recording id |
 | `status` | Frames and size so far |
 | `export` | `html` (default): `recording.html`, a player with the steps beside the video, a scrubber with step marks, speeds, a “skip idle time” switch (waits longer than `maxIdleMs`, default on), and a button that saves a WebM. Frames up to 60 MB are embedded (one file); above that the page reads `frames/` next to it. `mp4`/`gif`: frames rendered by the same player in a headless Chrome with a temporary profile, piped to ffmpeg. Without ffmpeg on PATH → `FFMPEG_MISSING` (never install it without asking the person) |
@@ -964,7 +964,7 @@ A closed Shadow DOM host shown as a popover in the top layer (re-raised when pag
 - **Agent label** from the raw agent name: contains “claude” → “Claude Code” (with “code”) or “Claude”, mark “C”; “codex”, “openai” or “gpt” → “Codex”, mark “Cx”; “gemini” → “Gemini”, mark “G”; otherwise the name without a trailing number, title-cased, with a sparkle mark. Neutral monograms only, no third-party logos.
 - Drag the grip on the left edge to move it; the position persists (validated dock preferences saved through a background message, never direct storage access). Dragged against the left or right edge it tucks into a small tab there; click the tab to bring it back. Never tucked while the agent waits for the person.
 - Buttons act only on trusted clicks. A press on the Dock does not move the focus, so the agent’s next key still goes to its field. While the agent drives or is paused, the person’s Tab and Shift+Tab lead into the Dock and through its buttons, then back to the page; the agent’s next key also returns the focus to its field. The agent’s keys never reach the Dock, and its own Tab passes the Dock by. The page does not see keys pressed in the Dock. A state change plays a short swap animation.
-- While recording: hidden; mouse over the page shows it briefly with a REC mark.
+- While recording: hidden; moving the mouse over the page shows it briefly with a REC mark. Only a new place on the screen counts: Chrome also sends `pointerover` to a mouse at rest.
 
 ### Spaces overview (`overview.html`)
 
