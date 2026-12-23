@@ -43,7 +43,7 @@ With a Person who moves the mouse all the time over the page:
 
 ## Approach
 
-The native gate opens whenever no permit is there: between two steps the Shield refuses all input anyway, as between two actions. So the overlay sees the Person's mouse come to the Dock. From then on the gate stays open until the mouse leaves, and the Agent goes on. It waits only while a Dock button is pressed, for 1 s at most in a burst. For keys the blocker stays up, so a Person is kept off the page better than before while the Agent types.
+The native gate opens whenever no permit is there: between two steps the Shield refuses all input anyway, as between two actions. For that the blocker of the top document is up between pointer steps, also over all frames. So the overlay sees the Person's mouse come to the Dock. From then on the gate stays open until the mouse leaves, and the Agent goes on. It waits only while a Dock button is pressed, for 1 s at most in a burst. For keys the blocker stays up, so a Person is kept off the page better than before while the Agent types.
 
 Compared with:
 
@@ -51,7 +51,13 @@ Compared with:
 - **Open the gate for a short time every now and then.** It costs time in every action, and a press still falls into the closed part.
 - **Leave the gate open for the whole action.** Then a Person's key could always pass for the Agent's.
 
-What the overlay sees with the gate closed: nothing. A fast click without a move before it works if the mouse was seen on the Dock before, also before the action began. The hold counts against the deadline of the burst; the Agent gets the same results as before.
+An independent review found that in a pointer action the open gate had only the listeners of each frame behind it, and that a page removes those with `document.open()`: 13 to 20 of 20 clicks of a Person reached such a frame (2 to 4 before this ticket). Compared for that:
+
+- **The blocker up between the steps** (chosen). It does not depend on the page and covers every frame. It takes two messages more per step, and on pages with cross-site frames two paints per opening.
+- **Open the gate only for a mouse on or near the Dock.** With the gate closed nobody sees the mouse come, so a click during one long action is lost again.
+- **Only add the listeners again.** The overlay sees `document.open()` a little later, so it is not enough alone. Done as well, for the time of a step and for keys, which no blocker stops.
+
+What the overlay sees with the gate closed: nothing. A fast click without a move before it works if the mouse was seen on the Dock before, also before the action began, and also after the Agent used its pointer (`dock-click`: "a mouse that rests on the Dock presses it without a new move ..."). The hold counts against the deadline of the burst; the Agent gets the same results as before.
 
 ## Proof
 
@@ -60,7 +66,7 @@ What the overlay sees with the gate closed: nothing. A fast click without a move
 | First click on each button, also on a slow page | `dock-click`: "one click works on ..." |
 | Tucked tab | `dock-click`: "one click brings a tucked Dock back while the Agent types, and no key is lost". The grip cannot be used during an action, as before: such a drag leaves the Dock on its way, and needs the mouse for longer than the hold |
 | No stall | `dock-click`: "a mouse on the Dock does not stop the Agent, and what the Person does there stays off the page" |
-| Input isolation | `acceptance`, unchanged: 0 of 10,001 clicks landed and all 60 keys did |
+| Input isolation | `acceptance`, unchanged: 0 of 10,001 clicks landed and all 60 keys did. New there: "a Person's clicks and keys stay off a frame that the page wrote itself, while the Agent uses its pointer", which fails on the code before this ticket too |
 | Agent and page | `dock-click`: "neither the page nor the Agent can hold the input gate open through the Dock"; `dock-persistence` |
 | 30 runs | `take-over`: "a click on the Dock while the Agent types gives USER_IN_CONTROL", one click, 30 of 30, three files at a time |
 
@@ -74,6 +80,10 @@ What the overlay sees with the gate closed: nothing. A fast click without a move
 - The page could see the Person's mouse on the Dock, and a wheel there scrolled it. Not any more while an action runs.
 
 - With the gate open between steps, a flood of clicks on the page reached the overlay and cost the Agent its next step: `acceptance` failed in 3 of 5 runs ("The page did not answer the overlay request"), without a click on the page. For 150 ms after a press beside the Dock the gate now stays closed between steps, and the overlay does no hit test for places outside the Dock's box.
+
+## Cost
+
+Median of 8 actions in ms, now and before this ticket, on the same machine: drag 797 and 933, native drag 380 and 521, click 351 and 451, humanlike click 743 and 908. With a cross-site frame: 1191 and 1383, 600 and 782, 436 and 550, 1060 and 1018. The load differed between the two runs, so this shows only that the actions did not become much slower.
 
 ## Decisions for the owner to review
 
@@ -89,7 +99,9 @@ What the overlay sees with the gate closed: nothing. A fast click without a move
 
 - Chrome drops every press in the middle of a native drag (measured with a drag kept running). A drag therefore waits up to 1 s before its press for a mouse that has just come to the Dock, but a press that falls into a running one is lost.
 - The Person's mouse of all these tests comes through DevTools. No test used a real mouse.
-- `dock-click`: "the Agent's moves that a slow page handles late do not hide the mouse on the Dock" also passes without the memory of ended permits (`wasAgentInput`), so it guards the behaviour but does not prove that part of the code. Traces under load showed such late moves.
+- While the Person's mouse is on the Dock the gate is open during the Agent's steps too. Then only the listeners keep a click beside the Dock off the page, until the overlay has told that the mouse left.
+- Keys in a frame that the page wrote itself: a listener that the page puts on the window in the same moment as `document.open()` comes before the Shield's.
+- That a late `mouse-in-frame` message does not hide a newer place of the mouse has no test of its own.
 - On a busy machine Chrome can merge a single move of the Person's mouse with the Agent's own, or drop it while the gate is closed. The overlay then learns only from the next move that the mouse came or left. Until then the gate can stay open; the Shield still refuses all input to the page. A test that sent one single move into a frame failed because of this and now moves as a hand does.
 - `burst` in `input-gate.ts` has become long. Splitting it is left for later.
 - On X11 a drag in a window without the focus first waits up to about 0.5 s for the focus (`keepFocusThroughPress`), with the gate closed. A mouse that comes to the Dock in that time is seen only later. The wait counts towards the 1 s of the hold.

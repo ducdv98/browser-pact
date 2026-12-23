@@ -144,21 +144,24 @@ test('a Person\'s clicks and keys stay off a frame that the page wrote itself, w
       inner.querySelector('#field').focus();
     }`);
     await delay(500);
-    const action = batch(Array.from({ length: 100 }, (_, step) => (
-      { method: 'Input.dispatchMouseEvent' as const, params: { type: 'mouseMoved', x: 2 + step % 2, y: 2 }, delayMs: 30 })), 20_000);
-    await delay(300);
-    const at = { x: 380, y: 100 };
     let done = false;
-    void action.catch(() => undefined).finally(() => { done = true; });
-    for (let time = 0; time < 40; time++) {
-      const sent = [page.moveMouse({ x: at.x + time % 20, y: at.y }), page.pressMouse(at), page.releaseMouse(at),
-        page.keys({ key: '7', code: 'Digit7', text: '7', windowsVirtualKeyCode: 55 })];
-      await Promise.race([Promise.allSettled(sent), delay(100)]);
-      await delay(7);
-    }
-    assert.equal(done, false, 'The Agent should still use its pointer');
-    assert.deepEqual(await page.evaluate('got'), []);
-    brokerResult(await action);
+    const agent = (async () => {
+      while (!done) {
+        brokerResult(await batch(Array.from({ length: 30 }, (_, step) => (
+          { method: 'Input.dispatchMouseEvent' as const, params: { type: 'mouseMoved', x: 2 + step % 2, y: 2 }, delayMs: 20 }))));
+      }
+    })();
+    const at = { x: 380, y: 100 };
+    const person = (async () => {
+      await delay(100);
+      for (let time = 0; time < 100; time++) {
+        const sent = [page.moveMouse({ x: at.x + time % 20, y: at.y }), page.pressMouse(at), page.releaseMouse(at),
+          page.keys({ key: '7', code: 'Digit7', text: '7', windowsVirtualKeyCode: 55 })];
+        await Promise.race([Promise.allSettled(sent), delay(100)]);
+        await delay(7);
+      }
+    })().finally(() => { done = true; });
+    await Promise.all([agent, person]);
     assert.deepEqual(await page.evaluate('got'), []);
   });
 });

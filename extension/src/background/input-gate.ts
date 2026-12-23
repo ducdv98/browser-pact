@@ -117,8 +117,11 @@ export class InputGate {
     let attachment: object | undefined;
     const secret = crypto.randomUUID();
     const dragging = steps.some((step) => step.drag);
-    /** Whether the blocker of the top document is up, which keeps the Person's mouse off the page and all its frames. */
-    let covered = true;
+    /**
+     * Whether the blocker of the top document is up, which keeps the Person's mouse off the page and all its frames.
+     * Undefined while the document has not answered.
+     */
+    let covered: boolean | undefined = true;
     let coveredAt = -Infinity;
     /** Chrome does not draw the page, so nobody can tell when a blocker there counts. */
     let unpainted = false;
@@ -196,10 +199,10 @@ export class InputGate {
     /** With `paint`, Chrome's own choice of a cross-site frame follows it too when this resolves. */
     const setCovered = async (wanted: boolean, paint: boolean) => {
       if (covered === wanted) return;
-      if (!wanted) covered = false;
+      covered = undefined;
       const { painted } = await ask<{ painted: boolean }>(this.channel.frame(tabId, 0), { type: 'gate-cover', covered: wanted, paint }, PERMIT_REASK_MS + (paint ? 500 : 0));
+      covered = wanted;
       if (!wanted) return;
-      covered = true;
       coveredAt = performance.now();
       unpainted ||= !painted;
     };
@@ -267,6 +270,8 @@ export class InputGate {
     };
     /** Lets the Person finish their click on the Dock, which most often ends this action. */
     const waitForDock = async (step: InputStep) => {
+      // The gate is open all that time.
+      if (dockHoldMs(step)) await setCovered(true, this.sessions.hasCrossSiteFrames(tab)).catch(() => undefined);
       for (let left = dockHoldMs(step); left > 0; left = dockHoldMs(step)) {
         const from = performance.now();
         let timer: ReturnType<typeof setTimeout> | undefined;
