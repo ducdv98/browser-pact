@@ -92,6 +92,7 @@ What the overlay sees with the gate closed: nothing. A fast click without a move
 - `dock-click`: "the Agent's moves that a slow page handles late do not hide the mouse on the Dock" also passes without the memory of ended permits (`wasAgentInput`), so it guards the behaviour but does not prove that part of the code. Traces under load showed such late moves.
 - On a busy machine Chrome can merge a single move of the Person's mouse with the Agent's own, or drop it while the gate is closed. The overlay then learns only from the next move that the mouse came or left. Until then the gate can stay open; the Shield still refuses all input to the page. A test that sent one single move into a frame failed because of this and now moves as a hand does.
 - `burst` in `input-gate.ts` has become long. Splitting it is left for later.
+- On X11 a drag in a window without the focus first waits up to about 0.5 s for the focus (`keepFocusThroughPress`), with the gate closed. A mouse that comes to the Dock in that time is seen only later. The wait counts towards the 1 s of the hold.
 - A touch or pen that comes down on the Dock without a move before it can be lost during an action.
 - Seen before the change too: a Person's press on the page's own scrollbar scrolls the page although the Agent drives, also between actions. A scrollbar inside the page moved only while an action ran.
 - If Chrome replaces the debugger session in the middle of an action, the rest of it runs with the native gate open and only the Shield. It was so before.

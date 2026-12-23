@@ -163,6 +163,7 @@ export const e2eAreas: Record<string, readonly string[]> = {
   Platform: [
     'foreign-extension',
     'gnome-session',
+    'person-focus',
     'spaces-create', // On Wayland a new Space window takes the focus without the focus guard.
   ],
   'Product site': ['site'],

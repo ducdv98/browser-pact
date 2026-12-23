@@ -3,6 +3,7 @@ import { cardModel } from '../overview/cards.ts';
 import { isOverviewSender } from '../overview/messages.ts';
 import type { OverviewAction, OverviewActionResult } from '../overview/messages.ts';
 import { checkedFailure, failure, integer } from './failure.ts';
+import { focusClient } from './focus-client.ts';
 import { openPanel } from './panel-open.ts';
 import type { Space, SpaceRegistry } from './spaces.ts';
 
@@ -27,6 +28,7 @@ export function registerOverviewActions(registry: SpaceRegistry, recovered: Prom
   }
 
   async function focus(space: Space) {
+    focusClient.letFocusMove();
     const window = await chrome.windows.get(space.windowId);
     await chrome.windows.update(space.windowId, window.state === 'minimized'
       ? { state: 'normal', focused: true } : { focused: true });
