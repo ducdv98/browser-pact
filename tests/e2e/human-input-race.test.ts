@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { expectToolError } from './g1-tools.ts';
-import { center, openPage } from './g2-tools.ts';
+import { expectToolError, waitFor } from './g1-tools.ts';
+import { brokerError, brokerResult, center, openBrokerPage, openPage } from './g2-tools.ts';
 import { extensionWorker } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 import { dockOn } from './person.ts';
@@ -134,5 +134,45 @@ test('a click is unconfirmed when a Person button raced it and the page does not
     const error = expectToolError(await call('click', { target: '#agent' }), 'INPUT_INTERRUPTED');
     assert.match(error, /the click could not be confirmed/);
     assert.match(error, /check.*page.*retry/i);
+  });
+});
+
+test('a silent document of the press is noticed also when another document got the release', async () => {
+  await withHarness({}, async (harness) => {
+    const frame = `${harness.urls.localhost}/frame.html?name=silent-child`;
+    const { page, batch, tabId } = await openBrokerPage(harness, 'Silent press',
+      `${harness.urls.main}/waits.html?${new URLSearchParams({ frame })}`);
+    const worker = await extensionWorker(harness);
+    // The iframe cannot be asked for its report. A page that is only busy would outlast the wait of the test's wire.
+    await worker.evaluate(`chrome.runtime.onConnect.addListener((port) => {
+      if (port.sender?.tab?.id !== ${tabId} || !port.sender.frameId) return;
+      const post = port.postMessage.bind(port);
+      port.postMessage = (message) => {
+        if (globalThis.silent && message.type === 'gate-revoke') throw new Error('The frame is gone.');
+        post(message);
+      };
+    })`);
+    const child = await harness.person.connectFrame(frame);
+    await child.evaluate('window.old = true, setTimeout(() => location.reload())');
+    await waitFor(() => child.evaluate("!window.old && document.readyState === 'complete' && !!document.querySelector('button')").catch(() => false),
+      Boolean, 'The iframe should load again');
+    await page.evaluate("window.released = 0, addEventListener('mouseup', () => { released += 1; }, true)");
+    const box = await page.evaluate<{ x: number; y: number }>("(({ x, y }) => ({ x, y }))(document.querySelector('iframe').getBoundingClientRect())");
+    const button = await center(child, 'button');
+    const inside = { x: box.x + button.x, y: box.y + button.y };
+    const mouse = (type: string, at: { x: number; y: number }, buttons: number) => (
+      { method: 'Input.dispatchMouseEvent' as const, params: { type, ...at, button: 'left', buttons, clickCount: 1 } });
+    brokerResult(await batch([{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: 1, y: 1 } }]));
+    // The Person lets go in the iframe. The Agent's release then goes to the page around it.
+    await aroundStep(worker, tabId, 'mouseReleased', {
+      before: `globalThis.silent = true; await realSend(target, 'Input.dispatchMouseEvent', ${JSON.stringify({
+        type: 'mouseReleased', ...inside, button: 'left', buttons: 0, clickCount: 1,
+      })});`,
+    });
+    const error = brokerError(await batch([
+      mouse('mousePressed', inside, 1), mouse('mouseReleased', { x: inside.x, y: box.y - 20 }, 0),
+    ]), 'INPUT_INTERRUPTED');
+    assert.match(error.message, /the click could not be confirmed/);
+    assert.equal(await page.evaluate('released'), 1, 'The page should have got the release');
   });
 });

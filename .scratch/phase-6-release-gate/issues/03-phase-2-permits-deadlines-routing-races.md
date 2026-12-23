@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] Each item has one verdict in the Phase 2 spec: fixed (with the test that proves it), open and now fixed, or not applicable (with the reason)
 - [x] A document that got a permit request is revoked and restored even if its acknowledgement timed out
@@ -26,12 +26,7 @@
 | Cross-site drags | `iframes`: "the extension refuses a drag into or out of a cross-site iframe that reaches it" |
 | Input isolation | `acceptance`: the 120-event typing burst against 10,001 Person clicks |
 
-**The open box:** most fixes started with a failing test, but not all.
-
-- The unused claim map was only removed, so it has no test.
-- A silent document of the press is noticed also when the other document reports: no test.
-- The revoke of a permit that was never acknowledged got its test after the fix. The test fails without the fix.
-- "the native gate opens again when Chrome never answered the command that closed it" was written with its fix and was not seen to fail.
+**The open box:** most fixes started with a failing test, but not all. See the first decision below.
 
 **Three tests that failed on the way, and why:**
 
@@ -48,6 +43,9 @@ After ticket 24 was merged, each of the three passed 12 of 12 runs, three files 
 
 ## Decisions for the owner to review
 
+- **The ticket is closed with one box open.** "Each fix starts with a failing test" cannot become true afterwards. The lead decided that it does not block closing. Alternative: leave the ticket open for good. Undo: set the status back. The exceptions:
+  - The unused claim map was only removed, so it has no test.
+  - Three fixes got their test later. Each test was then run without its fix and failed for the right reason: `input-deadline` "a permit whose acknowledgement got lost is revoked before the button is let go" and "the native gate opens again when Chrome never answered the command that closed it"; `human-input-race` "a silent document of the press is noticed also when another document got the release".
 - **A permit has a start.** Input that Chrome took before the permit (more than 0.2 ms, the rounding of the clocks) is refused. A `timestamp` in a raw `Input.*` command is dropped, because the page judges an event by its time. Alternative: accept the small gap. Undo: `inTime` in `overlay-gate.ts`.
 - **A permit admits one kind of step.** A press permit takes only the press, of that button, once; the same for a release and a key. A touch permit takes no mouse. Alternative: coordinates and key only, as before, which let a Person's release or right click at the Agent's point through. Undo: `matches` in `overlay-gate.ts`.
 - **A button held over another document gives both documents a permit.** Chrome alone decides which one gets the input. Alternative: only the document of the press, as the specification said; the release was then lost. Undo: `under` in `input-gate.ts`.
