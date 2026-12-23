@@ -174,13 +174,21 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
         await sleep(50);
       }
     }
-    const moved = state.navigations > navigations;
-    if (moved || options.waitForText || (!silent && (!page || engine.requestedSince(state, startedAt)))) {
+    const moved = () => state.navigations > navigations;
+    const lookAgain = options.waitForText || (!silent && (!page || engine.requestedSince(state, startedAt)));
+    if (lookAgain && !moved()) {
       silent = false;
-      page = await (moved ? answer(newPage(engine, state)) : react({ allowMs: REACTION_MS, fromNow: true }));
-      spaceAfter = await spaceOfTab(tabId);
-      if (!moved) await readTarget();
+      page = await react({ allowMs: REACTION_MS, fromNow: true });
+      await readTarget();
     }
+    // The page can also leave while it is asked.
+    if (moved()) {
+      silent = false;
+      page = await answer(newPage(engine, state));
+    }
+    // What happens from here on is told with the next result.
+    const seen = { navigations: state.navigations, sameDocument: state.sameDocument };
+    if (lookAgain || moved()) spaceAfter = await spaceOfTab(tabId);
     const receipt: JsonObject = { ...result, ...(value === undefined ? {} : { value }) };
     if (silent) {
       receipt.note = [result.note, 'The action ran, but the page has not answered since, so what it shows now is not known. Check the page before you repeat the action.']
@@ -189,8 +197,8 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     const { requests, telemetry } = engine.requestSummary(state, startedAt);
     if (options.requests !== false && requests.length) receipt.requests = requests as unknown as JsonObject[];
     if (telemetry) receipt.telemetry = telemetry;
-    if (state.navigations > navigations) receipt.navigated = true;
-    else if (state.sameDocument > sameDocument) receipt.navigated = 'same-document';
+    if (seen.navigations > navigations) receipt.navigated = true;
+    else if (seen.sameDocument > sameDocument) receipt.navigated = 'same-document';
     if (page?.modal && !before.modal) receipt.modal = page.modal as unknown as JsonObject;
     // A popup joins the Space a moment after the page opens it.
     const opened = state.windowOpens - windowOpens;
@@ -216,7 +224,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     const now = performance.now();
     state.lastReceipt = {
       at: now, lookedAt: now, modal: !!page?.modal, windowOpens: state.windowOpens, requests: options.requests !== false,
-      tabs: new Set(spaceAfter?.tabs.map((tab) => tab.tabId)), navigations: state.navigations, sameDocument: state.sameDocument,
+      tabs: new Set(spaceAfter?.tabs.map((tab) => tab.tabId)), ...seen,
     };
     if (options.snapshot) {
       if (silent) return new Blocks([json(receipt), text('snapshot skipped: the page does not answer')]);

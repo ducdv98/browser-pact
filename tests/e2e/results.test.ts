@@ -224,7 +224,7 @@ test('an action on a page that stops answering ends in time and says what is not
 test('a navigation that starts after the receipt is told with the next result', async () => {
   await withHarness({}, async (harness) => {
     const url = `${harness.urls.main}/results.html`;
-    const { page, reply, action } = await openPage(harness, 'Late navigation', url);
+    const { page, call, reply, action } = await openPage(harness, 'Late navigation', url);
     const next = { navigated: true, url: `${harness.urls.main}/input-next.html`, title: 'Next input document' };
     const onClick = (code: string) => page.evaluate(`void (document.querySelector('#noop').onclick = () => { ${code} })`);
     const news = (result: ToolReply) => lateNews(result).map(({ requests: _requests, ...rest }) => rest);
@@ -241,6 +241,26 @@ test('a navigation that starts after the receipt is told with the next result', 
     await action('click', { target: '#noop' });
     await delay(700);
     assert.deepEqual(news(await reply('evaluate', { expression: '1 + 1' })), [{ navigated: 'same-document', url: `${url}#details`, title: 'Details' }]);
+
+    // A tool that is at work when its page or frame goes away says so. A stale number of its own is still Chrome's error.
+    await action('navigate', { url });
+    const leave = async (code: string, frameId?: string) => {
+      const pending = call('evaluate', { expression: 'window.asked = true, new Promise(() => {})', awaitPromise: true, frameId });
+      await waitFor(() => page.evaluate('(document.querySelector("iframe")?.contentWindow ?? window).asked'), Boolean, 'The evaluation should start');
+      await page.evaluate(code);
+      return expectToolError(await pending, 'PAGE_NAVIGATED');
+    };
+    await leave("void (location.href = '/input-next.html')");
+    await waitFor(() => page.evaluate('document.title'), (title) => title === next.title, 'The page should navigate');
+    await page.evaluate(`new Promise((resolve) => {
+      const frame = document.createElement('iframe');
+      frame.src = '/frame.html';
+      frame.onload = resolve;
+      document.body.append(frame);
+    })`);
+    const { frames } = await action<{ frames: { frameId: string; parentFrameId?: string }[] }>('frames');
+    await leave("void (document.querySelector('iframe').src = '/input-next.html')", frames.find(({ parentFrameId }) => parentFrameId)!.frameId);
+    expectToolError(await call('cdp', { method: 'Runtime.evaluate', params: { expression: '1', contextId: 987_654 } }), 'CDP_ERROR');
 
     // The next action can come at any moment of the change of pages. It never fails with Chrome's own words.
     for (let ms = 10; ms <= 150; ms += 10) {
