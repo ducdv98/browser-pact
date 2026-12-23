@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Visuals fixture</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; padding: 48px; background: light-dark(#fff, #15181d); color: light-dark(#1b1f24, #e8ebef); font: 16px/1.5 system-ui, sans-serif; }
+  main { display: grid; gap: 32px; max-width: 900px; }
+  section { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; }
+  article { padding: 20px; border: 1px solid light-dark(#cfd5db, #3a414a); border-radius: 10px; }
+  button { font: inherit; padding: 8px 14px; }
+</style>
+<main>
+  <h1>Garden tools</h1>
+  <p>Three tools for the coming season. Pick one to add it to the order.</p>
+  <section>
+    <article><h2>Trowel</h2><p>Steel, 30 cm</p><button id="first">Add trowel</button></article>
+    <article><h2>Watering can</h2><p>Zinc, 9 litres</p><button id="second">Add can</button></article>
+    <article><h2>Pruning shears</h2><p>Bypass, 21 cm</p><button id="third">Add shears</button></article>
+  </section>
+  <p><label>Note for the order <input id="note"></label></p>
+</main>

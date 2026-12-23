@@ -1,6 +1,7 @@
 import { clampDockPosition, clampFraction, defaultDockPosition, dockRevealMs, dockView, dockVisibility, tuckFor } from './dock.ts';
 import type { DockPosition, DockState } from './dock.ts';
 import type { OverlayRequest } from './overlay-messages.ts';
+import { pageFocus, restoreFocus } from './page-focus.ts';
 
 function button(label: string) {
   const element = document.createElement('button');
@@ -14,6 +15,7 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
   const element = document.createElement('aside');
   element.className = 'dock';
   element.dataset.testid = 'dock';
+  element.tabIndex = -1;
   element.setAttribute('aria-label', 'Browser Pact controls');
   const grip = document.createElement('div');
   grip.className = 'grip';
@@ -50,9 +52,36 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
   let handoff = false;
   let revealTimer: number | undefined;
   let position = defaultDockPosition;
+  /** Where the page's focus was when the Person moved it into the Dock with Tab. */
+  let cameFrom: Element | null = null;
   let drag: { id: number; offsetX: number; offsetY: number; original: DockPosition; moved: boolean } | undefined;
 
-  function place() {
+  const focused = () => {
+    const active = (element.getRootNode() as ShadowRoot).activeElement;
+    return active instanceof HTMLElement && element.contains(active) ? active : null;
+  };
+  const buttons = () => (tab.hidden ? [...controls.children] as HTMLElement[] : [tab]);
+  function focusButton(control: HTMLElement | undefined) {
+    const from = cameFrom;
+    control?.focus({ preventScroll: true, focusVisible: true });
+    cameFrom = from;
+  }
+  // Chrome's own Tab leads here while the Person has control.
+  element.addEventListener('focusin', ({ relatedTarget }) => {
+    if (!(relatedTarget instanceof Node && element.contains(relatedTarget))) {
+      cameFrom = relatedTarget instanceof Element ? relatedTarget : null;
+    }
+  });
+
+  /** Puts the focus back on the page, where the Agent's next key belongs. */
+  function returnFocus() {
+    const active = focused();
+    if (!active) return;
+    restoreFocus(cameFrom);
+    if (focused()) active.blur();
+  }
+
+  function place(hadFocus = focused() !== null) {
     const tucked = tuckFor(position, view?.canTuck ?? false);
     tab.hidden = !tucked;
     tab.dataset.side = tucked ?? '';
@@ -67,6 +96,13 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
     }, size);
     element.style.left = `${insetX + x}px`;
     element.style.top = `${insetY + y}px`;
+    // The button that had the focus may be hidden or gone now. After Stop there is none, and the page's
+    // field does not get the focus: a held Enter would go there.
+    if (hadFocus) {
+      // Chrome takes the focus off a hidden button only later.
+      const active = focused();
+      if (!active || !buttons().includes(active)) focusButton(buttons()[0]);
+    }
   }
 
   function save() {
@@ -75,7 +111,10 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
 
   function updateVisibility() {
     const { hidden, recordingMark } = dockVisibility(recording, revealTimer !== undefined, handoff);
-    if (hidden) cancelDrag();
+    if (hidden) {
+      cancelDrag();
+      returnFocus();
+    }
     element.hidden = hidden;
     rec.hidden = !recordingMark;
     if (!hidden) place();
@@ -164,6 +203,17 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
       }, dockRevealMs);
       if (wasHidden) updateVisibility();
     },
+    returnFocus,
+    /** Tab moves through the Dock's buttons, then back to the page. */
+    moveFocus(backward: boolean) {
+      if (element.hidden) return;
+      const all = buttons();
+      const active = focused();
+      if (!active) cameFrom = pageFocus();
+      const next = active ? all.indexOf(active) + (backward ? -1 : 1) : backward ? all.length - 1 : 0;
+      if (all[next]) focusButton(all[next]);
+      else returnFocus();
+    },
     dragging(event: Event) {
       return event instanceof PointerEvent && drag?.id === event.pointerId;
     },
@@ -175,9 +225,12 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
     render(state: DockState) {
       setRecording(state.recording === true, state.userReason === 'handoff');
       const next = dockView(state);
+      // The Agent's own Tab must pass the Dock by. moveFocus() brings the Person here instead.
+      const tabIndex = state.control === 'AGENT_CONTROL' || state.control === 'AGENT_PAUSED' ? -1 : 0;
       const swap = controlState !== state.control || view?.line1 !== next.line1;
       controlState = state.control;
       if (!swap && JSON.stringify(view) === JSON.stringify(next)) return;
+      const hadFocus = focused() !== null;
       const buttonsChanged = view?.buttons.join() !== next.buttons.join();
       view = next;
       mark.textContent = next.mark ?? '';
@@ -193,7 +246,8 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
           return control;
         }));
       }
-      place();
+      for (const control of [tab, ...controls.children] as HTMLElement[]) control.tabIndex = tabIndex;
+      place(hadFocus);
       if (swap && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
         content.animate([{ opacity: 0.5 }, { opacity: 1 }], { duration: 140 });
       }
