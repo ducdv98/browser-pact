@@ -247,12 +247,19 @@ export class InputGate {
     const atDock = () => this.channel.dock(tabId).over && !nativeDrag();
     let dockChanged = Promise.withResolvers<void>();
     let followed = 0;
+    let gapAt = performance.now() - MOUSE_REST_MS;
     const pause = () => new Promise((resolve) => setTimeout(resolve, MOUSE_EVENT_MS));
-    /** Keeps a gap open while the Person's mouse moves. It could reach the Dock and stop before the next gap. */
+    /**
+     * Keeps a gap open while the Person's mouse moves. It could reach the Dock and stop before the next gap. A step can
+     * take longer than a mouse that rests, so one that has moved since the gap before counts as moving too.
+     */
     const followMouse = async () => {
+      const { movedAt } = this.channel.dock(tabId);
+      const seenAt = movedAt >= gapAt ? performance.now() : movedAt;
+      gapAt = performance.now();
       const from = performance.now();
       const before = followed;
-      while (followed < MOUSE_FOLLOW_MS && performance.now() - this.channel.dock(tabId).movedAt < MOUSE_REST_MS
+      while (followed < MOUSE_FOLLOW_MS && performance.now() - Math.max(seenAt, this.channel.dock(tabId).movedAt) < MOUSE_REST_MS
         && !atDock() && !this.channel.pressingBeside(tabId) && !unshielded.size && !signal.aborted && !deadline.expired) {
         await pause();
         followed = before + performance.now() - from;
