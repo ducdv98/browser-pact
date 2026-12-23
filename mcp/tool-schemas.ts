@@ -244,7 +244,7 @@ export const tools = [
     })).max(20).optional(),
     note: textLength(1000).optional(),
     dir: z.string().optional(),
-  }, 'Build a repro report on this tab. Build it while you reproduce the bug: start with a title, then call step before each step, in plain words that a person (QC, another developer) can follow. Use note to describe the key requests by requestId (what the API does, expected and actual values) or to add a plain note. Update the report with fields, attempt counts or a hypothesis, get the Markdown draft, or export it. When the steps are done, export: it writes to a guarded directory report.md with step screenshots and cURL commands, and JSON.'),
+  }, 'Build a repro report on this tab. Build it while you reproduce the bug: call start with a title, then step before each step, in plain words that a person (QC, another developer) can follow. Call note for each key request by requestId (what the API does, expected and actual values). A note without a requestId adds plain text. Update the report with fields, attempt counts or a hypothesis, get the Markdown draft, or export it. When the steps are done, export: it writes to a guarded directory report.md with step screenshots and cURL commands, and JSON.'),
   tool('browser_record', {
     tabId: tabId.optional(),
     action: z.enum(['start', 'stop', 'status', 'export']),
