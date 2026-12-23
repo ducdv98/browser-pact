@@ -8,11 +8,10 @@ const MAX_REFUSALS = 2;
 // focus, because it is the window manager that takes the time, and nothing tells when it is done. Longer than
 // needed would send a Person who goes to the Space themselves back to the window they left.
 const RAISE_MS = 100;
-const MAX_RAISE_MS = 500;
 const MOVES = 8;
 // For the first presses, before anything is measured.
 const FIRST_MOVE_MS = 125;
-// How long to try to give the focus back.
+// How long to try to give the focus back; a press never gets more either.
 const GIVE_BACK_MS = 1_000;
 const POLL_MS = 5;
 // How long a window may take to get the focus for a drag, and the pointer events that follow to arrive.
@@ -60,7 +59,7 @@ export function createFocusClient() {
   let moves = [FIRST_MOVE_MS];
 
   const moved = (ms: number) => { moves = [...moves, ms].slice(-MOVES); };
-  const raiseMs = () => Math.min(MAX_RAISE_MS, Math.max(RAISE_MS, 2 * Math.max(...moves)));
+  const raiseMs = () => Math.min(GIVE_BACK_MS, Math.max(RAISE_MS, 2 * Math.max(...moves)));
 
   /** The focus is in a Space window: one press explains that, and it is used up. */
   function taken(from: Loan) {
