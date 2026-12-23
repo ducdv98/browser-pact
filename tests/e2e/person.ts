@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 import { waitFor } from './g1-tools.ts';
 import type { ChromePipe } from './chrome-pipe.ts';
 
@@ -75,6 +76,28 @@ function personPage(page: Awaited<ReturnType<ChromePipe['attach']>>) {
     command: page.command,
     pressMouse: (point: Point) => mouse('mousePressed', point, 1),
     releaseMouse: (point: Point) => mouse('mouseReleased', point, 0),
+    moveMouse: (point: Point, buttons = 0) => mouse('mouseMoved', point, buttons, 'none'),
+    /** Moves the mouse there as a hand does: an event about every 12 ms, slower towards the end. */
+    async approach(to: Point, from: Point = { x: 300, y: 200 }) {
+      const steps = 25;
+      const sent = [];
+      for (let step = 1; step <= steps; step++) {
+        const eased = (step / steps) ** 2 * (3 - 2 * step / steps);
+        // Nobody waits for Chrome's answer to a mouse move, and a closed input gate can hold it back.
+        sent.push(mouse('mouseMoved', { x: from.x + (to.x - from.x) * eased, y: from.y + (to.y - from.y) * eased }, 0, 'none'));
+        await delay(12);
+      }
+      return Promise.all(sent);
+    },
+    /** One ordinary click: the mouse comes, rests, presses and releases, whatever Chrome makes of it. */
+    async clickOnce(point: Point) {
+      const sent: Promise<unknown>[] = [this.approach(point)];
+      await delay(400);
+      sent.push(mouse('mousePressed', point, 1));
+      await delay(80);
+      sent.push(mouse('mouseReleased', point, 0));
+      await Promise.all(sent);
+    },
     async clickBurst(point: Point, count: number) {
       const input = [];
       for (let index = 0; index < count; index++) {

@@ -44,7 +44,7 @@ const AFTER_STEP = new Set(['gate-revoke', 'gate-seen', 'gate-mark']);
 const BUTTONS: Record<string, number> = { left: 0, middle: 1, right: 2, back: 3, forward: 4 };
 
 const MAX_FRAME_DEPTH = 10;
-/** How long an action waits, in all, while the Person holds a button of the Dock pressed. */
+/** How long an action waits, in all, for the Person's mouse on the Dock. */
 const DOCK_HOLD_MS = 1_000;
 const DRAG_MARK = 'application/x-browser-pact-drag';
 
@@ -201,15 +201,19 @@ export class InputGate {
       dockChanged = Promise.withResolvers();
     });
     let held = 0;
+    let dragSpoiled = false;
+    let movesHeld = 0;
     /** The press and the release of a click stay together. The Person's press waits for the few ms between them. */
-    const dockHoldMs = () => {
-      const { pressed, pressedAt } = this.channel.dock(tabId);
-      if (!pressed || (state.pressed && !dragging)) return 0;
-      return Math.max(0, Math.min(DOCK_HOLD_MS - held, pressedAt + DOCK_HOLD_MS - performance.now(), deadline.remainingMs()));
+    const dockHoldMs = (step: InputStep) => {
+      const { over, overAt, pressed, pressedAt } = this.channel.dock(tabId);
+      // Chrome drops all mouse input during a native drag, so a drag also waits for a mouse that has just come.
+      const since = pressed ? pressedAt : over && dragging && isPress(step) ? overAt : undefined;
+      if (since === undefined || (state.pressed && !dragging)) return 0;
+      return Math.max(0, Math.min(DOCK_HOLD_MS - held, since + DOCK_HOLD_MS - performance.now(), deadline.remainingMs()));
     };
     /** Lets the Person finish their click on the Dock, which most often ends this action. */
-    const waitForDock = async () => {
-      for (let left = dockHoldMs(); left > 0; left = dockHoldMs()) {
+    const waitForDock = async (step: InputStep) => {
+      for (let left = dockHoldMs(step); left > 0; left = dockHoldMs(step)) {
         const from = performance.now();
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
@@ -261,7 +265,7 @@ export class InputGate {
           } else { progress.total -= 1; continue; }
         }
         if (step.delayMs) await interruptible(new Promise((resolve) => setTimeout(resolve, Math.min(step.delayMs!, Math.max(0, deadline.remainingMs())))), signal);
-        await waitForDock();
+        await waitForDock(step);
         if (deadline.expired) break;
         const destination = await destinationFor(step);
         const { frame } = destination;
@@ -312,7 +316,7 @@ export class InputGate {
             requireControl();
             if (deadline.expired) break;
             // The Person pressed a button of the Dock since. Their click comes first, and then this step again.
-            if (dockHoldMs()) { index -= 1; continue; }
+            if (dockHoldMs(step)) { index -= 1; continue; }
             if (!permitHasTime(installedAt + permit.lifetimeMs, performance.now())) {
               throw failure('TIMEOUT', 'The input permit expired before the step was sent.');
             }
@@ -361,8 +365,11 @@ export class InputGate {
           }
         }
         // No permit is left, so the Shield takes whatever the Person does, and the overlay sees their mouse come to the
-        // Dock. Not in the middle of a click, which a press of theirs could spoil.
-        if (index + 1 < steps.length && (dragging || !state.pressed)) ignoreFailure(native.want('gap', true));
+        // Dock. Not in the middle of a click, which a press of theirs could spoil, nor before the page has had the moves
+        // that start a drag, which any move of theirs prevents.
+        movesHeld = state.pressed && !isPress(step) ? movesHeld + 1 : 0;
+        dragSpoiled = report?.dragSpoiled ?? dragSpoiled;
+        if (index + 1 < steps.length && (!state.pressed || (dragging && movesHeld > 1))) ignoreFailure(native.want('gap', true));
         if (dialogOpen) {
           // What the step started is as far as the input goes; the rest waits for the dialog to be answered.
           progress.total = progress.dispatched;
@@ -396,6 +403,13 @@ export class InputGate {
       if (dragging && !state.dropped && state.dragData) {
         // A drag the page started late, or one that never reached its drop, is cancelled.
         throw failure('ELEMENT_NOT_ACTIONABLE', 'The page started a drag that could not be dropped there.');
+      }
+      if (dragSpoiled && !state.dragData) {
+        throw new ProtocolFailure({
+          code: 'INPUT_INTERRUPTED',
+          message: `The page did not start its drag, because a Person's mouse moved at that moment. Check the page before retrying (${progress.dispatched} step(s) dispatched).`,
+          data: { dispatched: progress.dispatched },
+        });
       }
       if (inputOutcome(progress).ok) progress.receipt = { dispatched: progress.dispatched, kind: state.kind };
     } catch (error) {

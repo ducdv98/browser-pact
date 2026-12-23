@@ -40,6 +40,8 @@ export interface PermitReport {
   pressTarget?: string;
   releaseTarget?: string;
   humanButtons: number;
+  /** The Agent pressed something that the page lets one drag, a Person's mouse moved since, and no drag has started. */
+  dragSpoiled: boolean;
   /** The document may not report blocked input (injected late). */
   lateOverlay: boolean;
   /** Whether the step is a kind whose delivery the destination can judge. */

@@ -106,7 +106,10 @@ function filterInput(event: Event) {
   // The Dock refuses the Agent's press, and the release that Chrome gets afterwards has no permit.
   const agentClick = event instanceof PointerEvent && agentPointers.has(event.pointerId);
   const agentInput = gate.isAgentInput(event) || agentClick || (dockPointer?.atAgentPoint(event) ?? false);
-  if (event instanceof MouseEvent && !agentInput && !fromTouch(event)) dockPointer?.track(event);
+  if (event instanceof MouseEvent && !agentInput && !fromTouch(event)) {
+    dockPointer?.track(event);
+    if (overDock) gate.noteMove(event);
+  }
   if (overDock && (agentInput || (gate.armed && keyInput))) {
     event.stopImmediatePropagation();
     if (event.type !== 'pointerdown') event.preventDefault();

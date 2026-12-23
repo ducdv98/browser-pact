@@ -20,7 +20,7 @@ export class OverlayChannel {
   private readonly claims = new Map<string, Frame>();
   private readonly humanButtons = new Set<number>();
   /** The Person's mouse on the Dock of each tab, until its document goes away. */
-  private readonly docks = new Map<number, DockPointer & { pressedAt: number }>();
+  private readonly docks = new Map<number, DockPointer & { overAt: number; pressedAt: number }>();
   private readonly dockWatchers = new Map<number, () => void>();
   private readonly recordingMode: (tabId: number) => RecordingMode;
   private nextId = 0;
@@ -66,7 +66,7 @@ export class OverlayChannel {
   }
 
   dock(tabId: number) {
-    return this.docks.get(tabId) ?? { over: false, pressed: false, pressedAt: 0 };
+    return this.docks.get(tabId) ?? { over: false, pressed: false, overAt: 0, pressedAt: 0 };
   }
 
   /** Calls back when the Person's mouse comes to or leaves the Dock, or uses it. Returns what ends that. */
@@ -77,7 +77,8 @@ export class OverlayChannel {
 
   private setDock(tabId: number, pointer?: DockPointer) {
     const before = this.dock(tabId);
-    if (pointer) this.docks.set(tabId, { ...pointer, pressedAt: before.pressed && pointer.pressed ? before.pressedAt : performance.now() });
+    const now = performance.now();
+    if (pointer) this.docks.set(tabId, { ...pointer, overAt: before.over ? before.overAt : now, pressedAt: before.pressed ? before.pressedAt : now });
     else this.docks.delete(tabId);
     this.dockWatchers.get(tabId)?.();
   }

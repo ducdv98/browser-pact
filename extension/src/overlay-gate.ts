@@ -67,6 +67,15 @@ function transformOf(element: Element) {
   return matrix;
 }
 
+/** Whether a press there and a move start Chrome's own drag, unless the page prevents it. */
+function startsDrag(target: EventTarget | undefined) {
+  for (let node = target; node instanceof Node; node = node.parentNode ?? (node instanceof ShadowRoot ? node.host : undefined)) {
+    if (node instanceof HTMLElement && getComputedStyle(node).getPropertyValue('-webkit-user-drag') === 'element') return true;
+    if (node instanceof HTMLImageElement || (node instanceof HTMLAnchorElement && node.href)) return node.draggable;
+  }
+  return false;
+}
+
 export function createGate(options: {
   host: Element;
   blocker: HTMLElement;
@@ -89,6 +98,9 @@ export function createGate(options: {
   let pressTarget: string | undefined;
   let releaseTarget: string | undefined;
   let humanButtons = 0;
+  /** The Agent's press on something that can be dragged, until a drag starts. */
+  let dragPress: Event | undefined;
+  let humanMoved = false;
   let agentButtonDown = false;
   let dragSecret: string | undefined;
   let marked: Element | null = null;
@@ -136,11 +148,17 @@ export function createGate(options: {
     return event.timeStamp >= active.from - CLOCK_MS && event.timeStamp <= active.until;
   }
 
+  /** Chrome forgets a held button when the mouse moves without one, and then starts no drag. */
+  function noteMove(event: Event) {
+    if (agentButtonDown && event instanceof MouseEvent && MOUSE_TYPES.has(event.type)) humanMoved = true;
+  }
+
   function human(event: Event) {
     return event.type === 'mousedown' || event.type === 'mouseup' || event.type === 'pointerdown' || event.type === 'pointerup';
   }
 
   function refuse(event: Event) {
+    noteMove(event);
     if (!agentButtonDown || !human(event)) return false;
     // The page may be too busy to report it when the worker asks.
     if (!humanButtons) options.humanButton();
@@ -160,6 +178,7 @@ export function createGate(options: {
   function admits(event: Event): boolean {
     seenSinceArm += 1;
     if (DRAG_TYPES.has(event.type) && event instanceof DragEvent) {
+      if (event.type === 'dragstart') dragPress = undefined;
       const marked = dragSecret !== undefined && Array.from(event.dataTransfer?.types ?? []).includes(DRAG_MARK);
       if (event.type === 'drop') {
         // Only the Agent's own drop, once, carrying this burst's secret.
@@ -191,6 +210,7 @@ export function createGate(options: {
     admitted = true;
     if (event.type === 'mousedown') {
       agentButtonDown = true; pressTarget = describe(event.target);
+      dragPress = startsDrag(event.composedPath()[0]) ? event : undefined;
       pressOrigin = { x: (event as MouseEvent).clientX, y: (event as MouseEvent).clientY };
     }
     if (event.type === 'mouseup') { agentButtonDown = false; releaseTarget = describe(event.target); }
@@ -262,6 +282,7 @@ export function createGate(options: {
     const judged = !!current && (current.kind === 'mouse' && current.press === 'down' ? true : current.kind === 'key');
     return {
       saw, seenSinceArm, refusedLate: refusedLate && !admitted, clicked, pressTarget, releaseTarget, humanButtons, lateOverlay,
+      dragSpoiled: humanMoved && !!dragPress && !dragPress.defaultPrevented,
       judged: judged && !!current,
     };
   }
@@ -283,7 +304,7 @@ export function createGate(options: {
         permit = { ...message.permit, from: performance.now(), until: performance.now() + message.permit.lifetimeMs };
         taken.clear();
         saw = 0; seenSinceArm = 0; admitted = false; refusedLate = false; clicked = false;
-        if (message.permit.press === 'down') { humanButtons = 0; pressTarget = undefined; releaseTarget = undefined; }
+        if (message.permit.press === 'down') { humanButtons = 0; humanMoved = false; dragPress = undefined; pressTarget = undefined; releaseTarget = undefined; }
         if (message.permit.secret) dragSecret = message.permit.secret;
         else if (message.permit.kind !== 'drag' && !agentButtonDown) pressOrigin = undefined;
         options.reply(message.id);
@@ -317,7 +338,7 @@ export function createGate(options: {
   });
 
   return {
-    admits, handle, isAgentInput,
+    admits, handle, isAgentInput, noteMove,
     get armed() { return armed; },
     get touching() { return permit?.kind === 'touch'; },
     lateOverlay,
