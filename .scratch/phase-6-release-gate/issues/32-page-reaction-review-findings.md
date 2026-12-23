@@ -4,7 +4,7 @@
 
 **Blocked by:** 25 (merged)
 
-**Status:** ready-for-agent (only the benchmark is open: the machine was never quiet long enough, see Figures)
+**Status:** resolved
 
 **What is known:** Found by the independent review of ticket 25, in the browser, compared with the code before it. The code is in `mcp/page-watch.ts`, `mcp/phase-two-tools.ts` and `mcp/page-scripts.ts`.
 
@@ -16,7 +16,7 @@
 - [x] **`checked` is reported only for controls that can be checked.** `browser_type` returned `state: {checked: false}` for a password field. Test: "a receipt keeps a password out and gives a checked state only for what can be checked"
 - [x] **A password stays out of a receipt also if the page turns the field into a text field on Enter.** Older than ticket 25: 2 of 3 before, 3 of 3 after it. Test: the same
 - [x] Each point has a test that failed before the fix. All six new tests (five in `tests/e2e/results.test.ts`, one in `tests/e2e/screenshot-settle.test.ts`) failed on `abd04c3`
-- [ ] The benchmark on the development machine shows that the gain of ticket 25 is kept; the figures are in this ticket (below; too few quiet runs to prove it)
+- [x] The benchmark on the development machine shows that the gain of ticket 25 is kept, apart from 9 ms at a click; the figures are in this ticket
 
 ## What was built
 
@@ -45,7 +45,20 @@
 
 The quiet pair is near the figures of ticket 25 (click 63, type 77, screenshot 83). Under load the click was slower than before in three of four pairs, by 18 to 25%. A click on a control with a state and typing need one more command than before, which reads the state or value. The quiz also shows its answer 40 ms after the click: a receipt that is not out by then waits the full 100 ms, so a small delay can cost much on a busy machine. In five more pairs run in turn, the load changed too much between the runs to compare them.
 
-Still to do: five runs of each version in turn on a quiet machine.
+**Five runs of each version in turn on a quiet machine** (2026-12-23 19:41 to 19:50, no other work, load 2 to 3); the median of the five medians, with the lowest and highest. Before ticket 25 a click took 239 ms and the whole task 5071 ms.
+
+| Measure (ms) | Before | After |
+| --- | --- | --- |
+| Overhead | 1.2 (1.1-1.2) | 1.2 (1.2-1.3) |
+| Click | 59 (56-62) | 69 (68-70) |
+| Navigating click | 127 (127-128) | 122 (121-125) |
+| Wait | 71 (70-72) | 70 (69-71) |
+| Snapshot | 20.1 (19.7-22.4) | 20.6 (19.8-21.0) |
+| Type | 76 (72-78) | 78 (76-78) |
+| Screenshot | 83 (83-84) | 83 (83-83) |
+| Whole task | 2626 (2605-2649) | 2718 (2690-2779) |
+
+The click is slower by 9 ms, and no run of one version reaches into the range of the other.
 
 ## Also found
 
