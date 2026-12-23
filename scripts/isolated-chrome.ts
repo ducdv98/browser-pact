@@ -1,10 +1,12 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import type { Readable, Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
-import { parseArgs } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
 import { BROWSER_KEYS, browserLabel, findBrowser } from '../broker/browsers.ts';
 import type { BrowserKey } from '../broker/browsers.ts';
 import { runInstall, shellQuote } from '../broker/install.ts';
@@ -15,6 +17,8 @@ export interface IsolatedContext {
   userHome: string;
   env: NodeJS.ProcessEnv;
   checkout: string;
+  /** How long the browser and its Broker may take to start. */
+  readyTimeoutMs?: number;
 }
 
 export class IsolatedRefusal extends Error {}
@@ -91,6 +95,41 @@ async function claimProfile(plan: Plan) {
   }
 }
 
+/** Live processes, each with its start time, because a process ID can be given out again. */
+async function liveProcesses() {
+  const { stdout } = await promisify(execFile)('/bin/ps', ['-A', '-o', 'pid=,ppid=,stat=,lstart='],
+    { env: { LC_ALL: 'C' }, maxBuffer: 16 * 1024 * 1024 }).catch(() => ({ stdout: '' }));
+  return stdout.trim().split('\n').flatMap((line) => {
+    const [pid, parent, state, ...started] = line.trim().split(/\s+/);
+    return state.startsWith('Z') ? [] : [{ pid: Number(pid), parent: Number(parent), started: started.join(' ') }];
+  });
+}
+
+/** Ends the browser, then the processes it started that do not end with it, such as a Broker that hangs. */
+async function endBrowser(child: ChildProcess, exited: Promise<unknown>, close: () => void) {
+  const closed = (ms: number) => Promise.race([exited.then(() => true), delay(ms, false, { ref: false })]);
+  // Taken while the browser runs: when it ends, its helpers get another parent.
+  const live = await liveProcesses();
+  const own = live.filter(({ pid }) => pid === child.pid);
+  for (const { pid } of own) own.push(...live.filter(({ parent }) => parent === pid));
+  // Asked through the pipe, the browser also removes its temporary folder. SIGTERM leaves that behind.
+  close();
+  if (!await closed(5_000)) child.kill('SIGTERM');
+  if (!await closed(5_000)) child.kill('SIGKILL');
+  await exited;
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const now = await liveProcesses();
+    const left = own.filter(({ pid, started }) => now.some((entry) => entry.pid === pid && entry.started === started));
+    if (!left.length) return;
+    if (attempt >= 20) {
+      for (const { pid } of left) {
+        try { process.kill(pid, 'SIGKILL'); } catch { /* It ended in the meantime. */ }
+      }
+    }
+    await delay(50);
+  }
+}
+
 export async function runIsolated(argv: string[], context: IsolatedContext) {
   const plan = planIsolated(argv, context);
   await claimProfile(plan);
@@ -105,18 +144,32 @@ export async function runIsolated(argv: string[], context: IsolatedContext) {
     '--password-store=basic', '--use-mock-keychain', ...plan.headless ? ['--headless'] : [],
     ...context.env.E2E_CHROME_NO_SANDBOX === '1' ? ['--no-sandbox'] : [], plan.url ?? 'about:blank',
   ];
+  // The log goes on from earlier starts, and only the report of this one counts.
+  const log = join(plan.state, 'logs/broker.stderr');
+  const brokerLog = () => readFile(log).catch(() => Buffer.alloc(0));
+  const logged = (await brokerLog()).length;
   // No TCP port: the launcher holds both ends of the debugging pipe, and the browser exits with it.
   const child = spawn(plan.executable, args, {
     stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'],
     env: { ...context.env, ...plan.env, [STATE_FOLDER_ENV]: plan.state },
   });
-  const stop = () => child.kill('SIGTERM');
+  let stopping = false;
+  const stop = () => {
+    stopping = true;
+    void end();
+  };
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.once(signal, stop);
-  process.once('exit', stop);
-  const exited = new Promise<number | null>((resolve) => child.once('exit', resolve));
+  process.once('exit', () => child.kill('SIGTERM'));
+  const exited = new Promise<number | null>((resolve) => {
+    child.once('exit', resolve);
+    // A browser that cannot be started never exits.
+    child.once('error', () => resolve(null));
+  });
 
-  const input = child.stdio[3] as NodeJS.WritableStream;
-  const output = child.stdio[4] as NodeJS.ReadableStream;
+  const input = child.stdio[3] as Writable;
+  const output = child.stdio[4] as Readable;
+  // The pipe breaks when the browser ends, and `exited` tells that.
+  for (const stream of [input, output]) stream.on('error', () => undefined);
   let buffer = '';
   const replies = new Map<number, () => void>();
   output.setEncoding('utf8').on('data', (chunk: string) => {
@@ -134,15 +187,33 @@ export async function runIsolated(argv: string[], context: IsolatedContext) {
     replies.set(id, resolve);
     input.write(JSON.stringify({ id, method, params }) + '\0');
   });
-  await send('Browser.getVersion', {});
-  await send('Extensions.loadUnpacked', { path: join(context.checkout, 'dist/extension') });
 
-  const log = join(plan.state, 'logs/broker.stderr');
-  const deadline = Date.now() + 30_000;
-  while (!(await readFile(log, 'utf8').catch(() => '')).includes('Extension ready')) {
-    if (Date.now() > deadline) throw new IsolatedRefusal('The Broker did not report the extension within 30 seconds.');
-    await delay(100);
+  let ending: Promise<void> | undefined;
+  const end = () => ending ??= endBrowser(child, exited, () => void send('Browser.close', {}));
+
+  const timeout = context.readyTimeoutMs ?? 30_000;
+  const waiting = new AbortController();
+  const { signal } = waiting;
+  const report = async () => {
+    await send('Browser.getVersion', {});
+    await send('Extensions.loadUnpacked', { path: join(context.checkout, 'dist/extension') });
+    while (!(await brokerLog()).includes('Extension ready', logged)) await delay(100, undefined, { signal });
+  };
+  const problem = await Promise.race([
+    report(),
+    exited.then(() => 'The browser closed before the Broker reported the extension.'),
+    delay(timeout, `The Broker did not report the extension within ${timeout / 1000} seconds.`, { signal }),
+  ]);
+  waiting.abort();
+  if (problem && !stopping) {
+    await end();
+    // Nothing of the browser may keep the launcher open.
+    input.destroy();
+    output.destroy();
+    throw new IsolatedRefusal(problem);
   }
+  if (stopping) return exited;
+
   const server = join(context.checkout, 'mcp/server.ts');
   console.log(`${browserLabel[plan.browser]} is running with its own profile in ${plan.profile}.`);
   console.log('To point an Agent at it, run:');
