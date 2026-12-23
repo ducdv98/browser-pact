@@ -25,6 +25,10 @@ test('screenshot settles through an in-flight request and a later DOM update', a
     assert.equal(await page.evaluate('document.querySelector("#ready").hidden'), false);
     assert.ok(capturedBy - Math.floor(await page.evaluate<number>('lastChange')) >= 120,
       'Capture should wait for DOM quiet after the final update');
+    // A page that has been quiet for long is captured at once, but not after a tool that can change it.
+    await reply('evaluate', { expression: `void setTimeout(() => { document.querySelector('#tile').style.background = 'rgb(200, 10, 220)'; }, 60)` });
+    const changed = imageBlock(await reply('screenshot', { format: 'png' }));
+    assert.deepEqual(await imagePixels(harness, changed.bytes, changed.mimeType, [[20, 20]]), [[200, 10, 220, 255]]);
   });
 });
 

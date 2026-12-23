@@ -35,6 +35,8 @@ interface Session {
   detachReason?: `${chrome.debugger.DetachReason}`;
   ready: Promise<void>;
   agentReady?: Promise<void>;
+  /** Nothing is left to wait for before a command of the owner. */
+  prepared?: boolean;
   children: Map<string, ChildSession>;
   contexts: Map<string, Context>;
   paused: Map<string | undefined, Map<string, 'request' | 'response' | 'auth'>>;
@@ -218,6 +220,7 @@ export class DebuggerSessions {
     }
     if (owner && session.agentReady) await interruptible(session.agentReady, session.controller.signal);
     signal.throwIfAborted();
+    if (owner) session.prepared = true;
     return session;
   }
 
@@ -575,8 +578,15 @@ export class DebuggerSessions {
     if (isLocalUrl(params.url) && method === 'Fetch.continueRequest') {
       throw failure('BAD_REQUEST', 'Use an HTTP URL when continuing a request.');
     }
-    const session = await this.attach(tab, signal);
+    // Once the session is prepared, nothing but the command itself follows this check, so one look at the tab is enough.
+    const ready = this.sessions.get(tab.tabId);
+    const direct = frameId === undefined && sessionId === undefined && ready?.prepared && ready.owner === this.registry.owner(tab.space)
+      && !this.detaching.has(tab.tabId) && !this.previewing.has(tab.tabId)
+      && !protectedPage(first.url) && !protectedPage(first.pendingUrl);
+    const session = direct ? ready : await this.attach(tab, signal);
     try {
+      signal.throwIfAborted();
+      session.controller.signal.throwIfAborted();
       if (frameId !== undefined) {
         await this.enableContexts(session);
         const context = session.contexts.get(frameId);
@@ -589,7 +599,7 @@ export class DebuggerSessions {
         if (!child) throw failure('BAD_REQUEST', 'The CDP session is not attached to this tab.');
         await child.ready;
       }
-      const current = await this.inspect(tab);
+      const current = direct ? first : await this.inspect(tab);
       signal.throwIfAborted();
       const checked = checkCdpPolicy(method, params, current.url ?? '');
       let result: unknown;

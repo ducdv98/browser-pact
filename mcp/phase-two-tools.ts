@@ -6,7 +6,8 @@ import { Blocks, json, text } from './blocks.ts';
 import { Engine, fail } from './engine.ts';
 import type { Resolved, TabState } from './engine.ts';
 import { chordSteps, keyDescriptor } from './keys.ts';
-import { declaration, elementState, expression, focusDeps, focusReport, placeAfterFrames, readScroll, trackScroll, type ScrollReport } from './page-scripts.ts';
+import { countText, declaration, elementState, expression, fieldValue, focusDeps, focusReport, placeAfterFrames, readScroll, trackScroll, type ScrollReport, type Toggles } from './page-scripts.ts';
+import { lookAtPage, newPage, pageReaction, REACTION_MS, settlePage, type Reaction } from './page-watch.ts';
 import { tools } from './tool-schemas.ts';
 import { mergeEmulation } from './emulation.ts';
 import type { Emulation } from './emulation.ts';
@@ -38,50 +39,6 @@ interface ActionOptions {
   snapshotScope?: 'viewport' | 'full_page';
 }
 
-const MODAL_SCRIPT = () => {
-  const dialogs = Array.from(document.querySelectorAll('dialog[open], [aria-modal="true"]')).filter((element) => {
-    const rect = element.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
-  });
-  const dialog = dialogs.at(-1);
-  if (!dialog) return null;
-  const collapse = (value: string | null | undefined) => (value ?? '').replace(/\s+/g, ' ').trim();
-  const labelled = dialog.getAttribute('aria-labelledby')?.split(/\s+/).map((id) => document.getElementById(id)?.textContent).join(' ');
-  const name = collapse(labelled) || collapse(dialog.getAttribute('aria-label')) || collapse(dialog.querySelector('h1,h2,h3,h4,[role=heading]')?.textContent);
-  const buttons = Array.from(dialog.querySelectorAll('button, [role=button], input[type=button], input[type=submit]'))
-    .map((button) => collapse((button as HTMLInputElement).value || button.textContent)).filter(Boolean);
-  return { name, buttons };
-};
-
-const COUNT_TEXT_SCRIPT = (needle: string) => {
-  const collapse = (value: string) => value.replace(/\s+/g, ' ');
-  const count = (root: Document | ShadowRoot, depth: number): number => {
-    let total = 0;
-    const body = root instanceof Document ? root.body : root;
-    const content = collapse((body as HTMLElement | ShadowRoot & { innerText?: string })?.textContent ?? '');
-    for (let at = content.indexOf(needle); at >= 0; at = content.indexOf(needle, at + 1)) total += 1;
-    if (depth < 5) {
-      for (const element of root.querySelectorAll('*')) {
-        if (element.shadowRoot) total += count(element.shadowRoot, depth + 1);
-        if (element instanceof HTMLIFrameElement) {
-          try { if (element.contentDocument) total += count(element.contentDocument, depth + 1); } catch { /* cross-site */ }
-        }
-      }
-    }
-    return total;
-  };
-  return count(document, 0);
-};
-
-const SETTLE_SCRIPT = () => new Promise<boolean>((resolve) => {
-  let timer: ReturnType<typeof setTimeout>;
-  const done = () => { observer.disconnect(); resolve(true); };
-  const observer = new MutationObserver(() => { clearTimeout(timer); timer = setTimeout(done, 120); });
-  observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
-  timer = setTimeout(done, 120);
-  setTimeout(done, 1_500);
-});
-
 export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine: Engine) {
 
   /** A page that opens a JavaScript dialog is frozen until it is answered; give up on a page call once one is open. */
@@ -102,18 +59,12 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     return spaces.find((space) => space.tabs.some((tab) => tab.tabId === tabId));
   }
 
-  async function settle(tabId: number, state: TabState) {
-    const deadline = performance.now() + 1_500;
-    while (engine.inFlight(state) > 0 && performance.now() < deadline) await sleep(25);
-    await engine.evaluate(tabId, expression(SETTLE_SCRIPT), { awaitPromise: true }).catch(() => undefined);
-  }
-
   async function snapshotBlock(tabId: number, scope: 'viewport' | 'full_page', state: TabState) {
     const space = await spaceOfTab(tabId);
     if (state.dialog) return 'snapshot skipped: a JavaScript dialog is open';
     if (space && space.control !== 'AGENT_CONTROL') return 'snapshot skipped: control changed';
     try {
-      await settle(tabId, state);
+      await settlePage(engine, state);
       return await engine.snapshotText(tabId, { scope });
     } catch (error) {
       if (error instanceof ProtocolFailure) return `snapshot skipped: ${error.message}`;
@@ -127,90 +78,108 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       && !(index <= 1 && !changed.title && line.startsWith('title: '))).join('\n');
   }
 
-  async function runAction(options: ActionOptions, perform: (state: TabState) => Promise<JsonObject>) {
+  interface ActionReaction extends Reaction { objectId?: string }
+  /** Sets on `reaction` what is known of its target. */
+  type Perform = (state: TabState, reaction: ActionReaction, prepared: Promise<unknown>) => Promise<JsonObject>;
+
+  /** With `early`, the action starts while the page before it is still being read, and awaits `prepared` before its first input. */
+  async function runAction(options: ActionOptions, perform: Perform, early = false) {
     const watch = engine.watchControl(options.tabId);
     try {
-      return await Promise.race([runActionBody(options, perform), watch.failed]);
+      return await Promise.race([runActionBody(options, perform, early), watch.failed]);
     } finally {
       watch.dispose();
     }
   }
 
-  async function runActionBody(options: ActionOptions, perform: (state: TabState) => Promise<JsonObject>) {
+  async function runActionBody(options: ActionOptions, perform: Perform, early: boolean) {
     const { tabId } = options;
     const state = await engine.ensureTab(tabId);
-    const before = await engine.pageState(tabId).catch(() => ({ url: state.lastUrl ?? '', title: state.lastTitle ?? '' }));
+    const startedAt = performance.now();
+    const { navigations, sameDocument, windowOpens } = state;
+    state.navigating = false;
+    const prepared = Promise.all([
+      lookAtPage(engine, state, options.waitForText)
+        .catch(() => ({ url: state.lastUrl ?? '', title: state.lastTitle ?? '', modal: null, count: 0 })),
+      spaceOfTab(tabId),
+    ]);
+    void prepared.catch(() => undefined);
+    if (!early) await prepared;
+    const reaction: ActionReaction = { unseen: true };
+    const result = await perform(state, reaction, prepared);
+    const [before, spaceBefore] = await prepared;
     state.lastUrl ??= before.url;
     state.lastTitle ??= before.title;
-    const startedAt = performance.now();
-    const navigations = state.navigations;
-    const sameDocument = state.sameDocument;
-    const windowOpens = state.windowOpens;
-    const spaceBefore = await spaceOfTab(tabId);
     const tabsBefore = new Set(spaceBefore?.tabs.map((tab) => tab.tabId));
-    const modalBefore = await engine.evaluate(tabId, expression(MODAL_SCRIPT)).catch(() => null);
-    let baseline = 0;
-    if (options.waitForText) baseline = await engine.evaluate<number>(tabId, expression(COUNT_TEXT_SCRIPT, [options.waitForText])).catch(() => 0);
-    const result = await perform(state);
+    const { objectId, ...how } = reaction;
+    const react = (as: Reaction) =>
+      unlessDialog(tabId, pageReaction(engine, state, as, before.modal !== null, objectId).catch(() => undefined));
+    // A page that is about to go is asked only for what the Agent typed.
+    const leaving = objectId && how.readValue && state.navigating
+      ? await unlessDialog(tabId, engine.callOn<string | undefined>(tabId, objectId, declaration(fieldValue)).catch(() => undefined)) : undefined;
 
     // A JavaScript dialog freezes the page: report it and touch nothing else until it is answered.
-    // Either the page answers a probe, or a dialog it opened has frozen it.
-    const answered = engine.evaluate(tabId, '0').then(() => true, () => true);
-    const frozen = (async () => { for (let i = 0; i < 400 && !state.dialog; i += 1) await sleep(10); return false; })();
-    await Promise.race([answered, frozen]);
+    let [page, spaceAfter] = await Promise.all([state.navigating ? undefined : react(how), spaceOfTab(tabId)]);
     const openDialog = state.dialog as TabState['dialog'];
     if (openDialog) {
+      openDialog.told = true;
       const receipt: JsonObject = { ...result, dialog: { type: openDialog.type, message: openDialog.message } };
       if (options.snapshot) return new Blocks([json(receipt), text('snapshot skipped: a JavaScript dialog is open')]);
       return receipt;
     }
-
-    // Wait up to one second for the requests the action started to finish.
-    const waitEnd = performance.now() + 1_000;
-    while (engine.inFlight(state) > 0 && performance.now() < waitEnd) await sleep(25);
+    // Wait up to one second for the requests the action started to finish, and for a page it asked for to begin loading.
+    const askedAt = performance.now();
+    await engine.requestsDone(state, 1_000, () => state.navigating === true && performance.now() - askedAt < REACTION_MS);
 
     if (options.waitForText) {
       const deadline = performance.now() + (options.waitTimeoutMs ?? 10_000);
       for (;;) {
-        const count = await engine.evaluate<number>(tabId, expression(COUNT_TEXT_SCRIPT, [options.waitForText])).catch(() => 0);
-        if (count > baseline) break;
+        const count = await engine.evaluate<number>(tabId, expression(countText, [options.waitForText])).catch(() => 0);
+        if (count > before.count) break;
         if (performance.now() > deadline) {
           fail('TIMEOUT', `The action ran, but "${options.waitForText}" did not appear within ${options.waitTimeoutMs ?? 10_000} ms. Do not repeat the action; check the page.`);
         }
         await sleep(50);
       }
     }
-    await sleep(100);
-    const receipt: JsonObject = { ...result };
-    if (options.requests !== false) {
-      const { requests, telemetry } = engine.requestSummary(state, startedAt);
-      if (requests.length) receipt.requests = requests as unknown as JsonObject[];
-      if (telemetry) receipt.telemetry = telemetry;
-    } else {
-      const { telemetry } = engine.requestSummary(state, startedAt);
-      if (telemetry) receipt.telemetry = telemetry;
+    const moved = state.navigations > navigations;
+    if (!page || moved || options.waitForText || engine.requestedSince(state, startedAt)) {
+      const first = page;
+      [page, spaceAfter] = await Promise.all([
+        moved ? unlessDialog(tabId, newPage(engine, state).catch(() => undefined)) : react({ ...how, unseen: true }), spaceOfTab(tabId),
+      ]);
+      if (page && first) page = { ...page, state: page.state ?? first.state, value: first.value };
     }
+    const { state: toggles, value = leaving } = page ?? {};
+    const receipt: JsonObject = { ...result, ...(value === undefined ? {} : { value }) };
+    const { requests, telemetry } = engine.requestSummary(state, startedAt);
+    if (options.requests !== false && requests.length) receipt.requests = requests as unknown as JsonObject[];
+    if (telemetry) receipt.telemetry = telemetry;
     if (state.navigations > navigations) receipt.navigated = true;
     else if (state.sameDocument > sameDocument) receipt.navigated = 'same-document';
-    const modalAfter = await engine.evaluate<{ name: string; buttons: string[] } | null>(tabId, expression(MODAL_SCRIPT)).catch(() => null);
-    if (modalAfter && !modalBefore) receipt.modal = modalAfter;
+    if (page?.modal && !before.modal) receipt.modal = page.modal as unknown as JsonObject;
     // A popup joins the Space a moment after the page opens it.
     const opened = state.windowOpens - windowOpens;
-    let spaceAfter = await spaceOfTab(tabId);
-    for (let wait = 0; opened > 0 && wait < 40 && (spaceAfter?.tabs.filter((tab) => !tabsBefore.has(tab.tabId)).length ?? 0) < opened; wait += 1) {
+    const newTabs = () => spaceAfter?.tabs.filter((tab) => !tabsBefore.has(tab.tabId)) ?? [];
+    for (let wait = 0; opened > 0 && wait < 40 && newTabs().length < opened; wait += 1) {
       await sleep(50);
       spaceAfter = await spaceOfTab(tabId);
     }
-    const popups = spaceAfter?.tabs.filter((tab) => !tabsBefore.has(tab.tabId)).map((tab) => ({ tabId: tab.tabId, url: tab.url ?? '' })) ?? [];
+    const popups = newTabs().map((tab) => ({ tabId: tab.tabId, url: tab.url ?? '' }));
     if (popups.length) receipt.popups = popups;
-    if (state.dialog) receipt.dialog = { type: state.dialog.type, message: state.dialog.message };
-    const after = await engine.pageState(tabId).catch(() => undefined);
-    if (after) {
-      if (after.url !== state.lastUrl) receipt.url = after.url;
-      if (after.title !== state.lastTitle) receipt.title = after.title;
-      state.lastUrl = after.url;
-      state.lastTitle = after.title;
+    if (state.dialog) {
+      state.dialog.told = true;
+      receipt.dialog = { type: state.dialog.type, message: state.dialog.message };
     }
+    const shown = Object.entries(toggles ?? {}).filter(([, on]) => on !== undefined);
+    if (shown.length) receipt.state = Object.fromEntries(shown) as JsonObject;
+    if (page) {
+      if (page.url !== state.lastUrl) receipt.url = page.url;
+      if (page.title !== state.lastTitle) receipt.title = page.title;
+      state.lastUrl = page.url;
+      state.lastTitle = page.title;
+    }
+    state.lastReceipt = { at: performance.now(), modal: !!page?.modal };
     if (options.snapshot) {
       const snapshot = await snapshotBlock(tabId, options.snapshotScope ?? 'viewport', state);
       return new Blocks([json(receipt), text(omitUnchanged(snapshot, { url: 'url' in receipt, title: 'title' in receipt }))]);
@@ -260,28 +229,35 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
 
   handle(definition('browser_snapshot'), async ({ tabId, scope, maxLines, root }) => {
     const state = await engine.ensureTab(tabId);
-    const snapshot = await engine.snapshotText(tabId, { scope, maxLines, root });
-    const page = await engine.pageState(tabId).catch(() => undefined);
-    if (page) { state.lastUrl = page.url; state.lastTitle = page.title; }
+    const { text: snapshot, page } = await engine.snapshot(tabId, { scope, maxLines, root });
+    state.lastUrl = page.url;
+    state.lastTitle = page.title;
     return new Blocks([text(snapshot)]);
   });
 
-  handle(definition('browser_click'), async (args) => runAction(args, async () => {
+  /** A target in the page's own document can be watched, so the receipt need not allow time for what nobody sees. */
+  function watchTarget(reaction: ActionReaction, { objectId, inFrame, toggles }: Resolved) {
+    if (objectId && !inFrame) Object.assign(reaction, { objectId, toggles, unseen: false });
+  }
+
+  handle(definition('browser_click'), async (args) => runAction(args, async (_state, reaction, prepared) => {
     const resolved = await engine.resolve(args.tabId, args.target, { force: args.force });
+    await prepared;
     await clickTarget(args.tabId, resolved, args);
     const receipt: JsonObject = { clicked: resolved.desc, at: { x: resolved.point.x, y: resolved.point.y } };
     if (resolved.disabled) {
       receipt.disabled = true;
       receipt.note = 'The control is disabled, so the click had no effect.';
     }
-    if (resolved.objectId) {
+    watchTarget(reaction, resolved);
+    if (resolved.objectId && resolved.inFrame) {
       await sleep(60);
-      const state = await unlessDialog(args.tabId, engine.callOn<Record<string, boolean | undefined>>(args.tabId, resolved.objectId, declaration(elementState), [], resolved.sessionId).catch(() => undefined));
+      const state = await unlessDialog(args.tabId, engine.callOn<Toggles>(args.tabId, resolved.objectId, declaration(elementState), [], resolved.sessionId).catch(() => undefined));
       const toggles = Object.fromEntries(Object.entries(state ?? {}).filter(([, value]) => value !== undefined));
       if (Object.keys(toggles).length) receipt.state = toggles as JsonObject;
     }
     return receipt;
-  }));
+  }, true));
 
   handle(definition('browser_hover'), async ({ tabId, target, label }) => {
     const resolved = await engine.resolve(tabId, target, { force: true });
@@ -292,11 +268,12 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     return { hovered: resolved.desc, at: { x: resolved.point.x, y: resolved.point.y } };
   });
 
-  handle(definition('browser_type'), async (args) => runAction(args, async () => {
+  handle(definition('browser_type'), async (args) => runAction(args, async (_state, reaction, prepared) => {
     let focusTarget: Resolved | undefined;
     let receivedBy: string | undefined;
     if (args.target !== undefined) {
       focusTarget = await engine.resolve(args.tabId, args.target);
+      await prepared;
       await clickTarget(args.tabId, focusTarget, { button: 'left', clickCount: 1, label: args.label, mark: true });
       if (focusTarget.objectId) {
         const focus = await engine.callOn<{ focused: boolean; editable: boolean; description: string; same: boolean; activeEditable: boolean; focusable: boolean }>(
@@ -312,6 +289,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
         }
       }
     }
+    await prepared;
     const steps: InputStep[] = [];
     if (args.clear) {
       const select = chordSteps('ControlOrMeta+a', process.platform);
@@ -338,13 +316,14 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     if (first && steps.length && args.target !== undefined) steps[0].focus = { check: true };
     if (args.submit) steps.push(...chordSteps('Enter', process.platform));
     if (steps.length) await engine.inputBatch(args.tabId, steps, labelFor(args.label, 'Typing'), 10_000 + args.text.length * 40);
-    const read = `function() {
-      let element = this;
-      if (!element || element.type === 'password') return undefined;
-      return 'value' in element ? element.value : element.isContentEditable ? element.textContent : undefined;
-    }`;
+    const typed = Array.from(args.text).length;
+    if (focusTarget?.objectId && !focusTarget.inFrame) {
+      watchTarget(reaction, focusTarget);
+      reaction.readValue = true;
+      return { typed, ...(receivedBy ? { receivedBy } : {}) };
+    }
     const value = focusTarget?.objectId
-      ? await engine.callOn<string | undefined>(args.tabId, focusTarget.objectId, read, [], focusTarget.sessionId).catch(() => undefined)
+      ? await engine.callOn<string | undefined>(args.tabId, focusTarget.objectId, declaration(fieldValue), [], focusTarget.sessionId).catch(() => undefined)
       : await engine.evaluate<string | undefined>(args.tabId, `(() => {
         let element = document.activeElement;
         while (element && element.shadowRoot && element.shadowRoot.activeElement) element = element.shadowRoot.activeElement;
@@ -352,8 +331,8 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
         if (!element || element.type === 'password') return undefined;
         return 'value' in element ? element.value : element.isContentEditable ? element.textContent : undefined;
       })()`).catch(() => undefined);
-    return { typed: Array.from(args.text).length, ...(value === undefined ? {} : { value }), ...(receivedBy ? { receivedBy } : {}) };
-  }));
+    return { typed, ...(value === undefined ? {} : { value }), ...(receivedBy ? { receivedBy } : {}) };
+  }, true));
 
   handle(definition('browser_press'), async (args) => runAction(args, async () => {
     const steps: InputStep[] = [];
@@ -493,7 +472,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
   handle(definition('browser_screenshot'), async (args) => {
     const { tabId } = args;
     const state = await engine.ensureTab(tabId);
-    await settle(tabId, state);
+    await settlePage(engine, state);
     let clip: { x: number; y: number; width: number; height: number } | undefined;
     if (args.target !== undefined) {
       const resolved = await engine.resolve(tabId, args.target, { force: true });

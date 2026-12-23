@@ -11,6 +11,7 @@ import { BrokerClient } from './broker-client.ts';
 import { Blocks } from './blocks.ts';
 import { createCallLog } from './call-log.ts';
 import { Engine } from './engine.ts';
+import { lookForLateModal } from './page-watch.ts';
 import { registerPhaseOne } from './phase-one-tools.ts';
 import { registerAdvanced } from './advanced-tools.ts';
 import { registerPhaseTwo } from './phase-two-tools.ts';
@@ -37,6 +38,8 @@ function handle<Schema extends z.ZodType>(
   handlers.set(tool.name, async (input) => {
     const args = parseInput(tool.inputSchema, input);
     const observe = reports.observeAction(tool.name, args);
+    const { tabId } = args as { tabId?: number };
+    if (tabId !== undefined) engine.beforeTool(tool.name, tabId);
     const result = await run(args);
     observe?.(result);
     return result;
@@ -81,10 +84,29 @@ server.setRequestHandler(ListToolsRequestSchema, () => ({
   })),
 }));
 
+/** They return an action receipt. */
+const actionTools = new Set(['browser_click', 'browser_type', 'browser_press', 'browser_select', 'browser_drag']);
+const looksItself = (name: string) => actionTools.has(name) || name === 'browser_navigate';
+
 async function callTool(params: CallToolRequest['params']): Promise<{ reply: CallToolResult; code?: string }> {
   const definition = definitions.get(params.name);
   if (!definition) return toolError({ code: 'BAD_REQUEST', message: `Tool ${params.name} not found.` });
 
+  const tabId = params.arguments?.tabId;
+  const state = typeof tabId === 'number' ? engine.knownTab(tabId) : undefined;
+  // An action looks for itself, right before its input.
+  const looked = state && !looksItself(params.name) ? lookForLateModal(engine, state).catch(() => undefined) : undefined;
+  const result = await runTool(definition, params);
+  // A paused or busy page must not hold back the result; the next one looks again.
+  if (looked && state?.lastReceipt) await Promise.race([looked, new Promise((resolve) => { setTimeout(resolve, 250).unref(); })]);
+  if (state?.lateModal) {
+    result.reply.content.push({ type: 'text', text: `An HTML modal opened after the result of your last action: ${JSON.stringify(state.lateModal)}` });
+    state.lateModal = undefined;
+  }
+  return result;
+}
+
+async function runTool(definition: (typeof tools)[number], params: CallToolRequest['params']): Promise<{ reply: CallToolResult; code?: string }> {
   try {
     const input = params.arguments ?? {};
     const run = handlers.get(params.name);

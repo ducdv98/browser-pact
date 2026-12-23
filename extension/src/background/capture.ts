@@ -94,33 +94,40 @@ export class Capture {
     signal.throwIfAborted();
     const { promise, resolve } = Promise.withResolvers<void>();
     this.inFlight.set(tabId, promise);
+    // The image does not wait for the overlay to come back, but the next capture does.
+    const overlay = { restored: Promise.resolve() };
     try {
       if (temporaryPreview) {
-        return await this.sessions.withPreview(tab, signal, (command) => this.screenshot(tabId, args, signal, command));
+        return await this.sessions.withPreview(tab, signal, (command) => this.screenshot(tabId, args, signal, command, overlay));
       }
       const command: PreviewCommand = (method, params = {}) => this.sessions.gate(tab, method, params, signal);
-      return await this.screenshot(tabId, args, signal, command);
+      return await this.screenshot(tabId, args, signal, command, overlay);
     } finally {
-      this.inFlight.delete(tabId);
-      resolve();
+      void overlay.restored.then(() => {
+        this.inFlight.delete(tabId);
+        resolve();
+      });
     }
   }
 
-  private async screenshot(tabId: number, args: CaptureArgs, signal: AbortSignal, command: PreviewCommand) {
+  private async screenshot(tabId: number, args: CaptureArgs, signal: AbortSignal, command: PreviewCommand, overlay: { restored: Promise<void> }) {
     const preview = args.preview === true;
     let restoreOverlay = false;
     try {
-      const metrics = await command<LayoutMetrics>('Page.getLayoutMetrics');
+      const [metrics, evaluated] = await Promise.all([
+        command<LayoutMetrics>('Page.getLayoutMetrics'),
+        command<{ result?: { value?: [number, number, number, number, number] } }>('Runtime.evaluate', {
+          expression: `[window.devicePixelRatio, innerWidth, innerHeight,
+            Math.max(document.body?.scrollWidth ?? 0, innerWidth),
+            Math.max(document.body?.scrollHeight ?? 0, innerHeight)]`,
+          returnByValue: true,
+        }),
+      ]);
+      const page = evaluated.result?.value;
       const visual = metrics.cssVisualViewport ?? metrics.visualViewport;
       const layout = metrics.cssLayoutViewport ?? metrics.layoutViewport;
       const size = metrics.cssContentSize ?? metrics.contentSize;
       const contentSize = { width: size.width, height: size.height };
-      const page = (await command<{ result?: { value?: [number, number, number, number, number] } }>('Runtime.evaluate', {
-        expression: `[window.devicePixelRatio, innerWidth, innerHeight,
-          Math.max(document.body?.scrollWidth ?? 0, innerWidth),
-          Math.max(document.body?.scrollHeight ?? 0, innerHeight)]`,
-        returnByValue: true,
-      })).result?.value;
       const dpr = page?.[0] || 1;
       const zoom = visual.scale || 1;
       const viewport = { width: Math.round(page?.[1] ?? visual.clientWidth), height: Math.round(page?.[2] ?? visual.clientHeight) };
@@ -161,7 +168,7 @@ export class Capture {
       };
     } finally {
       if (restoreOverlay) {
-        await this.channel.request(tabId, 0, { type: 'capture-visibility', hidden: false }, 1_000).catch(() => undefined);
+        overlay.restored = this.channel.request(tabId, 0, { type: 'capture-visibility', hidden: false }, 1_000).then(() => undefined, () => undefined);
       }
     }
   }
