@@ -145,8 +145,8 @@ Create tests first, then build until they pass. A test is never loosened to get 
 | Layer | What | How we use it |
 | --- | --- | --- |
 | Typecheck | `tsc -p tsconfig.json` (TypeScript 7) | Required on every PR |
-| Unit | 54 files, `node --test tests/unit/*.test.ts`, under a minute | Written first from the spec; every PR |
-| End to end | 36 files, real Chrome with a temporary profile, the extension loaded, the real broker and MCP server; human input simulated as trusted events | Written first from the spec; run per area locally, full suite in CI |
+| Unit | 56 files, `node --test tests/unit/*.test.ts`, under a minute | Written first from the spec; every PR |
+| End to end | 37 files, real Chrome with a temporary profile, the extension loaded, the real broker and MCP server; human input simulated as trusted events | Written first from the spec; run per area locally, full suite in CI |
 | Manual | 7 `*.manual.ts` scripts (demo video, visual, Claude Code session, site) | Run before releases on macOS |
 | Benchmark | `bench/agent.ts`, `bench/run.ts` against the quiz site | Check the bench |
 
@@ -161,6 +161,7 @@ Create tests first, then build until they pass. A test is never loosened to get 
 | --- | --- |
 | Every pull request (14 jobs) | Typecheck and unit on macOS and Linux; e2e Linux x86\_64 headless, Xvfb + openbox and GNOME Wayland, each in 3 shards; e2e macOS |
 | Full (nightly, manual, `full-ci` label; 21–22 jobs) | Adds arm64, bare Xvfb, Brave on Linux and macOS |
+| Benchmark (manual, with `run=benchmark`) | Typecheck and generated-file checks on Linux, then only `npm run benchmark` on the benchmark machine; its evidence is kept as an artifact |
 | Release (tag `vX.Y.Z`) | build → attest (Sigstore provenance) → verify + smoke in headless Chrome → publish |
 
 E2E files are sharded by measured duration (`scripts/e2e-shard.mjs`), and a failing file is retried once and reported as flaky (`scripts/e2e-ci.mjs`).

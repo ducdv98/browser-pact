@@ -71,6 +71,8 @@ export function registerPersonControls(registry: SpaceRegistry, recovered: Promi
         channel.handle(tabId, sender.frameId ?? 0, port, request);
       } else if (request?.type === 'heartbeat') {
         send(port, { type: 'state', state: stateFor(tabId) });
+      } else if (request?.type === 'dock-focus') {
+        channel.post(tabId, 0, { type: 'dock-focus', backward: request.backward === true });
       } else if (request?.type === 'foreign-frame-removed') {
         const tab = registry.byTab(tabId);
         if (tab) {

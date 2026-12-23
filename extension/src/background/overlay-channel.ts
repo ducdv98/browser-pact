@@ -1,4 +1,4 @@
-import type { ActivityUpdate, GateRequest, OverlayQuery, OverlayRequest, RecordingMode } from '../overlay-messages.ts';
+import type { ActivityUpdate, DockFocus, GateRequest, OverlayQuery, OverlayRequest, RecordingMode } from '../overlay-messages.ts';
 import { failure } from './failure.ts';
 
 interface Pending {
@@ -97,7 +97,7 @@ export class OverlayChannel {
     });
   }
 
-  post(tabId: number, frameId: number, message: GateRequest | ActivityUpdate) {
+  post(tabId: number, frameId: number, message: GateRequest | ActivityUpdate | DockFocus) {
     try { this.frames.get(tabId)?.get(frameId)?.postMessage(message); } catch { /* the frame is going away */ }
   }
 

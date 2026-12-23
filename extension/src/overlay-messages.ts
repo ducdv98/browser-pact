@@ -65,6 +65,9 @@ export type RecordingUpdate = { type: 'record-mode'; mode: RecordingMode };
 export type OverlayQuery = GateRequest | { type: 'capture-visibility'; id: number; hidden: boolean }
   | (RecordingUpdate & { id: number });
 
+/** The Person pressed Tab in a frame while the Agent drives; only the top frame has the Dock. */
+export type DockFocus = { type: 'dock-focus'; backward: boolean };
+
 export type GateReply = { type: 'gate-reply'; id: number; result?: unknown };
 
 export type OverlayRequest =
@@ -72,6 +75,7 @@ export type OverlayRequest =
   | { type: 'foreign-frame-removed' }
   | { type: 'action'; action: DockAction }
   | { type: 'position-get' }
+  | DockFocus
   | { type: 'position'; position: DockPosition }
   | { type: 'claimed'; nonce: string }
   /** A Person pressed or released a button while the Agent held one. */
@@ -81,6 +85,7 @@ export type OverlayRequest =
 export type OverlayUpdate =
   | { type: 'state'; state: DockState | null }
   | { type: 'position'; position: DockPosition }
+  | DockFocus
   | OverlayQuery
   | ActivityUpdate
   | RecordingUpdate;

@@ -70,6 +70,7 @@ function transformOf(element: Element) {
 export function createGate(options: {
   host: Element;
   blocker: HTMLElement;
+  overDock: (x: number, y: number) => boolean;
   reply: (id: number, result?: unknown) => void;
   claim: (nonce: string) => void;
   humanButton: () => void;
@@ -228,6 +229,9 @@ export function createGate(options: {
   }
 
   function hit(x: number, y: number): HitResult {
+    // Chrome sends this input to the Dock, whatever lies under it. The permit must be here, so that the
+    // Dock knows the Agent's input and refuses it.
+    if (options.overDock(x, y)) return { kind: 'page', tag: host.localName, interactive: true };
     const element = deepElementAt(x, y, host);
     if (!element) return { kind: 'none' };
     if (element instanceof HTMLIFrameElement || element instanceof HTMLFrameElement) return frameResult(element);
@@ -315,6 +319,7 @@ export function createGate(options: {
   return {
     admits, handle, isAgentInput,
     get armed() { return armed; },
+    get touching() { return permit?.kind === 'touch'; },
     lateOverlay,
     release() { armed = false; permit = undefined; agentButtonDown = false; dragSecret = undefined; },
   };

@@ -6,6 +6,7 @@ import { HEARTBEAT_MS, OVERLAY_PORT } from './overlay-messages.ts';
 import type { OverlayRequest, OverlayUpdate, RecordingMode } from './overlay-messages.ts';
 import { createGate } from './overlay-gate.ts';
 import { nextPaint } from './next-paint.ts';
+import { pageFocus, restoreFocus } from './page-focus.ts';
 
 const topFrame = window === window.top;
 const extensionId = chrome.runtime.id;
@@ -25,6 +26,7 @@ const cursor = topFrame ? createAgentCursor() : undefined;
 if (cursor) shadow.append(cursor.element);
 const gate = createGate({
   host, blocker,
+  overDock: (x, y) => dock?.element.contains(shadow.elementFromPoint(x, y)) ?? false,
   reply: (id, result) => send({ type: 'gate-reply', id, result }),
   claim: (nonce) => send({ type: 'claimed', nonce }),
   humanButton: () => send({ type: 'human-button' }),
@@ -37,6 +39,9 @@ let shield = false;
 let connection: chrome.runtime.Port | undefined;
 let leaseUntil = 0;
 let expiry: number | undefined;
+/** What had the focus in this frame when Tab led to the Dock. Chrome clears it when another frame takes the focus. */
+let frameFocus: Element | null = null;
+const agentPointers = new Set<number>();
 let heartbeat: number | undefined;
 
 const inputEvents = [
@@ -71,7 +76,8 @@ function targetsDock(event: Event) {
   let target: Node = host;
   for (let root = target.getRootNode(); root instanceof ShadowRoot; root = target.getRootNode()) target = root.host;
   if (event.target !== target) return false;
-  const point = event instanceof MouseEvent ? event
+  // Enter and Space click a button without a pointer, so the click has no place on the page.
+  const point = event instanceof MouseEvent ? event.type === 'click' && event.detail === 0 ? undefined : event
     : event instanceof TouchEvent ? event.changedTouches[0] : undefined;
   return dock.element.contains(point ? shadow.elementFromPoint(point.clientX, point.clientY) : shadow.activeElement);
 }
@@ -83,10 +89,24 @@ function filterInput(event: Event) {
     dock?.revealRecording();
   }
   const overDock = targetsDock(event);
-  if (overDock && gate.isAgentInput(event)) {
+  // While the gate is armed a key on the Dock can be the Agent's, even after its permit has ended.
+  const keyInput = event instanceof KeyboardEvent || (event instanceof MouseEvent && event.type === 'click' && event.detail === 0);
+  if (event instanceof PointerEvent && event.type === 'pointerdown') {
+    // A touch permit does not know the place of the touch.
+    if (overDock && (gate.isAgentInput(event) || (gate.touching && event.pointerType === 'touch'))) agentPointers.add(event.pointerId);
+    else agentPointers.delete(event.pointerId);
+  }
+  // The Dock refuses the Agent's press, and the release that Chrome gets afterwards has no permit.
+  const agentClick = event instanceof PointerEvent && agentPointers.has(event.pointerId);
+  if (overDock && (gate.isAgentInput(event) || agentClick || (gate.armed && keyInput))) {
     event.stopImmediatePropagation();
     if (event.type !== 'pointerdown') event.preventDefault();
     return;
+  }
+  if (overDock && event instanceof KeyboardEvent) {
+    // The page must not act on keys meant for the Dock, and a held key must not press a button twice.
+    event.stopImmediatePropagation();
+    if (event.repeat && event.key !== 'Tab') event.preventDefault();
   }
   if (!shield) return;
   if (performance.now() >= leaseUntil) {
@@ -98,6 +118,18 @@ function filterInput(event: Event) {
       return;
     }
   }
+  if (event instanceof KeyboardEvent && event.type === 'keydown' && event.key === 'Tab'
+    && !event.ctrlKey && !event.altKey && !event.metaKey && !gate.armed && !gate.isAgentInput(event)) {
+    // The shield keeps Tab from the page, so it leads to the Dock instead.
+    event.stopImmediatePropagation();
+    event.preventDefault();
+    if (dock) dock.moveFocus(event.shiftKey);
+    else {
+      frameFocus = pageFocus();
+      send({ type: 'dock-focus', backward: event.shiftKey });
+    }
+    return;
+  }
   if (dock?.dragging(event) || overDock) return;
   if (gate.admits(event)) return;
   event.stopImmediatePropagation();
@@ -105,6 +137,14 @@ function filterInput(event: Event) {
   if (event.type !== 'pointerdown') event.preventDefault();
 }
 
+function returnFocus() {
+  dock?.returnFocus();
+  const cleared = !document.activeElement || document.activeElement === document.body;
+  if (cleared) restoreFocus(frameFocus);
+  frameFocus = null;
+}
+
+if (!topFrame) window.addEventListener('focus', (event) => { if (event.target === window) returnFocus(); }, true);
 for (const type of inputEvents) window.addEventListener(type, filterInput, { capture: true, passive: false });
 
 function raiseInto(parent: Element) {
@@ -303,6 +343,10 @@ function connect() {
       dock?.setPosition(message.position);
       return;
     }
+    if (message.type === 'dock-focus') {
+      if (shield && !gate.armed) dock?.moveFocus(message.backward);
+      return;
+    }
     if (message.type === 'record-mode') {
       recordingMode = message.mode;
       syncVisualVisibility();
@@ -329,6 +373,7 @@ function connect() {
     }
     if (message.type !== 'state') {
       if (message.type === 'gate-arm' && message.inert) dock?.cancelDrag();
+      if (message.type === 'gate-focus') returnFocus();
       return gate.handle(message);
     }
     clearTimeout(expiry);

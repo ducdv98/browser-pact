@@ -38,6 +38,8 @@ interface Harness {
   directory: string;
   urls: SiteUrls;
   agents: readonly Client[];
+  /** How to start one more MCP server for this browser. */
+  mcpServer: { command: string; args: string[]; env: Record<string, string> };
   person: ReturnType<typeof createPerson>;
   browser: ChromePipe;
   restartBrowser(): Promise<void>;
@@ -281,20 +283,19 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
       throw error;
     }
 
+    const mcpServer = {
+      command: process.execPath,
+      args: [join(repo, 'mcp/server.ts')],
+      env: {
+        HOME: env.HOME, TMPDIR: env.TMPDIR, [STATE_FOLDER_ENV]: env[STATE_FOLDER_ENV],
+        BROWSER_PACT_CHROME_BIN: chromeBinary,
+        ...(settings.E2E_CHROME_NO_SANDBOX === '1' ? { BROWSER_PACT_CHROME_NO_SANDBOX: '1' } : {}),
+      },
+    };
     const agentPids: number[] = [];
     for (let index = 0; index < agentCount; index++) {
       const agent = new Client({ name: 'browser-pact-e2e', version: '0.0.0' });
-      const transport = new StdioClientTransport({
-        command: process.execPath,
-        args: [join(repo, 'mcp/server.ts')],
-        cwd: directory,
-        env: {
-          HOME: env.HOME, TMPDIR: env.TMPDIR, [STATE_FOLDER_ENV]: env[STATE_FOLDER_ENV],
-          BROWSER_PACT_CHROME_BIN: chromeBinary,
-          ...(settings.E2E_CHROME_NO_SANDBOX === '1' ? { BROWSER_PACT_CHROME_NO_SANDBOX: '1' } : {}),
-        },
-        stderr: 'inherit',
-      });
+      const transport = new StdioClientTransport({ ...mcpServer, cwd: directory, stderr: 'inherit' });
       clients.push(agent);
       await agent.connect(transport, { timeout: 10_000 });
       if (!transport.pid) throw new Error('Agent exited during setup');
@@ -321,7 +322,7 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
       return reply;
     };
     return await run({
-      extensionId: EXTENSION_ID, directory, urls: site.urls, agents: clients,
+      extensionId: EXTENSION_ID, directory, urls: site.urls, agents: clients, mcpServer,
       get person() { return createPerson(chrome!, panel); },
       get browser() { return chrome!; },
       async restartBrowser() {

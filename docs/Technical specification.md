@@ -961,7 +961,7 @@ A closed Shadow DOM host shown as a popover in the top layer (re-raised when pag
 
 - **Agent label** from the raw agent name: contains “claude” → “Claude Code” (with “code”) or “Claude”, mark “C”; “codex”, “openai” or “gpt” → “Codex”, mark “Cx”; “gemini” → “Gemini”, mark “G”; otherwise the name without a trailing number, title-cased, with a sparkle mark. Neutral monograms only, no third-party logos.
 - Drag the grip on the left edge to move it; the position persists (validated dock preferences saved through a background message, never direct storage access). Dragged against the left or right edge it tucks into a small tab there; click the tab to bring it back. Never tucked while the agent waits for the person.
-- Buttons act only on trusted clicks. A press on the Dock does not move the focus, so the agent’s next key still goes to its field. A state change plays a short swap animation.
+- Buttons act only on trusted clicks. A press on the Dock does not move the focus, so the agent’s next key still goes to its field. While the agent drives or is paused, the person’s Tab and Shift+Tab lead into the Dock and through its buttons, then back to the page; the agent’s next key also returns the focus to its field. The agent’s keys never reach the Dock, and its own Tab passes the Dock by. The page does not see keys pressed in the Dock. A state change plays a short swap animation.
 - While recording: hidden; mouse over the page shows it briefly with a REC mark.
 
 ### Spaces overview (`overview.html`)
@@ -1124,9 +1124,12 @@ Tarball `manifest.json`: `{"name": "browser-pact", "version": "X.Y.Z", "protocol
 | `npm run typecheck` | `tsc` over everything |
 | `npm test` | Unit tests, `node --test tests/unit/*.test.ts`, under a minute |
 | `npm run test:e2e` | End-to-end tests, one at a time, in real Chrome |
+| `npm run manual -- NAME` | One manual script, `tests/e2e/NAME.manual.ts`, for a person at a terminal: sets up each scene, asks for a verdict on each point and writes `evidence/manual-NAME.json` |
 | `npm run install:host`, `npm run doctor`, `npm run mcp` | Install, diagnose, run the MCP server from the checkout |
 | `npm run test-site`, `npm run demo-shop` | Local test pages (127.0.0.1:8765) and demo shop (127.0.0.1:8790) |
 | `npm run benchmark` | The scripted benchmark; writes `evidence/benchmark-scripted.json` and fails when a target is missed by more than 20%. `-- --out DIR` writes elsewhere; `--short` with `--out` takes few samples, to try the command |
+| `npm run benchmark:compare -- DIR DIR DIR` | Reads the evidence of three benchmark runs on the benchmark machine; fails when the medians of a measure differ by more than 10% of the smallest |
+| `npm run build && node bench/agent.ts` | The benchmark with a real Claude Agent; costs money, needs `ANTHROPIC_API_KEY`, and starts only by hand or by manual dispatch. The quiz site’s record gives the verdict. Writes `evidence/benchmark-agent.json`; the transcript stays in `bench/transcripts/`, which git ignores. `--max-seconds` (180) and `--max-usd` (1) are its limits |
 | `scripts/cdp-protocol-diff.mjs --history` | Regenerates the known CDP methods list from the protocol files of every Chrome version from 125 to the pinned one |
 
 `package.json`: `"type": "module"`, `"private": true`, licence MIT, `engines.node` `^24.15.0 || >=26`. Runtime dependencies: `@modelcontextprotocol/sdk`, `zod`, `@sigstore/verify`, `@sigstore/bundle`, `@sigstore/protobuf-specs`. Dev: `typescript`, `esbuild`, `@types/chrome`, `@types/node`.
@@ -1162,6 +1165,7 @@ The harness launches the installed Chrome with a temporary profile (never the pe
 | --- | --- |
 | Every pull request | Typecheck + unit on macOS and Linux; e2e on Linux x86\_64 headless, Xvfb + openbox, GNOME Wayland (headless mutter), each split into 3 shards by measured duration; e2e on macOS |
 | Full (nightly, manual, `full-ci` label) | Adds Linux arm64, bare Xvfb, Brave on Linux and on macOS |
+| Benchmark (manual, with `run=benchmark`) | Typecheck and generated-file checks on Linux, then only the scripted benchmark, on Linux x86\_64 headless with the pinned Chrome; uploads its evidence |
 | Release tag | build → attest → verify + smoke → publish |
 
 Each e2e file runs on its own; a failing file is retried once and, if the retry passes, reported as flaky (warning and job summary), and gets an issue. Unit tests are never retried. Tests are never skipped, deleted or loosened to get green; a test that cannot run on a platform is skipped there with a reason.
