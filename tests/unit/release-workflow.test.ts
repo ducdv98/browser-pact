@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
@@ -51,6 +51,7 @@ test('release builds are reproducible and the manifest covers the standalone run
     assert.ok(files.get(path)?.length, path);
   }
   assert.deepEqual(files.get('LICENSE'), readFileSync(join(repo, 'LICENSE')), 'the release holds the licence file');
+  assert.equal(files.has('extension/leftover-of-test.js'), false);
   const manifest = JSON.parse(files.get('manifest.json')!.toString());
   assert.equal(manifest.name, PRODUCT_NAME);
   assert.equal(manifest.version, VERSION);
@@ -87,7 +88,14 @@ test('the release carries the licence of every library in its bundles, and still
   const sections = notices.split(/^={80}\n/m).slice(1);
   assert.deepEqual(sections.map((section) => section.split('\n', 2).join('\n')).sort(), expected.sort());
   for (const section of sections) assert.match(section, /Copyright/, section.slice(0, 80));
-  assert.ok(notices.includes(readFileSync(join(repo, 'node_modules/zod/LICENSE'), 'utf8').trim()));
+  for (const directory of bundled) {
+    const licence = join(repo, directory, 'LICENSE');
+    if (directory === 'node_modules/@sigstore/verify' && !existsSync(licence)) continue; // Published without one.
+    const { name, version } = JSON.parse(readFileSync(join(repo, directory, 'package.json'), 'utf8'));
+    const section = sections.find((text) => text.startsWith(`${name} ${version}\n`));
+    assert.ok(section?.includes(readFileSync(licence, 'utf8').replaceAll('\r\n', '\n').trim()), `${name} has its full licence text`);
+  }
+  assert.match(sections.find((text) => text.startsWith('@sigstore/verify '))!, /END OF TERMS AND CONDITIONS/);
 
   const { home, hostDir, checkout, userHome } = installFolders(t);
   const result = await runInstall(['--home', home, '--host-dir', hostDir, '--browser', 'chrome'], {
