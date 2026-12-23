@@ -269,6 +269,7 @@ test('a press that takes the focus gives it back, also when the compositor refus
   assert.equal(desktop.focused, PERSON);
   // A second press while the focus is still away, here in the Space of another Agent.
   desktop.refusals = 5;
+  await focus.keepFocusThroughPress(SPACE, () => true);
   desktop.focused = SPACE;
   await focus.keepFocusThroughPress(OTHER_SPACE, () => true);
   desktop.focused = OTHER_SPACE;
@@ -313,6 +314,60 @@ test('the focus stays where the Person or a tool moves it', async (t) => {
   await pause(50);
   assert.equal(desktop.focused, SPACE, 'Long after the press it was the Person');
   assert.deepEqual(desktop.asked, []);
+});
+
+/** Waits until the focus is where it should be; fails after a second. */
+async function focusReaches(desktop: { focused?: number }, id: number) {
+  for (const end = performance.now() + 1_000; desktop.focused !== id && performance.now() < end;) await pause(1);
+  assert.equal(desktop.focused, id);
+}
+
+test('between the presses of a steady Agent, a Person can go to another program or to the Space', async (t) => {
+  for (const to of [undefined, SPACE]) {
+    const { focus, desktop } = await client(t, 'x11');
+    desktop.focused = PERSON;
+    await focus.keepFocusThroughPress(SPACE, () => true);
+    desktop.focused = SPACE;
+    await focusReaches(desktop, PERSON);
+    await pause(20);
+    desktop.asked.length = 0;
+    desktop.focused = to;
+    for (let press = 0; press < 3; press++) {
+      await pause(20);
+      assert.equal(desktop.focused, press ? SPACE : to);
+      await focus.keepFocusThroughPress(SPACE, () => true);
+      // On X11 the press takes the focus from the other program.
+      desktop.focused = SPACE;
+    }
+    await pause(150);
+    assert.deepEqual([desktop.focused, desktop.asked], [SPACE, []]);
+  }
+});
+
+test('a Person who leaves for another program between a press and its effect is not brought back', async (t) => {
+  const { focus, desktop } = await client(t, 'x11');
+  desktop.focused = PERSON;
+  await focus.keepFocusThroughPress(SPACE, () => true);
+  desktop.focused = undefined;
+  await pause(40);
+  desktop.focused = SPACE;
+  await pause(150);
+  assert.deepEqual([desktop.focused, desktop.asked], [SPACE, []]);
+});
+
+test('each of two presses that overlap gives back the focus that it takes, and no more', async (t) => {
+  const { focus, desktop } = await client(t);
+  desktop.focused = PERSON;
+  await focus.keepFocusThroughPress(SPACE, () => true);
+  await focus.keepFocusThroughPress(OTHER_SPACE, () => true);
+  for (const space of [SPACE, OTHER_SPACE]) {
+    desktop.focused = space;
+    await focusReaches(desktop, PERSON);
+    await pause(15);
+  }
+  desktop.focused = SPACE;
+  await pause(150);
+  assert.equal(desktop.focused, SPACE);
 });
 
 test('on X11 a drag gets the focus before its press and returns it after the release', async (t) => {

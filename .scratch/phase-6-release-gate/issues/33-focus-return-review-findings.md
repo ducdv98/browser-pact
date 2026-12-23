@@ -4,12 +4,59 @@
 
 **Blocked by:** 30 (merged)
 
-**Status:** ready-for-agent
+**Status:** ready-for-agent (both cases are fixed for a move between two presses; a move during one can still be undone, see the first two boxes)
 
 **What is known:** Found by the independent review of ticket 30, on openbox, compared with the code before it. The code is `keepFocusThroughPress` and `giveBack` in `extension/src/background/focus-client.ts`. Returning the focus after a single press works.
 
 - [ ] **A Person's keys do not land in a window that they left.** While the Agent clicked about every 85 ms, the Person went from their browser window to another program on X11. The focus "returned" to the browser window, and 13 or 14 of 15 letters meant for the other program landed in the Person's own web page (4 of 4 runs). Before ticket 30 they were lost, but reached no page. A press at which no browser window has the focus must not extend an earlier loan
 - [ ] **A Person can go to the Space while the Agent clicks steadily.** The old window took the focus back in 4 of 4 runs; before ticket 30 the Person stayed in the Space in 4 of 4
 - [ ] The gain of ticket 30 is kept: its tests pass unchanged, and its measurement in the same browser is repeated on openbox and Wayland
-- [ ] Both cases have a test that failed before the fix, with a steadily clicking Agent, that does not depend on fixed pauses
-- [ ] The Technical specification and the README name the limit for windows that the extension cannot see: an incognito window or one of another profile lost the focus for good after one click (4 of 4, also before ticket 30)
+- [x] Both cases have a test that failed before the fix, with a steadily clicking Agent, that does not depend on fixed pauses
+- [x] The Technical specification and the README name the limit for windows that the extension cannot see: an incognito window or one of another profile lost the focus for good after one click (4 of 4, also before ticket 30)
+
+## What changed
+
+- **Each press explains one loss of the focus.** Once the focus is back, the next loss needs a new press. Before, a returned focus was guarded for another second, so with steady clicks for ever: that was the cause of both findings.
+- A press at which no browser window has the focus ends the guard instead of extending it. So does a focus that is nowhere for two looks in a row (about 10 ms): the Person has left for another program.
+- A press can take the focus for 100 ms, before 250 ms.
+- `input-gate.ts` did not change. A drag on X11 works as before.
+
+## What was measured
+
+Chromium 161 on Linux arm64.
+
+- **When a press takes the focus:** 232 of 240 presses took it, once each, mostly 10 to 40 ms after the press and at most 92 ms. The other 8 were on Wayland while the Person typed. With all cores busy, 5 of 222 took longer than 100 ms.
+- **`chrome.windows.onFocusChanged` cannot tell the two apart.** A move by the Person and one by a press give the same event. It also reports "no window" late, after the focus is back, and then stays silent when the Person really leaves. So the extension still asks which window has the focus.
+- **A steady Agent (a click about every 100 ms) and a Person who moves at a random moment:**
+
+| Case | Before | After |
+| --- | --- | --- |
+| To the Space, openbox: sent back | 24 of 24 | 3 of 24 |
+| To the Space, Wayland: sent back | 24 of 24 | 4 of 24 |
+| To another program, openbox: letters in the window they left | 24 of 24, 7 to 10 of 10 letters | 4 of 24, 8 to 10 of 10 letters |
+
+- **The gain of ticket 30, same browser:** after 360 clicks on openbox and 360 on Wayland the focus always came back. In `person-focus` 10 to 13 letters were lost on openbox and 0 to 3 on Wayland, as before.
+- **Incognito window:** 0 of 5 letters arrived after one click, 4 of 4 times on openbox and on Wayland.
+
+## What is still open
+
+- **Boxes 1 and 2:** a move that happens between a press and the return of the focus (about 30 ms) looks the same as the effect of the press. The Person is then sent back and has to move again. On X11, if they went to another program, their next keys go to the window that they left. A trace showed the request of the Person and that of the extension within 1 ms, or no sign of the move at all. Looking every 1 ms instead of every 5 ms did not help (6 of 24), so it was not kept.
+- **Box 3:** the e2e tests of ticket 30 pass with the same assertions, but one unit test needed one more line. `a press that takes the focus gives it back` moved the focus to a Space 180 ms after the only press and expected it back. This ticket asks for the opposite, so the test now makes a press first. Its assertions are the same.
+
+## Tests
+
+- `person-focus`: one new test for each case. The Person moves between two clicks of a steady Agent, so the result does not depend on the moment. With the old code both failed 3 of 3 times on openbox; on Wayland each failed 2 of 3 times.
+- `focus-guard`: three new tests, each failed with the old code.
+
+On fa8e638, the last code commit: all 44 e2e files headless, and 16 input and window files each on openbox and on Wayland (mutter), passed at the first try. All 712 other unit tests and the 14 of `check-g0` passed.
+
+Not run: the other e2e files on openbox and Wayland, macOS, Google Chrome, Brave, GNOME Shell, and hosted CI. Only openbox and mutter were measured, no other window manager.
+
+## Decisions for the owner to review
+
+- **The focus is still returned after each press, although 1 move in 7 is undone when the Agent clicks without a pause.** Alternative: never return it, which is the only way found that never sends a key to a window that the Person left. But then every Person who types in another window loses the focus at the first click. To undo: remove the call in `input-gate.ts`.
+- **100 ms for a press to take the focus.** On a very busy machine the focus can then stay in the Space until the Person goes back. A longer time sends more people back who went to the Space on purpose. To change: `RAISE_MS` in `focus-client.ts`.
+
+## Review
+
+By the author only, on both axes, because Codex had no credits. No independent reviewer has read any of this change.
