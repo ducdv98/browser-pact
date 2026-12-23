@@ -1137,7 +1137,43 @@ Tarball `manifest.json`: `{"name": "browser-pact", "version": "X.Y.Z", "protocol
 
 ### Unit tests
 
-One file per module, pure where possible: control transitions (every cell of the transition table), executor (order, pause wait and timeout, cancel, exclusive), broker (auth, protocol, agentKey rules, size limits, events routing; runs the real broker against a fake extension over stdio), broker client, CDP policy (deny-list, site scope per method, trace config, known methods snapshot), path guard (every rule incl. symlinks and file identity), redaction, snapshot building from recorded AX trees, selector errors and ambiguity naming, receipt URLs and telemetry hosts, report Markdown, recorder, `browser_run` sandbox (no file, network, child process; hard stops; limits), input deadline, frame input routing, drag paths, focus checks, space recovery and checkpoint validation, updater (with a fake GitHub and fake Sigstore), tarball reading, install layout and refusals, release workflow file checks, version equality.
+One file per module, pure where possible. `tests/areas.ts` names the test files of each area below and of each end-to-end area. A test checks that every area has its files, that every test file has an area, and that the documents state the real number of files.
+
+- **Control transitions:** Every cell of the transition table.
+- **Executor:** Order, pause wait and timeout, cancel, exclusive.
+- **Broker:** Auth, protocol, agentKey rules, size limits, events routing; runs the real broker against a fake extension over stdio.
+- **Broker client:** Connection to the broker, matching replies, reconnect.
+- **CDP policy:** Deny-list, site scope per method, trace config, known methods snapshot.
+- **Path guard:** Every rule, including symlinks and file identity.
+- **Redaction:** Credentials in bodies, forms, headers, cookies and URLs; other text stays as it is.
+- **Snapshot:** Building from recorded AX trees.
+- **Selector errors:** Messages and the naming of ambiguous matches.
+- **Receipts:** URLs and telemetry hosts.
+- **Reports:** Markdown, evidence of a step, writes that stay in the report folder.
+- **Recorder:** Frames, timeline and limits.
+- **`browser_run` sandbox:** No file, network or child process; hard stops; limits.
+- **Input deadline:** What was dispatched when the time ran out.
+- **Frame input routing:** The frame that receives a point.
+- **Drag paths:** The points between the start and the end.
+- **Focus checks:** Which element takes the text.
+- **Keys and emulation:** Key chords, device presets and URL rules.
+- **Tab authority:** Take over, Cancel on Chrome's debugging bar and local navigation end the running work; cleanup never touches a later debugger attachment.
+- **Space recovery:** Checkpoint validation, reclaim and expiry.
+- **Dock, Overview and badge:** Texts and actions per control state, Dock position, movement of the agent field.
+- **Updater:** Check, download, verification, switch, rollback; with a fake GitHub and fake Sigstore, and one real signed bundle.
+- **Tarball reading:** Paths, links, devices, size.
+- **Install:** Layout and refusals.
+- **Doctor:** A next step for each failed check.
+- **Identity and isolated profile:** Extension ID, state folder, the plan for a second browser.
+- **Focus guard:** The GNOME setting is lent for a short time and given back.
+- **Release workflow:** Reproducible build, licence notices, steps of the tag workflow.
+- **Version equality:** One version everywhere in a release.
+- **MCP log:** One line per call, without arguments or results.
+- **Tool schemas:** The registered tools match this specification.
+- **Demo shop:** The planted bugs can be reproduced and switched off.
+- **Benchmarks:** Statistics, quiz site, spend and comparison of runs.
+- **Documents:** Links, commands, test areas and file counts.
+- **Test tools:** Gate runners, retry, shards and manual scripts.
 
 ### End-to-end tests
 
@@ -1148,17 +1184,20 @@ The harness launches the installed Chrome with a temporary profile (never the pe
 | Area | What the tests prove |
 | --- | --- |
 | Acceptance | Create a Space, snapshot, click, type, navigate, take over, give back, pause, stop, hand-off; 10,000+ human clicks during a typing burst land nowhere while all agent keys land |
+| Spaces and control | Two Agents stay in their own Spaces, new windows stay in the background, take over, give back and stop, badge and shortcut, close Space |
 | Input | Navigation during input, human input racing agent clicks, blocked input, input deadlines, drags |
 | Selectors and iframes | Search order, refs across snapshots, cross-site frames, shadow roots, `text=` rules |
 | Results | Receipts: requests, modals, same-document navigation, url/title only when changed, waitForText |
 | CDP scope | Deny-list and site scope with real Chrome; isolated profile shares nothing |
 | Files | Upload, downloads, popups, local-file refusal |
 | UI | Overview (incl. theme), dock persistence and tuck, agent field, hand-off notifications, side panel, close Space |
+| Scripts, traces and debugger | `browser_run` stops on takeover, lost broker and closed Space; trace files; breakpoints |
 | Reports and recordings | Report export, recording start/stop/restart, HTML export, ffmpeg export when present |
 | Recovery | Spaces restored after service worker restart, extension reload and Chrome restart; reclaim proofs |
 | Emulation and screenshots | Device emulation lift and re-apply, HiDPI capture scale, screenshot settle, preview capture |
 | Release | A built release installs, starts and reports ready |
 | Platform | GNOME focus guard (needs a Wayland session), other extensions’ frames removed |
+| Test tools | The harness, both benchmark runners |
 
 ### CI (GitHub Actions)
 
