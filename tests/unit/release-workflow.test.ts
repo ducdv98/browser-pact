@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
@@ -33,11 +33,17 @@ test('release builds are reproducible and the manifest covers the standalone run
   } = await import(tarModule);
   const build = (outputDir: string) => buildRelease({ outputDir, tag: `v${VERSION}` });
   const first = await build(releaseDirectory(t));
+  // A file that an earlier build left behind must not get into the release.
+  const leftover = join(repo, 'dist/extension/leftover-of-test.js');
+  mkdirSync(dirname(leftover), { recursive: true });
+  writeFileSync(leftover, '');
+  t.after(() => rmSync(leftover, { force: true }));
   const second = await build(releaseDirectory(t));
   assert.equal(basename(first.tarballPath), assetName(VERSION));
   assert.equal(basename(second.tarballPath), assetName(VERSION));
   const bytes = readFileSync(first.tarballPath);
-  assert.deepEqual(readFileSync(second.tarballPath), bytes);
+  // Not deepEqual: its report of two different tarballs takes minutes.
+  assert.ok(readFileSync(second.tarballPath).equals(bytes), 'both builds give the same bytes');
   const entries = await readTar(bytes);
   const files = new Map(entries.filter((entry) => entry.type === 'file').map((entry) => [entry.path, entry.bytes!]));
   for (const path of ['broker.mjs', 'mcp/server.mjs', 'mcp/run-worker.mjs', 'mcp/recording-player.html',
@@ -69,19 +75,19 @@ test('the release carries the licence of every library in its bundles, and still
   const bundled = new Set<string>();
   for (const [path, bytes] of files) {
     if (!/\.m?js$/.test(path)) continue;
-    for (const [, name] of bytes.toString().matchAll(/^\s*\/\/ (?:\S*\/)?node_modules\/((?:@[^/\s]+\/)?[^/\s]+)\//gm)) bundled.add(name);
+    for (const [, directory] of bytes.toString().matchAll(/^\s*\/\/ (\S*\bnode_modules\/(?:@[^/\s]+\/)?[^/\s]+)\//gm)) bundled.add(directory);
   }
-  assert.ok(bundled.has('zod') && bundled.has('@sigstore/verify'), 'the bundles name their libraries');
+  assert.ok(bundled.has('node_modules/zod') && bundled.has('node_modules/@sigstore/verify'), 'the bundles name their libraries');
   const notices = files.get('THIRD-PARTY-NOTICES.txt')?.toString();
   assert.ok(notices, 'the release holds the notices');
-  const sections = new Map(notices.split(/^={80}\n/m).slice(1).map((section) => [section.slice(0, section.indexOf(' ')), section]));
-  assert.deepEqual([...sections.keys()].sort(), [...bundled].sort());
-  for (const [name, section] of sections) {
-    const info = JSON.parse(readFileSync(join(repo, 'node_modules', name, 'package.json'), 'utf8'));
-    assert.ok(section.startsWith(`${name} ${info.version}\nLicence: ${info.license}\n`), name);
-    assert.match(section, /Copyright/, name);
-  }
-  assert.ok(sections.get('zod')!.includes(readFileSync(join(repo, 'node_modules/zod/LICENSE'), 'utf8').trim()));
+  const expected = [...bundled].map((directory) => {
+    const { name, version, license } = JSON.parse(readFileSync(join(repo, directory, 'package.json'), 'utf8'));
+    return `${name} ${version}\nLicence: ${license}`;
+  });
+  const sections = notices.split(/^={80}\n/m).slice(1);
+  assert.deepEqual(sections.map((section) => section.split('\n', 2).join('\n')).sort(), expected.sort());
+  for (const section of sections) assert.match(section, /Copyright/, section.slice(0, 80));
+  assert.ok(notices.includes(readFileSync(join(repo, 'node_modules/zod/LICENSE'), 'utf8').trim()));
 
   const { home, hostDir, checkout, userHome } = installFolders(t);
   const result = await runInstall(['--home', home, '--host-dir', hostDir, '--browser', 'chrome'], {
@@ -91,17 +97,18 @@ test('the release carries the licence of every library in its bundles, and still
   assert.equal(readFileSync(join(home, 'current/THIRD-PARTY-NOTICES.txt'), 'utf8'), notices);
 });
 
-const mitText = 'Copyright (c) 2026 Fixture\n\nPermission is hereby granted, free of charge, to any person\n';
+const mitText = readFileSync(join(repo, 'LICENSE'), 'utf8');
+const bsdTwoClauseText = 'Redistribution and use in source and binary forms\nEVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.\n';
 
 /** Notices for libraries in a temporary folder. Each key is a library folder, with its package.json and other files. */
-async function fixtureNotices(t: TestContext, libraries: Record<string, { info: object; files?: Record<string, string>; bytes?: number }>) {
+async function fixtureNotices(t: TestContext, libraries: Record<string, { info: object; files?: Record<string, string>; source?: string; bytes?: number }>) {
   const { licenceNotices }: {
     licenceNotices(root: string, metafiles: { outputs: Record<string, { inputs: Record<string, { bytesInOutput: number }> }> }[]): Promise<string>;
   } = await import(noticesModule);
   const root = releaseDirectory(t);
   const inputs: Record<string, { bytesInOutput: number }> = { 'broker/broker.ts': { bytesInOutput: 10 } };
-  for (const [path, { info, files = {}, bytes = 10 }] of Object.entries(libraries)) {
-    for (const [file, text] of Object.entries({ 'package.json': JSON.stringify(info), ...files })) {
+  for (const [path, { info, files = {}, source = '', bytes = 10 }] of Object.entries(libraries)) {
+    for (const [file, text] of Object.entries({ 'package.json': JSON.stringify(info), 'dist/index.js': source, ...files })) {
       mkdirSync(dirname(join(root, path, file)), { recursive: true });
       writeFileSync(join(root, path, file), text);
     }
@@ -122,6 +129,22 @@ test('the notices hold licence and notice files of what was bundled, also of a n
   assert.doesNotMatch(text, /unused|@a\/two/);
 });
 
+test('the notices name the copyright holders and adapted code of the bundled source files', async (t) => {
+  const source = '/*\nCopyright 2025 Another Holder.\n*/\n// Adapted from elsewhere (MIT).\nconst text = 1; // plain\n';
+  const text = await fixtureNotices(t, {
+    'node_modules/one': { info: { name: 'one', version: '1.0.0', license: 'MIT' }, files: { LICENSE: mitText }, source },
+  });
+  assert.match(text, /^Adapted from elsewhere \(MIT\)\.\nCopyright 2025 Another Holder\.$/m);
+  assert.doesNotMatch(text, /plain/);
+});
+
+test('the build refuses a bundled file from outside the project', async () => {
+  const { licenceNotices } = await import('../../scripts/licence-notices.ts');
+  await assert.rejects(licenceNotices(repo, [{ outputs: { 'out.js': {
+    bytes: 1, imports: [], exports: [], inputs: { '../linked/index.js': { bytesInOutput: 1 } },
+  } } }]), /linked\/index\.js is outside/);
+});
+
 test('a library without its own licence file takes it only from a bundled library of the same repository and licence', async (t) => {
   const repository = { type: 'git', url: 'git+https://example.com/shared.git' };
   const sibling = { info: { name: 'sibling', version: '1.0.0', license: 'MIT', repository }, files: { LICENSE: mitText } };
@@ -134,6 +157,9 @@ test('a library without its own licence file takes it only from a bundled librar
       'node_modules/bare': { info: { ...bare, ...change } }, 'node_modules/sibling': sibling,
     }), /bare 1\.0\.0.*licence text/);
   }
+  await assert.rejects(fixtureNotices(t, {
+    'node_modules/bare': { info: bare, files: { LICENSE: '' } }, 'node_modules/sibling': sibling,
+  }), /bare 1\.0\.0.*licence text/, 'an empty licence file is not a missing one');
 });
 
 test('the build refuses a bundled library without a licence text or with a licence that is not allowed', async (t) => {
@@ -142,6 +168,9 @@ test('the build refuses a bundled library without a licence text or with a licen
     [{ license: 'MIT' }, { NOTICE: 'Made by Fixture' }, /licence text/],
     [{ license: 'MIT' }, { LICENSE: '' }, /licence text/],
     [{ license: 'MIT' }, { LICENSE: 'See the website.' }, /licence text/],
+    [{ license: 'MIT' }, { LICENSE: 'Permission is hereby granted, free of charge' }, /licence text/],
+    [{ license: 'MIT' }, { NOTICE: mitText }, /licence text/],
+    [{ license: 'BSD-3-Clause' }, { LICENSE: bsdTwoClauseText }, /licence text/],
     [{ license: 'GPL-3.0' }, { LICENSE: mitText }, /GPL-3\.0.*not allowed/],
     [{}, { LICENSE: mitText }, /not allowed/],
   ] as [object, Record<string, string>, RegExp][]) {

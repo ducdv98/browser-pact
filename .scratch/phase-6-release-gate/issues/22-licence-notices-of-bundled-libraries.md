@@ -15,7 +15,8 @@
 ## Evidence
 
 - `tests/unit/release-workflow.test.ts` builds the tarball and compares the libraries in `THIRD-PARTY-NOTICES.txt` with those named in the bundles themselves (the bundler writes the path of each source file above its code). The same test passes the tarball through the updater's `verifyRelease` with a fixture signature, installs it, and reads the notices from the installed version. It failed before the build was changed.
-- Three more tests there cover nested versions, `NOTICE` files, a library without a licence file, and the refusals: no text, an empty or unrelated text, a licence that is not allowed, and none named.
+- More tests there cover nested versions, `NOTICE` files, copyright lines in source files, a library without a licence file, and the refusals: no text, an empty, incomplete or unrelated text, a licence that is not allowed or not named, and a file from outside the project.
+- The release now builds the extension in a fresh folder. Before, a file that an earlier build left in `dist/extension` got into the tarball; the reproducibility test covers it.
 - The build itself was seen to fail, in a copy, with the licence file of `ajv` removed, and with a GPL library imported only by the extension panel. The extension bundles no library today, but its bundles are checked too.
 - **An installed version can update to a release with the new file.** The code of tag v0.0.2 ran its own updater against a tarball built from this change with version 0.0.3. It downloaded, verified, switched and confirmed, and the notices were in `current/`. The signature and GitHub were the fixtures of the unit tests; the archive, manifest and file checks were real. The updater needs no list of known names: every file must be in the manifest, and the manifest lists the new one.
 - Reproducible: the existing test that builds twice and compares the bytes passes. `tests/e2e/release-smoke.test.ts` passes in Chromium on Linux arm64.
@@ -25,5 +26,10 @@
 
 - **`@sigstore/verify` 4.1.5 is published without a licence file.** Its text comes from `@sigstore/bundle`, a bundled library that names the same repository and the same licence, and the notices say so. Alternatives: keep a copy of the text in this repository, or fail the build, which would block every release. Why: no list kept by hand, and any other library without a text still fails the build. Undo: remove the sibling lookup in `scripts/licence-notices.ts`.
 - **Allowed licences: MIT, ISC, BSD-3-Clause and Apache-2.0**, the four in use today. Undo: edit the list in `scripts/licence-notices.ts`.
+- **Copyright lines and named licences in the comments of bundled source files are added** ("Named in its source files"), because the bundler drops comments. Alternative: only the licence files. Why: the text borrowed for `@sigstore/verify` names 2023, its own files also 2025 and 2026. Undo: remove `creditLines`.
 - **Only libraries whose code is in a bundle are listed**, not all installed packages. Undo: drop the `bytesInOutput` condition.
 - **No new dependency**: the bundler's own report and the packages' own files are enough.
+
+## Left for the owner
+
+- zod says in two comments that it adapted code from valibot (MIT) and from a public gist (Apache-2.0), but does not ship their licence texts. The notices pass on both comments, not the texts, because no installed package has them. Decide whether that is enough.

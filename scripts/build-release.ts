@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { crc32, deflateRawSync } from 'node:zlib';
@@ -61,9 +62,18 @@ export async function buildRelease(options: { outputDir: string; tag: string }) 
   if (options.tag !== `v${VERSION}` || packageInfo.version !== VERSION) {
     throw new Error(`Tag ${options.tag} does not match release version ${VERSION}.`);
   }
-  const metafiles: Metafile[] = [await buildExtension()];
-
   const files = new Map<string, Buffer>();
+  const metafiles: Metafile[] = [];
+  // A fresh folder, so that nothing left in dist by an earlier build gets into the release.
+  const extensionDirectory = await mkdtemp(join(tmpdir(), 'bp-extension-'));
+  try {
+    metafiles.push(await buildExtension(extensionDirectory));
+    for (const path of await listFiles(extensionDirectory)) {
+      files.set(`extension/${path}`, await readFile(join(extensionDirectory, path)));
+    }
+  } finally {
+    await rm(extensionDirectory, { recursive: true, force: true });
+  }
   const bundled = async (entry: string, path: string) => {
     const result = await build({
       absWorkingDir: root,
@@ -88,10 +98,6 @@ export async function buildRelease(options: { outputDir: string; tag: string }) 
   files.set(NOTICES_FILE, Buffer.from(await licenceNotices(root, metafiles)));
   files.set('mcp/run-child.sh', await readFile(join(root, 'mcp/run-child.sh')));
   files.set('mcp/recording-player.html', await readFile(join(root, 'mcp/recording-player.html')));
-  const extensionDirectory = join(root, 'dist/extension');
-  for (const path of await listFiles(extensionDirectory)) {
-    files.set(`extension/${path}`, await readFile(join(extensionDirectory, path)));
-  }
 
   const hashes: Record<string, string> = {};
   for (const path of [...files.keys()].sort()) hashes[path] = createHash('sha256').update(files.get(path)!).digest('hex');
