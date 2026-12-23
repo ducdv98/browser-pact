@@ -138,7 +138,9 @@ test('a page that answers only after the deadline gets its shield back', async (
     brokerError(await batch([keyStep('keyDown', 'a'), keyStep('keyUp', 'a')], 500), 'TIMEOUT');
     await page.evaluate('1');
     await delay(200);
-    assert.doesNotMatch(await blocker(), /hidden/, 'The shield should be back');
+    const attributes = await blocker();
+    assert.match(attributes, /blocker/);
+    assert.doesNotMatch(attributes, /hidden/, 'The shield should be back');
   });
 });
 
@@ -171,5 +173,24 @@ test('an action that ends right after its native drop does not leave the button 
     await waitFor(() => worker.evaluate<string[]>('sent'), (sent) => sent.at(-1) === 'mouseReleased',
       'The button should be released');
     assert.equal(await page.evaluate("document.querySelector('#native').matches(':active')"), false);
+  });
+});
+
+test('the native gate opens again when Chrome never answered the command that closed it', async () => {
+  await withHarness({}, async (harness) => {
+    const { batch, tabId } = await openBrokerPage(harness, 'Lost close', `${harness.urls.main}/input.html`);
+    const worker = await extensionWorker(harness);
+    await worker.evaluate(`{
+      globalThis.gate = [];
+      const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+      chrome.debugger.sendCommand = async (target, method, params) => {
+        const result = await send(target, method, params);
+        if (target.tabId !== ${tabId} || method !== 'Input.setIgnoreInputEvents') return result;
+        gate.push(params.ignore);
+        return gate.length === 1 ? new Promise(() => {}) : result;
+      };
+    }`);
+    void batch([keyStep('keyDown', 'a')], 500).catch(() => undefined);
+    await waitFor(() => worker.evaluate<boolean[]>('gate'), (gate) => gate.length > 1 && gate.at(-1) === false, 'The gate should open again');
   });
 });

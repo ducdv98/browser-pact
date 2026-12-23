@@ -103,7 +103,7 @@ export class InputGate {
     /** Every document that was asked to make its shield inert, also if it has not answered. */
     const touched = new Map<Frame['document'], Frame>();
     const inert = new Set<Frame['document']>();
-    const state: Held & { dragData?: JsonObject; kind: 'pointer' | 'html5'; dropped?: boolean; typedIn?: Frame } = { kind: 'pointer' };
+    const state: Held & { dragData?: JsonObject; kind: 'pointer' | 'html5'; dropped?: boolean; typedIn: Map<number, Frame['document']> } = { kind: 'pointer', typedIn: new Map() };
     let attachment: object | undefined;
     const secret = crypto.randomUUID();
     const dragging = steps.some((step) => step.drag);
@@ -190,7 +190,7 @@ export class InputGate {
       // Set first: Chrome can still carry out a command whose answer the action did not wait for.
       gateClosed = true;
       await command('Input.setIgnoreInputEvents', { ignore: true });
-      attachment = this.sessions.attachment(tab);
+      attachment ??= this.sessions.attachment(tab);
       const kept = this.held.get(tab);
       if (kept && kept.attachment === attachment) {
         const present = ({ frame }: HeldDestination) => this.channel.frame(tabId, frame.frameId).document === frame.document;
@@ -227,14 +227,15 @@ export class InputGate {
         const destination = await destinationFor(step);
         const { frame } = destination;
         if (!destination.points.length) {
-          if (state.typedIn?.frameId === frame.frameId && state.typedIn.document !== frame.document) {
+          if ((state.typedIn.get(frame.frameId) ?? frame.document) !== frame.document) {
             throw failure('PAGE_NAVIGATED', 'The frame with the focus navigated during the input.');
           }
-          state.typedIn = frame;
+          state.typedIn.set(frame.frameId, frame.document);
         }
-        if (destination.crossOrigin && ((dragging && isPress(step)) || step.method === 'Input.dispatchDragEvent')) await this.refuseCrossSite(command, step.params);
         // Frames between the top document and the destination must not cover it; only the destination gets a permit.
         for (const each of [...destination.path, ...destination.under?.path ?? []]) await arm(each);
+        // Only now does no shield on the way cover a cross-site frame from Chrome's own hit test.
+        if (destination.crossOrigin && ((dragging && isPress(step)) || step.method === 'Input.dispatchDragEvent')) await this.refuseCrossSite(command, step.params);
         if (step.focus?.check) {
           const check = await ask<{ ok: boolean; description: string }>(frame, { type: 'gate-check' });
           if (!check.ok) {
@@ -258,6 +259,7 @@ export class InputGate {
           if (!permitHasTime(installedAt + permit.lifetimeMs, performance.now())) {
             throw failure('TIMEOUT', 'The input permit expired before the step was sent.');
           }
+          if (isPress(step)) await focusClient.activateBeforePress(space.windowId);
           requireControl();
           nativeOpen = true;
           try {
@@ -269,10 +271,7 @@ export class InputGate {
             }
             if (!sendingAgain) progress.dispatched += 1;
             sendingAgain = false;
-            if (isPress(step)) {
-              await focusClient.activateBeforePress(space.windowId);
-              this.channel.takeHumanButton(tabId);
-            }
+            if (isPress(step)) this.channel.takeHumanButton(tabId);
             // The page judges an event by when Chrome took it, so a step cannot bring a time of its own.
             const { timestamp: _timestamp, ...params } = step.params;
             this.hold(state, step, destination);
@@ -349,11 +348,12 @@ export class InputGate {
       clearTimeout(timer);
       chrome.webNavigation.onCommitted.removeListener(onCommitted);
       chrome.debugger.onEvent.removeListener(onDebugger);
+      // Chrome can have closed the gate although its answer never came.
+      attachment ??= this.sessions.attachment(tab);
       progress.expired = deadline.expired;
-      if (failureError !== undefined || !inputOutcome(progress).ok) {
-        // An action that ends early leaves nothing held. One that sent nothing changes nothing.
-        if (progress.dispatched) await this.letGo(state, undo);
-      }
+      const failed = failureError !== undefined || !inputOutcome(progress).ok;
+      // An action that ends early, or a drag that a dialog cut short, leaves nothing held. One that sent nothing changes nothing.
+      if (progress.dispatched && (failed || dragging)) await bounded(this.letGo(state, undo), dialogOpen ? 100 : 2_500);
       // A page that navigated or a Person who took over ends the attachment or the document, and what was held with it.
       const { last, pressed, touch } = state;
       if (pressed || touch) this.held.set(tab, { last, pressed, touch, attachment });
@@ -406,13 +406,13 @@ export class InputGate {
     const send = (method: string, params: JsonObject) => undo(method, params, own).catch(() => undefined);
     const cancelled = dragData && !state.dropped;
     if (!(last && (pressed || cancelled)) && !touch) return;
+    state.pressed = undefined;
+    state.touch = undefined;
     await send('Input.setIgnoreInputEvents', { ignore: false });
     if (last && cancelled) await send('Input.dispatchDragEvent', { type: 'dragCancel', ...last, data: dragData });
     if (last && pressed) await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...last, button: pressed.button, buttons: 0, clickCount: 1 });
     if (touch) await send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
     await send('Input.setIgnoreInputEvents', { ignore: true });
-    state.pressed = undefined;
-    state.touch = undefined;
   }
 
   /** Drag events cannot reach a frame that another process draws, so such a drag would end halfway. */
@@ -460,7 +460,7 @@ export class InputGate {
       case 'Input.dispatchKeyEvent': return { lifetimeMs: PERMIT_LIFETIME_MS, kind: 'key', press: params.type === 'keyUp' ? 'up' : 'down', key: typeof params.key === 'string' ? params.key : undefined };
       case 'Input.insertText':
       case 'Input.imeSetComposition': return { lifetimeMs: PERMIT_LIFETIME_MS, kind: 'text' };
-      case 'Input.dispatchTouchEvent': return { ...base, kind: 'touch', touches: points };
+      case 'Input.dispatchTouchEvent': return { ...base, kind: 'touch', touches: points, phase: String(params.type).toLowerCase() };
       case 'Input.synthesizeTapGesture':
       case 'Input.emulateTouchFromMouseEvent': return { ...base, kind: 'touch' };
       case 'Input.synthesizeScrollGesture': return { ...base, kind: params.gestureSourceType === 'touch' ? 'touch' : 'wheel' };
@@ -498,9 +498,11 @@ export class InputGate {
     if (start) {
       for (const box of start.chain) points = points.map((point) => toFramePoint(point, box, true) ?? point);
       const destination = { frame: start.frame, points, chain: start.chain, interactive: true, path: start.path };
-      if (owner === 'touch' || this.channel.frameIds(tabId).length < 2) return destination;
+      if (this.channel.frameIds(tabId).length < 2 || !pointsOf(step).length) return destination;
       const under = await this.route(tab, step, {}, ask, deadline, signal);
-      return under.frame.document === destination.frame.document ? destination : { ...destination, under };
+      // The frame may have moved since.
+      if (under.frame.document === destination.frame.document) return under;
+      return owner === 'touch' ? destination : { ...destination, under };
     }
     let crossOrigin = false;
     for (let depth = 0; depth < MAX_FRAME_DEPTH; depth += 1) {

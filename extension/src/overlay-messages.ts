@@ -18,6 +18,8 @@ export interface Permit {
   button?: number;
   /** Where the fingers of a touch step are. */
   touches?: { x: number; y: number }[];
+  /** The one touch event type that a raw touch step makes. */
+  phase?: string;
   /** The secret carried by agent drag events. */
   secret?: string;
 }

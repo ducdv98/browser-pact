@@ -149,6 +149,23 @@ test('Cancel on Chrome’s debugging bar takes over the Space', async (t) => {
   assert.equal(space.summary.owner, agent.agentKey);
 });
 
+test('cleanup of the input gate never uses a later debugger attachment', async (t) => {
+  const { registry, tab, space, calls } = fixture(t);
+  const sessions = new DebuggerSessions(registry);
+  const { signal } = space.commands;
+  const reopen = (attachment: object | undefined) =>
+    sessions.undoGate(tab, attachment, 'Input.setIgnoreInputEvents', { ignore: false }, signal);
+  await sessions.gate(tab, 'Input.setIgnoreInputEvents', { ignore: true }, signal);
+  const first = sessions.attachment(tab);
+  await sessions.detach(tab.tabId, failure('DEBUGGER_DETACHED', 'The debugger went away.'));
+  await sessions.gate(tab, 'Input.setIgnoreInputEvents', { ignore: true }, signal);
+  calls.length = 0;
+  await reopen(first);
+  assert.deepEqual(calls, []);
+  await reopen(sessions.attachment(tab));
+  assert.deepEqual(calls, ['Input.setIgnoreInputEvents']);
+});
+
 test('a paused local navigation aborts the command and denies the request before blanking or detaching', async (t) => {
   const { registry, tab, debuggerApi, webNavigation, calls, events } = fixture(t);
   const sessions = new DebuggerSessions(registry);

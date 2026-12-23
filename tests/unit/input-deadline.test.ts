@@ -30,6 +30,7 @@ test('the input outcome depends on dispatch and confirmation, including late gat
     assert.equal(result.ok, false);
     assert.equal(result.error.code, code);
     if (code !== 'TIMEOUT') assert.equal(result.error.data.dispatched, dispatched);
+    if (code === 'TIMEOUT') assert.match(result.error.message, /safe to retry/i);
     if (code === 'INPUT_INTERRUPTED') assert.match(result.error.message, /check.*page.*retry/i);
   }
   assert.deepEqual(inputOutcome({ dispatched: 3, confirmed: 3, total: 3, expired: true }), { ok: true });

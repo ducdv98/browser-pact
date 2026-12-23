@@ -193,7 +193,7 @@ test('matches out-of-order replies by request id and delivers broker events', as
   ]);
 });
 
-test('allows the pause timeout reply to arrive after the ordinary Broker deadline', async (t) => {
+for (const op of ['tabs.list', 'input.batch'] as const) test(`allows the pause timeout reply to ${op} to arrive after the ordinary Broker deadline`, async (t) => {
   const { firstConnection, request } = await fixture(t);
   const initial = request();
   const socket = await firstConnection;
@@ -202,7 +202,7 @@ test('allows the pause timeout reply to arrive after the ordinary Broker deadlin
   await initial;
 
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const queued = request('tabs.list', { spaceId: 17 });
+  const queued = op === 'tabs.list' ? request(op, { spaceId: 17 }) : request(op, { tabId: 41, steps: [] });
   const wire = await socket.receive('req');
   t.mock.timers.tick(120_001);
   socket.send({

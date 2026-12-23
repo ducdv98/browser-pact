@@ -192,12 +192,17 @@ test('raw touches and held buttons stay with the frame they started in, one comm
     assert.deepEqual(await child.evaluate("seen.filter((type) => type.startsWith('touch'))"),
       ['touchstart', 'touchmove', 'touchmove', 'touchend']);
     assert.deepEqual(await page.evaluate('seen'), []);
+    const frameAt = await page.evaluate<{ x: number; y: number }>("(({ x, y }) => ({ x, y }))(document.querySelector('iframe').getBoundingClientRect())");
+    const button = await center(child, 'button');
+    // A touch that does not move is a tap, which clicks.
+    await touch('touchStart', { x: frameAt.x + button.x, y: frameAt.y + button.y });
+    await touch('touchEnd');
+    await waitFor(() => child.evaluate("document.querySelector('output').value"), (value) => value === 'touch-child activated', 'The tap should click');
 
     // Chrome itself chooses which of the two documents gets the release. It must arrive there, once.
     const mouse = (type: string, at: { x: number; y: number }, buttons: number) =>
       action('cdp', { method: 'Input.dispatchMouseEvent', params: { type, ...at, button: 'left', buttons, clickCount: 1 } });
     const events = "seen.splice(0).filter((type) => type.startsWith('mouse'))";
-    const frameAt = await page.evaluate<{ x: number; y: number }>("(({ x, y }) => ({ x, y }))(document.querySelector('iframe').getBoundingClientRect())");
     await child.evaluate("void (document.querySelector('input').value = 'some text to select')");
     for (const selector of ['button', 'input']) {
       await page.evaluate(events);

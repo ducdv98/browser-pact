@@ -21,8 +21,14 @@ const SINGLE_TYPES = new Set(['pointerdown', 'mousedown', 'pointerup', 'mouseup'
 const DRAG_TYPES = new Set(['dragstart', 'dragenter', 'dragover', 'dragleave', 'drop']);
 const TOLERANCE = 1.5;
 /** Event times and the clock are rounded, each in its own way. */
-const CLOCK_MS = 1;
+const CLOCK_MS = 0.2;
 const DRAG_MARK = 'application/x-browser-pact-drag';
+
+/** Whether a finger made this pointer, mouse or click event, and not a mouse. */
+function fromTouch(event: MouseEvent) {
+  if (event instanceof PointerEvent) return event.pointerType === 'touch';
+  return (event as MouseEvent & { sourceCapabilities?: { firesTouchEvents: boolean } }).sourceCapabilities?.firesTouchEvents === true;
+}
 
 function describe(target: EventTarget | null) {
   return target instanceof Element ? describeElement(target) : '';
@@ -101,7 +107,7 @@ export function createGate(options: {
   function matches(event: Event, active: Permit) {
     if (MOUSE_TYPES.has(event.type) && event instanceof MouseEvent) {
       // A tap also makes pointer, mouse and click events.
-      if (active.kind === 'touch') return touches([event], active);
+      if (active.kind === 'touch') return fromTouch(event) && touches([event], active);
       if ((active.kind !== 'mouse' && active.kind !== 'drag') || !near(event.clientX, active.x) || !near(event.clientY, active.y)) return false;
       if (!BUTTON_TYPES.down.has(event.type) && !BUTTON_TYPES.up.has(event.type)) return true;
       return (active.press === 'down' || active.press === 'up') && BUTTON_TYPES[active.press].has(event.type)
@@ -116,7 +122,7 @@ export function createGate(options: {
     }
     if (event.type === 'beforeinput') return active.kind === 'text' || active.kind === 'key';
     if (TOUCH_TYPES.has(event.type) && event instanceof TouchEvent) {
-      return active.kind === 'touch' && touches(Array.from(event.changedTouches), active);
+      return active.kind === 'touch' && (active.phase === undefined || active.phase === event.type) && touches(Array.from(event.changedTouches), active);
     }
     return false;
   }
@@ -145,7 +151,7 @@ export function createGate(options: {
     if (matches(event, permit)) return true;
     if (!(event instanceof MouseEvent)) return false;
     if (permit.kind === 'key') return event.type === 'click' && event.detail === 0;
-    return permit.kind === 'touch' && near(event.clientX, permit.x) && near(event.clientY, permit.y);
+    return false;
   }
 
   /** Called for every trusted input event the shield sees. Returns true when the event is admitted. */

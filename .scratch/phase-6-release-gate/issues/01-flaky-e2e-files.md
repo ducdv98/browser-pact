@@ -26,7 +26,7 @@
 
 - The overlay only removes an iframe whose `src` names another extension. A frame that goes there later stays, and Chrome then refuses the debugger until it leaves.
 - `browser_scroll` takes about 580 ms locally. It took 350 ms before it waited for drawn frames and moved the pointer first.
-- A permit has an end but no start: a Person's matching event that Chrome took before the permit, and that a busy page handles during it, is let through. It was so before this ticket.
+- A permit had an end but no start: a Person's matching event that Chrome took before the permit, and that a busy page handles during it, was let through. Fixed in ticket 03.
 - The harness starts Chrome with `--allow-pre-commit-input`, so no e2e test shows that Chrome drops a Person's click before a page's first commit.
 - Take over in the middle of an action attached the debugger again, and it stayed while the Person was in control. Found in review of the wheel fix; fixed with a test in `take-over`.
 - When the Person clicked the Dock while the Agent typed, the press took the focus off the field, so the Agent's next key went to the Dock and the Agent got `INPUT_BLOCKED` (a dialog is probably open) instead of `USER_IN_CONTROL`. Product defect, fixed with a test in `take-over`: a press on the Dock no longer moves the focus. The test failed 3 times of 3 before.
@@ -36,6 +36,6 @@
   - Cleanup of an action that Take over ended could open the native gate during the next action, after Give back. The next one now waits for it, and an ended action no longer waits out a step's delay or an answer that Chrome never gives (`take-over`).
   - Checked and not a defect: a refused detach does not leave the Person's input blocked. When another extension's frame arrives, Chrome ends the debugger session itself, and that opens the native gate; seen with a real frame.
   - A frame that stopped answering after a wheel kept the native gate open for about 3.7 s. It is now at most 0.9 s for each document (`results`).
-- Found in the same review, older than these commits, not fixed:
+- Found in the same review, older than these commits, fixed in ticket 03:
   - When Chrome never answers a mouse press that was sent, the Agent gets a bare `TIMEOUT` from the Space's queue, not `INPUT_INTERRUPTED` with the dispatched count.
   - If the action ends right after a native drop, the held button may not be released.
