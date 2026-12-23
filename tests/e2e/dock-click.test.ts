@@ -179,6 +179,56 @@ test('one click works on the Dock right after a click on the page', async () => 
   });
 });
 
+for (const pointer of ['nothing', 'hover', 'click'] as const) {
+  test(`a mouse that rests on the Dock presses it without a new move after the Agent's ${pointer}`, async () => {
+    await withHarness({}, async (harness) => {
+      const opened = await openDockPage(harness);
+      const { page, call, point, control } = opened;
+      await page.moveMouse(away);
+      toolResult(await call('click', { target: '#editor' }));
+      for (let time = 0; time < 5; time++) {
+        const button = await point('Pause');
+        await page.approach(button);
+        await delay(200);
+        if (pointer !== 'nothing') toolResult(await call(pointer, { target: pointer === 'click' ? '#editor' : '#agent' }));
+        await delay(200);
+        await page.evaluate('observed.keys.length = 0');
+        const action = call('type', { text, slowly: true });
+        await typing(opened);
+        void page.pressMouse(button);
+        await delay(80);
+        void page.releaseMouse(button);
+        await waitFor(control, (value) => value === 'AGENT_PAUSED', `Press ${time + 1}`);
+        await action;
+        await page.clickOnce(await point('Resume'));
+        await waitFor(control, (value) => value === 'AGENT_CONTROL', 'Resume');
+        await page.moveMouse(away);
+      }
+    });
+  });
+}
+
+test("the Person's mouse is noticed on the Dock where the Agent's pointer was last", async () => {
+  await withHarness({}, async (harness) => {
+    const opened = await openDockPage(harness);
+    const { page, call, point, control } = opened;
+    const button = await point('Pause');
+    const target = `${Math.round(button.x)},${Math.round(button.y)}`;
+    toolResult(await call('hover', { target }));
+    const [x, y] = target.split(',').map(Number);
+    await page.approach({ x, y });
+    await delay(200);
+    await page.evaluate('observed.keys.length = 0');
+    const action = call('type', slowly());
+    await typing(opened);
+    void page.pressMouse({ x, y });
+    await delay(80);
+    void page.releaseMouse({ x, y });
+    await waitFor(control, (value) => value === 'AGENT_PAUSED', 'The press');
+    await action;
+  });
+});
+
 test('one click works on a Dock over a modal dialog, and only the mouse on it holds the gate open', async () => {
   await withHarness({}, async (harness) => {
     const opened = await openDockPage(harness);

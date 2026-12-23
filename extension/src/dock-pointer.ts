@@ -3,6 +3,7 @@ import type { AgentPoint, DockPointer } from './overlay-messages.ts';
 interface Point { x: number; y: number }
 
 const TOLERANCE = 1.5;
+const BOUNDARY = /^(pointer|mouse)(over|out|enter|leave)$/;
 
 /**
  * Follows the Person's mouse over the Dock, so that the worker keeps Chrome's input gate open for it while an action
@@ -17,6 +18,8 @@ export function createDockPointer(options: {
   report: (pointer: DockPointer) => void;
 }) {
   let last: Point | undefined;
+  /** When the Person's mouse was seen last (ms since 1970). */
+  let lastAt = 0;
   let agent: Point | undefined;
   let over = false;
   let pressed: Element | null = null;
@@ -29,8 +32,12 @@ export function createDockPointer(options: {
     options.report(now);
   }
 
-  function atAgentPoint(event: Event) {
-    return agent !== undefined && event instanceof MouseEvent
+  /**
+   * Whether the event is at the place of the Agent's pointer and can be its. Chrome also sends an event for what comes
+   * or goes under the pointer where it was last, long after the Agent's action. Other events are the Person's then.
+   */
+  function atAgentPoint(event: Event, acting: boolean) {
+    return agent !== undefined && event instanceof MouseEvent && (acting || BOUNDARY.test(event.type))
       && Math.abs(event.clientX - agent.x) <= TOLERANCE && Math.abs(event.clientY - agent.y) <= TOLERANCE;
   }
 
@@ -43,10 +50,11 @@ export function createDockPointer(options: {
   return {
     refresh,
     atAgentPoint,
-    /** The Agent's pointer is going there, or its action has ended. */
-    setAgentPoint(point?: AgentPoint) { agent = point; },
-    /** The mouse is in a frame of the page. */
-    leave() {
+    /** The Agent's pointer is going there. */
+    setAgentPoint(point: AgentPoint) { agent = point; },
+    /** The Person's mouse was in a frame of the page at that time. */
+    leave(at: number) {
+      if (at < lastAt) return;
       last = undefined;
       refresh();
     },
@@ -58,7 +66,10 @@ export function createDockPointer(options: {
       reported = { over: false, pressed: false };
     },
     /** Takes a trusted mouse event that is not the Agent's. */
-    track(event: MouseEvent) {
+    track(event: MouseEvent, acting: boolean) {
+      // The pointer is where the Person has it now.
+      if (event.type === 'pointermove' && !acting) agent = undefined;
+      lastAt = performance.timeOrigin + event.timeStamp;
       if (document.pointerLockElement) {
         // A locked pointer has no place of its own.
         last = undefined;

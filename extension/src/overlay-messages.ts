@@ -53,8 +53,10 @@ export interface PermitReport {
 }
 
 export type GateRequest =
-  /** `keys`: the burst sends no pointer input, so the blocker stays up. */
-  | { type: 'gate-arm'; id: number; inert: boolean; paint?: boolean; keys?: boolean }
+  /** `covered`: the blocker stays up, although the document admits the Agent's input. */
+  | { type: 'gate-arm'; id: number; inert: boolean; paint?: boolean; covered?: boolean }
+  /** Puts the blocker of an armed document up or down. The reply tells whether the page has painted since, if asked. */
+  | { type: 'gate-cover'; id: number; covered: boolean; paint: boolean }
   | { type: 'gate-hit'; id: number; x: number; y: number }
   | { type: 'gate-focus'; id: number }
   | { type: 'gate-permit'; id: number; permit: Permit }
@@ -77,10 +79,10 @@ export type OverlayQuery = GateRequest | { type: 'capture-visibility'; id: numbe
 /** The Person pressed Tab in a frame while the Agent drives; only the top frame has the Dock. */
 export type DockFocus = { type: 'dock-focus'; backward: boolean };
 
-/** The Person's mouse is in a frame, so not on the Dock. Chrome does not always tell the top document that it left. */
-export type MouseInFrame = { type: 'mouse-in-frame' };
-/** The Person's mouse moves over this document. Sent at most every 50 ms. */
-export type MouseMoved = { type: 'mouse-moved' };
+/** The Person's mouse was in a frame at that time, so not on the Dock. Chrome does not always tell the top document that it left. */
+export type MouseInFrame = { type: 'mouse-in-frame'; at: number };
+/** The Person's mouse moved over this document at that time (ms since 1970). Sent at most every 50 ms. */
+export type MouseMoved = { type: 'mouse-moved'; at: number };
 /** The Person pressed a mouse button beside the Dock while an action runs. Sent at most every 50 ms. */
 export type HumanPress = { type: 'human-press' };
 

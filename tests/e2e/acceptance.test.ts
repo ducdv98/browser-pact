@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { expectToolError, toolResult, waitFor } from './g1-tools.ts';
-import { center, openPage, snapshotRef, textBlock } from './g2-tools.ts';
+import { brokerResult, center, openBrokerPage, openPage, snapshotRef, textBlock } from './g2-tools.ts';
 import { withHarness } from './harness.ts';
 import { dockOn } from './person.ts';
 
@@ -121,5 +122,43 @@ test('a 120-event typing burst admits all 60 Agent keys and none of 10,001 Perso
     await dockOn(page).click('Take over');
     await page.click(point);
     assert.equal(await page.evaluate('observed.mouse.filter(x => x.id === "human" && x.type === "click").length'), 1);
+  });
+});
+
+test('a Person\'s clicks and keys stay off a frame that the page wrote itself, while the Agent uses its pointer', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, batch } = await openBrokerPage(harness, 'Written frame', `${harness.urls.main}/input.html`);
+    // document.open() takes the listeners of the Shield away with those of the page.
+    await page.evaluate(`{
+      window.got = [];
+      const frame = document.createElement('iframe');
+      frame.style = 'position: fixed; left: 300px; top: 50px; width: 300px; height: 200px';
+      document.body.append(frame);
+      const inner = frame.contentDocument;
+      inner.open();
+      inner.write('<input id="field" style="width: 200px; height: 100px">');
+      inner.close();
+      for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click', 'keydown']) {
+        inner.addEventListener(type, (event) => { if (event.isTrusted) got.push(type); });
+      }
+      inner.querySelector('#field').focus();
+    }`);
+    await delay(500);
+    const action = batch(Array.from({ length: 100 }, (_, step) => (
+      { method: 'Input.dispatchMouseEvent' as const, params: { type: 'mouseMoved', x: 2 + step % 2, y: 2 }, delayMs: 30 })), 20_000);
+    await delay(300);
+    const at = { x: 380, y: 100 };
+    let done = false;
+    void action.catch(() => undefined).finally(() => { done = true; });
+    for (let time = 0; time < 40; time++) {
+      const sent = [page.moveMouse({ x: at.x + time % 20, y: at.y }), page.pressMouse(at), page.releaseMouse(at),
+        page.keys({ key: '7', code: 'Digit7', text: '7', windowsVirtualKeyCode: 55 })];
+      await Promise.race([Promise.allSettled(sent), delay(100)]);
+      await delay(7);
+    }
+    assert.equal(done, false, 'The Agent should still use its pointer');
+    assert.deepEqual(await page.evaluate('got'), []);
+    brokerResult(await action);
+    assert.deepEqual(await page.evaluate('got'), []);
   });
 });

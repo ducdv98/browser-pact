@@ -103,12 +103,12 @@ function isOverDock(x: number, y: number) {
   return x >= left && x <= right && y >= top && y <= bottom && dock.element.contains(shadow.elementFromPoint(x, y));
 }
 
-function reportMouse({ clientX, clientY }: MouseEvent) {
+function reportMouse({ clientX, clientY, timeStamp }: MouseEvent) {
   // While a button is held, Chrome can send a frame the mouse that is outside it.
   const inside = clientX >= 0 && clientY >= 0 && clientX < innerWidth && clientY < innerHeight;
   if (!shield || !inside || performance.now() - mouseReportedAt < MOUSE_REPORT_MS) return;
   mouseReportedAt = performance.now();
-  send({ type: 'mouse-moved' });
+  send({ type: 'mouse-moved', at: performance.timeOrigin + timeStamp });
 }
 
 /** Chrome also sends pointerover to a resting mouse, when the shield or the page changes under it. */
@@ -135,11 +135,11 @@ function filterInput(event: Event) {
   }
   // The Dock refuses the Agent's press, and the release that Chrome gets afterwards has no permit.
   const agentClick = event instanceof PointerEvent && agentPointers.has(event.pointerId);
-  const agentPoint = gate.isAgentInput(event) || gate.wasAgentInput(event) || (dockPointer?.atAgentPoint(event) ?? false);
+  const agentPoint = gate.isAgentInput(event) || (dockPointer?.atAgentPoint(event, gate.armed) ?? false);
   const agentInput = agentPoint || agentClick;
   // The Agent and the Person share one mouse pointer, so a move after the Agent's press can be the Person's.
   if (event instanceof MouseEvent && !(event.type === 'pointermove' ? agentPoint : agentInput) && !fromTouch(event)) {
-    dockPointer?.track(event);
+    dockPointer?.track(event, gate.armed);
     if (event.type === 'pointermove') reportMouse(event);
     if (overDock) gate.notePerson(event);
     else if (event.type === 'pointerdown' && gate.armed && performance.now() - pressReportedAt > MOUSE_REPORT_MS) {
@@ -204,7 +204,11 @@ function returnFocus() {
 }
 
 if (!topFrame) window.addEventListener('focus', (event) => { if (event.target === window) returnFocus(); }, true);
-for (const type of inputEvents) window.addEventListener(type, filterInput, { capture: true, passive: false });
+/** Again does nothing, unless the page took the listeners away with document.open(). */
+function listen() {
+  for (const type of inputEvents) window.addEventListener(type, filterInput, { capture: true, passive: false });
+}
+listen();
 
 function raiseInto(parent: Element) {
   if (host.parentElement !== parent) parent.append(host);
@@ -277,6 +281,8 @@ function removeForeignFrame(frame: HTMLIFrameElement | HTMLFrameElement) {
 const observer = new MutationObserver((records) => {
   if (!state) return;
   let repair = !host.isConnected;
+  // document.open() removes the overlay with the rest of the page.
+  if (repair) listen();
   for (const record of records) {
     if (record.type === 'attributes') {
       if (record.target instanceof HTMLIFrameElement || record.target instanceof HTMLFrameElement) {
@@ -340,6 +346,8 @@ function setState(next: DockState | null) {
     host.remove();
     return;
   }
+  // The page can have written the document anew before the overlay knew that it is needed.
+  listen();
   if (entering) {
     if (dock) send({ type: 'position-get' });
     observer.observe(document, observerOptions);
@@ -405,7 +413,7 @@ function connect() {
       return;
     }
     if (message.type === 'mouse-in-frame') {
-      dockPointer?.leave();
+      dockPointer?.leave(message.at);
       return;
     }
     if (message.type === 'agent-point') {
@@ -443,7 +451,6 @@ function connect() {
     if (message.type !== 'state') {
       if (message.type === 'gate-arm' && message.inert) dock?.cancelDrag();
       if (message.type === 'gate-focus') returnFocus();
-      if (message.type === 'gate-arm' && !message.inert) dockPointer?.setAgentPoint();
       return gate.handle(message);
     }
     clearTimeout(expiry);
