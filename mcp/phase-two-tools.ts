@@ -3,11 +3,11 @@ import { ProtocolFailure } from '../shared/protocol-error.ts';
 import type { InputStep, JsonObject } from '../shared/protocol.ts';
 import type { BrokerClient } from './broker-client.ts';
 import { Blocks, json, text } from './blocks.ts';
-import { Engine, fail } from './engine.ts';
+import { CONTEXT_GONE, Engine, fail } from './engine.ts';
 import type { Resolved, TabState } from './engine.ts';
 import { chordSteps, keyDescriptor } from './keys.ts';
-import { countText, declaration, elementState, expression, fieldValue, focusDeps, focusReport, placeAfterFrames, readScroll, trackScroll, type ScrollReport, type Toggles } from './page-scripts.ts';
-import { lookAtPage, newPage, noteLate, pageReaction, REACTION_MS, settlePage, type Reaction } from './page-watch.ts';
+import { countText, declaration, elementState, expression, fieldValue, focusDeps, focusedField, focusReport, placeAfterFrames, readScroll, trackScroll, type ScrollReport, type Toggles } from './page-scripts.ts';
+import { isTimeout, lookAtPage, newPage, noteLate, pageReaction, REACTION_MS, settlePage, TOGGLE_MS, type PageReaction, type Reaction } from './page-watch.ts';
 import { tools } from './tool-schemas.ts';
 import { mergeEmulation } from './emulation.ts';
 import type { Emulation } from './emulation.ts';
@@ -27,6 +27,8 @@ function definition<Name extends (typeof tools)[number]['name']>(name: Name) {
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/** A wait for drawn frames ends in the page after 500 ms. This is for a page that has replaced its timers. */
+const FRAME_WAIT_MS = 1_500;
 const BUTTONS = { left: 1, right: 2, middle: 4 } as const;
 const clip = (value: string, max: number) => Array.from(value).slice(0, max).join('');
 
@@ -75,7 +77,13 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       && !(index <= 1 && !changed.title && line.startsWith('title: '))).join('\n');
   }
 
-  interface ActionReaction extends Reaction { objectId?: string }
+  interface ActionReaction extends Reaction {
+    /** The target in the page's own document, whose state and value the receipt gives. */
+    objectId?: string;
+    /** It had a checked, pressed, expanded or selected state before the action. */
+    toggles?: boolean;
+    readValue?: boolean;
+  }
   /** Sets on `reaction` what is known of its target. */
   type Perform = (state: TabState, reaction: ActionReaction, prepared: Promise<unknown>) => Promise<JsonObject>;
 
@@ -93,19 +101,22 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     const { tabId } = options;
     const state = await engine.ensureTab(tabId);
     const startedAt = performance.now();
-    const { navigations, sameDocument, windowOpens } = state;
-    state.navigating = false;
+    let { navigations, sameDocument } = state;
+    const { windowOpens } = state;
+    state.navigating = undefined;
     const prepared = Promise.all([
       lookAtPage(engine, state, options.waitForText)
         .catch(() => ({ url: state.lastUrl ?? '', title: state.lastTitle ?? '', modal: null, count: 0 })),
       spaceOfTab(tabId),
     ]).then((found) => {
       noteLate(engine, state, found[0].modal, found[1]?.tabs, startedAt);
+      // Whatever has happened until now, before the first input, is not the work of this action.
+      ({ navigations, sameDocument } = state);
       return found;
     });
     void prepared.catch(() => undefined);
     if (!early) await prepared;
-    const reaction: ActionReaction = { unseen: true };
+    const reaction: ActionReaction = { allowMs: REACTION_MS, fromNow: true };
     const result = await perform(state, reaction, prepared).catch(async (error) => {
       await prepared.catch(() => undefined);
       throw error;
@@ -114,18 +125,32 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     state.lastUrl ??= before.url;
     state.lastTitle ??= before.title;
     const tabsBefore = new Set(spaceBefore?.tabs.map((tab) => tab.tabId));
-    const { objectId, ...how } = reaction;
-    const react = (as: Reaction) =>
-      unlessDialog(tabId, pageReaction(engine, state, as, before.modal !== null, objectId).catch(() => undefined));
+    const { objectId, toggles, readValue, allowMs, fromNow } = reaction;
+    let silent = false;
+    const answer = (asked: Promise<PageReaction>) => unlessDialog(tabId, asked.catch((error) => {
+      silent = isTimeout(error);
+      return undefined;
+    }));
+    const react = (how: Reaction) => answer(pageReaction(engine, state, how, before.modal !== null));
+    const read = <T>(fn: typeof fieldValue | typeof elementState) => unlessDialog(tabId,
+      engine.callOn<T>(tabId, objectId!, declaration(fn), [], undefined, true, 1_000).catch(() => undefined));
+    let value: string | undefined;
+    let shown: Toggles | undefined;
     // A page that is about to go is asked only for what the Agent typed.
-    const leaving = objectId && how.readValue && state.navigating
-      ? await unlessDialog(tabId, engine.callOn<string | undefined>(tabId, objectId, declaration(fieldValue)).catch(() => undefined)) : undefined;
+    if (readValue && state.navigating !== undefined) value = await read<string>(fieldValue);
 
     // A JavaScript dialog freezes the page: report it and touch nothing else until it is answered.
     const askedAt = performance.now();
-    let [page, spaceAfter] = await Promise.all([state.navigating ? undefined : react(how), spaceOfTab(tabId)]);
+    let [page, spaceAfter] = await Promise.all([state.navigating === undefined ? react({ allowMs, fromNow }) : undefined, spaceOfTab(tabId)]);
     // A tab can join the Space while the page is still reacting.
     if (performance.now() - askedAt > 30) spaceAfter = await spaceOfTab(tabId);
+    /** Without a sign of a change, a control that had no state has none now. */
+    const readTarget = async () => {
+      if (!objectId || !page) return;
+      if (readValue) value ??= await read<string>(fieldValue);
+      if (toggles || page.changed || allowMs) shown = await read<Toggles>(elementState) ?? shown;
+    };
+    await readTarget();
     const openDialog = state.dialog as TabState['dialog'];
     if (openDialog) {
       openDialog.told = true;
@@ -134,13 +159,14 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       return receipt;
     }
     // Wait up to one second for the requests the action started to finish, and for a page it asked for to begin loading.
-    const waitingSince = performance.now();
-    await engine.requestsDone(state, 1_000, () => state.navigating === true && performance.now() - waitingSince < REACTION_MS);
+    const limit = performance.now() + 1_000;
+    if (state.navigating !== undefined) await engine.leftPage(state);
+    await engine.requestsDone(state, limit - performance.now());
 
     if (options.waitForText) {
       const deadline = performance.now() + (options.waitTimeoutMs ?? 10_000);
       for (;;) {
-        const count = await engine.evaluate<number>(tabId, expression(countText, [options.waitForText])).catch(() => 0);
+        const count = await engine.evaluate<number>(tabId, expression(countText, [options.waitForText]), { deadlineMs: Math.max(1_000, deadline - performance.now()) }).catch(() => 0);
         if (count > before.count) break;
         if (performance.now() > deadline) {
           fail('TIMEOUT', `The action ran, but "${options.waitForText}" did not appear within ${options.waitTimeoutMs ?? 10_000} ms. Do not repeat the action; check the page.`);
@@ -149,14 +175,17 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       }
     }
     const moved = state.navigations > navigations;
-    if (!page || moved || options.waitForText || engine.requestedSince(state, startedAt)) {
-      const first = page;
-      page = await (moved ? unlessDialog(tabId, newPage(engine, state).catch(() => undefined)) : react({ ...how, unseen: true }));
+    if (moved || options.waitForText || (!silent && (!page || engine.requestedSince(state, startedAt)))) {
+      silent = false;
+      page = await (moved ? answer(newPage(engine, state)) : react({ allowMs: REACTION_MS, fromNow: true }));
       spaceAfter = await spaceOfTab(tabId);
-      if (page && first) page = { ...page, state: page.state ?? first.state, value: first.value };
+      if (!moved) await readTarget();
     }
-    const { state: toggles, value = leaving } = page ?? {};
     const receipt: JsonObject = { ...result, ...(value === undefined ? {} : { value }) };
+    if (silent) {
+      receipt.note = [result.note, 'The action ran, but the page has not answered since, so what it shows now is not known. Check the page before you repeat the action.']
+        .filter(Boolean).join(' ');
+    }
     const { requests, telemetry } = engine.requestSummary(state, startedAt);
     if (options.requests !== false && requests.length) receipt.requests = requests as unknown as JsonObject[];
     if (telemetry) receipt.telemetry = telemetry;
@@ -165,7 +194,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     if (page?.modal && !before.modal) receipt.modal = page.modal as unknown as JsonObject;
     // A popup joins the Space a moment after the page opens it.
     const opened = state.windowOpens - windowOpens;
-    const newTabs = () => spaceAfter?.tabs.filter((tab) => !tabsBefore.has(tab.tabId)) ?? [];
+    const newTabs = () => spaceAfter?.tabs.filter((tab) => !tabsBefore.has(tab.tabId) && !engine.ownTabs.has(tab.tabId)) ?? [];
     for (let wait = 0; opened > 0 && wait < 40 && newTabs().length < opened; wait += 1) {
       await sleep(50);
       spaceAfter = await spaceOfTab(tabId);
@@ -176,8 +205,8 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       state.dialog.told = true;
       receipt.dialog = { type: state.dialog.type, message: state.dialog.message };
     }
-    const shown = Object.entries(toggles ?? {}).filter(([, on]) => on !== undefined);
-    if (shown.length) receipt.state = Object.fromEntries(shown) as JsonObject;
+    const states = Object.entries(shown ?? {}).filter(([, on]) => on !== undefined);
+    if (states.length) receipt.state = Object.fromEntries(states) as JsonObject;
     if (page) {
       if (page.url !== state.lastUrl) receipt.url = page.url;
       if (page.title !== state.lastTitle) receipt.title = page.title;
@@ -187,9 +216,10 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     const now = performance.now();
     state.lastReceipt = {
       at: now, lookedAt: now, modal: !!page?.modal, windowOpens: state.windowOpens, requests: options.requests !== false,
-      tabs: new Set(spaceAfter?.tabs.map((tab) => tab.tabId)),
+      tabs: new Set(spaceAfter?.tabs.map((tab) => tab.tabId)), navigations: state.navigations, sameDocument: state.sameDocument,
     };
     if (options.snapshot) {
+      if (silent) return new Blocks([json(receipt), text('snapshot skipped: the page does not answer')]);
       const snapshot = await snapshotBlock(tabId, options.snapshotScope ?? 'viewport', state);
       return new Blocks([json(receipt), text(omitUnchanged(snapshot, { url: 'url' in receipt, title: 'title' in receipt }))]);
     }
@@ -245,13 +275,26 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
   });
 
   /** A target in the page's own document can be watched, so the receipt need not allow time for what nobody sees. */
-  function watchTarget(reaction: ActionReaction, { objectId, inFrame, toggles }: Resolved) {
-    if (objectId && !inFrame) Object.assign(reaction, { objectId, toggles, unseen: false });
+  function watchTarget(reaction: ActionReaction, { objectId, inFrame, toggles, aria, hidden }: Resolved) {
+    if (!objectId || inFrame) return;
+    Object.assign(reaction, {
+      objectId, toggles: Object.values(toggles ?? {}).some((on) => on !== undefined),
+      allowMs: hidden ? REACTION_MS : aria ? TOGGLE_MS : 0, fromNow: false,
+    } satisfies ActionReaction);
   }
 
-  handle(definition('browser_click'), async (args) => runAction(args, async (_state, reaction, prepared) => {
-    const resolved = await engine.resolve(args.tabId, args.target, { force: args.force });
+  /** Awaits `prepared` after a target was found. In another document something else can be at its place. */
+  async function readyFor(state: TabState, prepared: Promise<unknown>) {
+    const { navigations } = state;
     await prepared;
+    if (state.navigations > navigations) {
+      fail('PAGE_NAVIGATED', 'The page navigated before the input, so nothing was done. Take a browser_snapshot to see the new page.');
+    }
+  }
+
+  handle(definition('browser_click'), async (args) => runAction(args, async (state, reaction, prepared) => {
+    const resolved = await engine.resolve(args.tabId, args.target, { force: args.force });
+    await readyFor(state, prepared);
     await clickTarget(args.tabId, resolved, args);
     const receipt: JsonObject = { clicked: resolved.desc, at: { x: resolved.point.x, y: resolved.point.y } };
     if (resolved.disabled) {
@@ -260,9 +303,9 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     }
     watchTarget(reaction, resolved);
     if (resolved.objectId && resolved.inFrame) {
-      await sleep(60);
-      const state = await unlessDialog(args.tabId, engine.callOn<Toggles>(args.tabId, resolved.objectId, declaration(elementState), [], resolved.sessionId).catch(() => undefined));
-      const toggles = Object.fromEntries(Object.entries(state ?? {}).filter(([, value]) => value !== undefined));
+      await sleep(TOGGLE_MS);
+      const shown = await unlessDialog(args.tabId, engine.callOn<Toggles>(args.tabId, resolved.objectId, declaration(elementState), [], resolved.sessionId).catch(() => undefined));
+      const toggles = Object.fromEntries(Object.entries(shown ?? {}).filter(([, value]) => value !== undefined));
       if (Object.keys(toggles).length) receipt.state = toggles as JsonObject;
     }
     return receipt;
@@ -277,17 +320,20 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     return { hovered: resolved.desc, at: { x: resolved.point.x, y: resolved.point.y } };
   });
 
-  handle(definition('browser_type'), async (args) => runAction(args, async (_state, reaction, prepared) => {
+  handle(definition('browser_type'), async (args) => runAction(args, async (state, reaction, prepared) => {
     let focusTarget: Resolved | undefined;
     let receivedBy: string | undefined;
+    // Once the text is in, the page can turn the field into one that shows it.
+    let password = false;
     if (args.target !== undefined) {
       focusTarget = await engine.resolve(args.tabId, args.target);
-      await prepared;
+      await readyFor(state, prepared);
       await clickTarget(args.tabId, focusTarget, { button: 'left', clickCount: 1, label: args.label, mark: true });
       if (focusTarget.objectId) {
-        const focus = await engine.callOn<{ focused: boolean; editable: boolean; description: string; same: boolean; activeEditable: boolean; focusable: boolean }>(
+        const focus = await engine.callOn<{ password: boolean; focused: boolean; editable: boolean; description: string; same: boolean; activeEditable: boolean; focusable: boolean }>(
           args.tabId, focusTarget.objectId,
           declaration(focusReport, focusDeps), [], focusTarget.sessionId);
+        password = focus.password || focusTarget.password === true;
         if (!focus.same) {
           if (focus.editable || focus.focusable) {
             fail('ELEMENT_NOT_ACTIONABLE', `The click on ${focusTarget.desc} left the focus on ${focus.description}, so nothing was typed. Retry is safe.`);
@@ -299,6 +345,8 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       }
     }
     await prepared;
+    const focused = () => engine.evaluate<ReturnType<typeof focusedField>>(args.tabId, expression(focusedField, [], { ...focusDeps, fieldValue })).catch(() => undefined);
+    if (!focusTarget?.objectId) password = (await focused())?.password ?? true;
     const steps: InputStep[] = [];
     if (args.clear) {
       const select = chordSteps('ControlOrMeta+a', process.platform);
@@ -328,18 +376,12 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     const typed = Array.from(args.text).length;
     if (focusTarget?.objectId && !focusTarget.inFrame) {
       watchTarget(reaction, focusTarget);
-      reaction.readValue = true;
+      reaction.readValue = !password;
       return { typed, ...(receivedBy ? { receivedBy } : {}) };
     }
-    const value = focusTarget?.objectId
-      ? await engine.callOn<string | undefined>(args.tabId, focusTarget.objectId, declaration(fieldValue), [], focusTarget.sessionId).catch(() => undefined)
-      : await engine.evaluate<string | undefined>(args.tabId, `(() => {
-        let element = document.activeElement;
-        while (element && element.shadowRoot && element.shadowRoot.activeElement) element = element.shadowRoot.activeElement;
-        while (element && element.contentDocument && element.contentDocument.activeElement) element = element.contentDocument.activeElement;
-        if (!element || element.type === 'password') return undefined;
-        return 'value' in element ? element.value : element.isContentEditable ? element.textContent : undefined;
-      })()`).catch(() => undefined);
+    const value = password ? undefined
+      : focusTarget?.objectId ? await engine.callOn<string | undefined>(args.tabId, focusTarget.objectId, declaration(fieldValue), [], focusTarget.sessionId).catch(() => undefined)
+        : (await focused())?.value;
     return { typed, ...(value === undefined ? {} : { value }), ...(receivedBy ? { receivedBy } : {}) };
   }, true));
 
@@ -359,7 +401,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       method: 'Input.dispatchMouseEvent', params: { type, x: at.x, y: at.y, ...wheel, button: 'none', buttons: 0 },
     }], text, undefined, wheel !== undefined);
     const boundsAfter = (item: Resolved, frames: number) =>
-      engine.callOn<string>(tabId, item.objectId!, declaration(placeAfterFrames), [frames], item.sessionId);
+      engine.callOn<string>(tabId, item.objectId!, declaration(placeAfterFrames), [frames], item.sessionId, true, FRAME_WAIT_MS);
     let point: { x: number; y: number };
     let resolved: Resolved | undefined;
     // Like a real mouse, be over the target before the wheel turns.
@@ -367,8 +409,9 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       resolved = await engine.resolve(tabId, target, { force: true });
       const before = resolved.objectId && await boundsAfter(resolved, 0);
       await mouse('mouseMoved', resolved.point);
+      const after = before && await boundsAfter(resolved, 2).catch((error) => { if (!isTimeout(error)) throw error; });
       // Hover effects can move the target.
-      if (before && await boundsAfter(resolved, 2) !== before) resolved = await engine.resolve(tabId, target, { force: true });
+      if (before && after !== before) resolved = await engine.resolve(tabId, target, { force: true });
       point = resolved.point;
     } else {
       const metrics = await engine.cdp<any>(tabId, 'Page.getLayoutMetrics');
@@ -388,11 +431,12 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     const read = async (): Promise<ScrollReport | undefined> => {
       try {
         const [inner, outer] = await Promise.all(trackers.map(({ objectId, sessionId }) =>
-          engine.callOn<ScrollReport & { room: boolean }>(tabId, objectId, declaration(readScroll), [], sessionId)));
+          engine.callOn<ScrollReport & { room: boolean }>(tabId, objectId, declaration(readScroll), [], sessionId, true, FRAME_WAIT_MS)));
         return { scrolled: inner.scrolled || (!inner.room && outer?.scrolled === true), moved: [...inner.moved, ...outer?.moved ?? []] };
       } catch (error) {
         // The scroll can make the page navigate, which ends what there is to measure.
-        if (error instanceof Error && /cannot find context|could not find object|navigated or closed/i.test(error.message)) return undefined;
+        if (error instanceof Error && CONTEXT_GONE.test(error.message)) return undefined;
+        if (isTimeout(error)) fail('TIMEOUT', 'The wheel was turned, but the page did not say in time where it scrolled. Check the page before you scroll again.');
         throw error;
       }
     };
@@ -522,7 +566,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       try { state.emulation = mergeEmulation(state.emulation, request); } catch (error) { fail('BAD_REQUEST', (error as Error).message); }
     }
     await engine.applyEmulation(state);
-    await engine.evaluate(tabId, 'new Promise((resolve) => { setTimeout(resolve, 500); requestAnimationFrame(() => requestAnimationFrame(resolve)); })', { awaitPromise: true }).catch(() => undefined);
+    await engine.evaluate(tabId, 'new Promise((resolve) => { scheduler.postTask(resolve, { delay: 500 }); requestAnimationFrame(() => requestAnimationFrame(resolve)); })', { awaitPromise: true, deadlineMs: FRAME_WAIT_MS }).catch(() => undefined);
     return { emulation: (state.emulation ?? null) as Emulation | null as unknown as JsonObject };
   });
 

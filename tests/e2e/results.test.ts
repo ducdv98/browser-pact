@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expectToolError, waitFor } from './g1-tools.ts';
-import { openPage, textBlock } from './g2-tools.ts';
+import { openPage, textBlock, type ToolReply } from './g2-tools.ts';
 import { extensionWorker } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 import { dockOn } from './person.ts';
@@ -151,6 +151,149 @@ test('a receipt waits for a page that reacts, and what opens later is told with 
     await page.evaluate("document.body.insertAdjacentHTML('afterbegin', '<button id=back onclick=\"history.back()\">Back</button>')");
     const back = await action<{ navigated: boolean; title: string }>('click', { target: '#back' });
     assert.deepEqual([back.navigated, back.title], [true, 'Order results']);
+  });
+});
+
+/** What a result tells about the page beyond the tool's own work. */
+function lateNews(result: ToolReply) {
+  return (result.content as { type: string; text?: string }[])
+    .flatMap(({ text }) => /^The page did more after the result of your last action: (.*)$/.exec(text ?? '')?.[1] ?? [])
+    .map((text) => JSON.parse(text));
+}
+
+test('a page can neither hold a tool through its timers nor notice what watches it', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, reply, action } = await openPage(harness, 'Hostile timers', `${harness.urls.main}/results.html`);
+    const quick = async <T>(name: string, run: () => Promise<T>) => {
+      const start = performance.now();
+      const result = await run();
+      const ms = Math.round(performance.now() - start);
+      assert.ok(ms < 5_000, `${name} took ${ms} ms`);
+      return result;
+    };
+    const onClick = (code: string) => page.evaluate(`void (document.querySelector('#noop').onclick = () => { ${code} })`);
+    await page.evaluate(`void (() => {
+      window.noticed = [];
+      const observer = MutationObserver;
+      window.MutationObserver = function (...args) { noticed.push('MutationObserver'); return new observer(...args); };
+      const listen = EventTarget.prototype.addEventListener;
+      EventTarget.prototype.addEventListener = function (type, ...args) { noticed.push(type); return listen.call(this, type, ...args); };
+    })()`);
+
+    // Timer numbers are shared by everything that runs in the page, so clearing them all must not matter.
+    await onClick(`document.title = 'Cleared'; setTimeout(() => {
+      const last = setTimeout(() => {});
+      for (let id = 0; id <= last; id += 1) { clearTimeout(id); cancelAnimationFrame(id); }
+    }, 30)`);
+    assert.equal((await quick('A click with cleared timers', () => action<{ title: string }>('click', { target: '#noop' }))).title, 'Cleared');
+
+    await page.evaluate(`void (window.setTimeout = window.requestAnimationFrame = () => 0, scheduler.postTask = () => new Promise(() => {}))`);
+    await onClick("document.title = 'Replaced'; document.querySelector('dialog').showModal();");
+    const receipt = await quick('A click with replaced timers', () => action<{ title: string; modal: object }>('click', { target: '#noop' }));
+    assert.deepEqual([receipt.title, receipt.modal], ['Replaced', { name: 'Review this order', buttons: ['Confirm order', 'Return to orders'] }]);
+    await page.evaluate("document.querySelector('dialog').close()");
+    await quick('A screenshot', () => reply('screenshot'));
+    assert.deepEqual(await page.evaluate('noticed'), []);
+    // These wait for a drawn frame in the page's own world, so only the deadline outside the page ends them.
+    await quick('Emulation', () => action('emulate', { colorScheme: 'dark' }));
+    const scroll = await quick('A scroll', () => reply('scroll', { target: '#noop', dy: 100 }));
+    assert.match((scroll.content as { text: string }[])[0].text, /^TIMEOUT: The wheel was turned/);
+  });
+});
+
+test('an action on a page that stops answering ends in time and says what is not known', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, action, call } = await openPage(harness, 'Busy page', `${harness.urls.main}/results.html`);
+    await page.evaluate(`void (document.querySelector('#noop').onclick = () => {
+      document.title = 'Working';
+      setTimeout(() => { const end = Date.now() + 9_000; while (Date.now() < end); document.title = 'Done'; }, 90);
+    })`);
+    const start = performance.now();
+    const receipt = await action<{ clicked: string; note: string }>('click', { target: '#noop', snapshot: false });
+    const ms = performance.now() - start;
+    assert.ok(ms < 8_000, `The receipt took ${Math.round(ms)} ms`);
+    assert.match(receipt.clicked, /#noop/);
+    assert.match(receipt.note, /The action ran, but the page has not answered since/);
+    for (const key of ['title', 'url', 'state']) assert.ok(!(key in receipt), key);
+    await waitFor(() => page.evaluate('document.title'), (title) => title === 'Done', 'The page should answer again');
+    assert.equal((await action<{ title: string }>('click', { target: '#existing' })).title, 'Done');
+    assert.equal(typeof await call('evaluate', { expression: '1 + 1' }), 'number');
+  });
+});
+
+test('a navigation that starts after the receipt is told with the next result', async () => {
+  await withHarness({}, async (harness) => {
+    const url = `${harness.urls.main}/results.html`;
+    const { page, reply, action } = await openPage(harness, 'Late navigation', url);
+    const next = { navigated: true, url: `${harness.urls.main}/input-next.html`, title: 'Next input document' };
+    const onClick = (code: string) => page.evaluate(`void (document.querySelector('#noop').onclick = () => { ${code} })`);
+    const news = (result: ToolReply) => lateNews(result).map(({ requests: _requests, ...rest }) => rest);
+
+    for (const tool of [() => reply('evaluate', { expression: '1 + 1' }), () => reply('snapshot'), () => reply('press', { keys: 'Shift' })]) {
+      await onClick("setTimeout(() => { location.href = '/input-next.html'; }, 400)");
+      assert.equal((await action<{ navigated?: boolean }>('click', { target: '#noop' })).navigated, undefined);
+      await waitFor(() => page.evaluate('document.title'), (title) => title === next.title, 'The page should navigate');
+      assert.deepEqual(news(await tool()), [next], String(tool));
+      assert.deepEqual(news(await reply('evaluate', { expression: '1 + 1' })), [], String(tool));
+      await action('navigate', { url });
+    }
+    await onClick("setTimeout(() => { history.pushState({}, '', '/results.html#details'); document.title = 'Details'; }, 400)");
+    await action('click', { target: '#noop' });
+    await delay(700);
+    assert.deepEqual(news(await reply('evaluate', { expression: '1 + 1' })), [{ navigated: 'same-document', url: `${url}#details`, title: 'Details' }]);
+
+    // The next action can come at any moment of the change of pages. It never fails with Chrome's own words.
+    for (let ms = 10; ms <= 150; ms += 10) {
+      await action('navigate', { url });
+      await onClick(`setTimeout(() => { location.href = '/input-next.html'; }, ${ms})`);
+      const replies = [await reply('click', { target: '#noop' }), await reply('click', { target: '#existing' }), await reply('evaluate', { expression: '1 + 1' })];
+      const texts = replies.map(({ content }) => JSON.stringify(content));
+      assert.doesNotMatch(texts.join(), /CDP_ERROR|find context/, `${ms} ms`);
+      await waitFor(() => page.evaluate('document.title'), (title) => title === next.title, 'The page should navigate');
+      replies.push(await reply('evaluate', { expression: '1 + 1' }));
+      const told = replies.filter((result) => lateNews(result).some(({ navigated }) => navigated === true)
+        || /"navigated": true|PAGE_NAVIGATED/.test((result.content as { text?: string }[])[0].text ?? ''));
+      assert.ok(told.length >= 1, `${ms} ms: ${JSON.stringify(replies.map(({ content }) => content))}`);
+    }
+  });
+});
+
+test('a tab of the Agent is not told as opened by the page', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, spaceId, reply, action } = await openPage(harness, 'Whose tab', `${harness.urls.main}/results.html`);
+    await page.evaluate("void (document.querySelector('#noop').onclick = () => setTimeout(() => window.open('/input-next.html?page'), 400))");
+    await action('click', { target: '#noop' });
+    await harness.callTool(0, 'browser_tabs', { action: 'new', spaceId, url: `${harness.urls.main}/results.html?agent` });
+    await delay(1_000);
+    assert.deepEqual(lateNews(await reply('evaluate', { expression: '1 + 1' })).map(({ popups }) => popups.map(({ url }: { url: string }) => url)),
+      [[`${harness.urls.main}/input-next.html?page`]]);
+  });
+});
+
+test('a receipt keeps a password out and gives a checked state only for what can be checked', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, action } = await openPage(harness, 'Password receipts', `${harness.urls.main}/results.html`);
+    for (const ms of [undefined, 0, 20, 60]) {
+      for (const target of ['#secret', undefined]) {
+        // Before the text comes, some pages show the field as text to keep a browser from filling it in.
+        await page.evaluate(`void (() => {
+          document.querySelector('#secret')?.remove();
+          document.querySelector('main').insertAdjacentHTML('afterbegin', '<input id="secret" type="text">');
+          const field = document.querySelector('#secret');
+          field.onclick = () => { field.type = 'password'; };
+          const show = () => { field.type = 'text'; };
+          field.onkeydown = ({ key }) => { if (key === 'Enter') ${ms === undefined ? 'show()' : `setTimeout(show, ${ms})`}; };
+          ${target ? '' : "field.type = 'password'; field.focus();"}
+        })()`);
+        const receipt = await action('type', { target, text: 'hunter2', submit: true });
+        assert.equal(await page.evaluate("document.querySelector('#secret').value"), 'hunter2');
+        assert.deepEqual(Object.keys(receipt), ['typed'], `${ms} ms, ${target}: ${JSON.stringify(receipt)}`);
+      }
+    }
+    await page.evaluate("document.querySelector('#secret').outerHTML = '<input id=plain>'");
+    assert.deepEqual(await action('type', { target: '#plain', text: 'Ada' }), { typed: 3, value: 'Ada' });
+    assert.deepEqual(await action('type', { text: ' L' }), { typed: 2, value: 'Ada L' });
+    assert.ok(!('state' in await action('click', { target: '#noop' })));
   });
 });
 

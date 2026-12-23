@@ -11,7 +11,7 @@ import { BrokerClient } from './broker-client.ts';
 import { Blocks } from './blocks.ts';
 import { createCallLog } from './call-log.ts';
 import { Engine } from './engine.ts';
-import { lookForMore } from './page-watch.ts';
+import { lookForMore, takeLate } from './page-watch.ts';
 import { registerPhaseOne } from './phase-one-tools.ts';
 import { registerAdvanced } from './advanced-tools.ts';
 import { registerPhaseTwo } from './phase-two-tools.ts';
@@ -39,8 +39,7 @@ function handle<Schema extends z.ZodType>(
     const args = parseInput(tool.inputSchema, input);
     const observe = reports.observeAction(tool.name, args);
     const { tabId } = args as { tabId?: number };
-    if (tabId !== undefined) engine.beforeTool(tool.name, tabId);
-    const result = await run(args);
+    const result = await (tabId === undefined ? run(args) : engine.onPage(tool.name, tabId, () => run(args)));
     observe?.(result);
     return result;
   });
@@ -67,7 +66,8 @@ broker.on('event', (event) => {
   }
 });
 // Watching a tab from its first moment lets the engine see requests that start before the first tool call.
-registerPhaseOne(handle, broker, async (tabId) => { await engine.ensureTab(tabId).catch(() => undefined); });
+registerPhaseOne(handle, broker, async (tabId) => { await engine.ensureTab(tabId).catch(() => undefined); },
+  (tabId) => { engine.ownTabs.add(tabId); });
 registerPhaseTwo(handle, broker, engine);
 registerAdvanced(handle, engine);
 handle(browserReport, reports.handle);
@@ -99,10 +99,8 @@ async function callTool(params: CallToolRequest['params']): Promise<{ reply: Cal
   const result = await runTool(definition, params);
   // A paused or busy page must not hold back the result; the next one looks again.
   if (looked && state?.lastReceipt) await Promise.race([looked, new Promise((resolve) => { setTimeout(resolve, 250).unref(); })]);
-  if (state?.late) {
-    result.reply.content.push({ type: 'text', text: `The page did more after the result of your last action: ${JSON.stringify(state.late)}` });
-    state.late = undefined;
-  }
+  const late = state && await takeLate(engine, state);
+  if (late) result.reply.content.push({ type: 'text', text: `The page did more after the result of your last action: ${JSON.stringify(late)}` });
   return result;
 }
 

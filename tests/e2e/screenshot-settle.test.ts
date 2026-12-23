@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { expectToolError } from './g1-tools.ts';
 import { content, imageBlock, imagePixels, openPage, pngSize, screenshotMeta } from './g2-tools.ts';
 import { withHarness } from './harness.ts';
@@ -29,6 +30,74 @@ test('screenshot settles through an in-flight request and a later DOM update', a
     await reply('evaluate', { expression: `void setTimeout(() => { document.querySelector('#tile').style.background = 'rgb(200, 10, 220)'; }, 60)` });
     const changed = imageBlock(await reply('screenshot', { format: 'png' }));
     assert.deepEqual(await imagePixels(harness, changed.bytes, changed.mimeType, [[20, 20]]), [[200, 10, 220, 255]]);
+  });
+});
+
+test('screenshot waits for what the page cannot be asked about and for running animations, but not for endless ones', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, reply, action } = await openPage(harness, 'Half-changed pages', `${harness.urls.main}/results.html`);
+    const pixel = async (x: number, y: number) => {
+      const { bytes, mimeType } = imageBlock(await reply('screenshot', { format: 'png' }));
+      return (await imagePixels(harness, bytes, mimeType, [[x, y]]))[0];
+    };
+    const black = [0, 0, 0, 255];
+
+    // Nobody outside sees when content of a frame or a shadow root changes.
+    for (const kind of ['frame', 'shadow root']) {
+      for (const ms of [60, 100]) {
+        await page.evaluate(`new Promise((resolve) => {
+          document.querySelector('#inner')?.remove();
+          const inner = document.createElement(${JSON.stringify(kind === 'frame' ? 'iframe' : 'div')});
+          inner.id = 'inner';
+          inner.style = 'position:fixed;left:0;top:100px;width:200px;height:200px;border:0;z-index:99';
+          const ready = (root) => {
+            root.innerHTML = '<div id="box" style="position:fixed;left:0;top:0;width:200px;height:200px;background:#fff">Empty</div>';
+            window.startInner = () => {
+              const box = root.querySelector('#box');
+              box.textContent = 'Loaded rows';
+              setTimeout(() => { box.style.background = '#000'; }, ${ms});
+            };
+            resolve();
+          };
+          if (inner.localName === 'iframe') {
+            inner.srcdoc = '<body>';
+            inner.onload = () => ready(inner.contentDocument.body);
+            document.body.append(inner);
+          } else {
+            inner.style.transform = 'translate(0)';
+            document.body.append(inner);
+            ready(inner.attachShadow({ mode: 'open' }));
+          }
+        })`);
+        await delay(300);
+        await page.evaluate('void setTimeout(startInner, 600)');
+        await delay(610);
+        assert.deepEqual(await pixel(150, 250), black, `${kind}, ${ms} ms`);
+      }
+    }
+    await page.evaluate("document.querySelector('#inner').remove()");
+
+    await page.evaluate(`void (() => {
+      document.body.insertAdjacentHTML('beforeend', '<div id="fade" style="position:fixed;left:0;top:100px;width:200px;height:200px;background:#fff;z-index:99;pointer-events:none;transition:background 300ms linear"></div>');
+      document.querySelector('#noop').onclick = () => { document.querySelector('#fade').style.background = '#000'; };
+    })()`);
+    await action('click', { target: '#noop' });
+    assert.deepEqual(await pixel(150, 250), black, 'A fade of 300 ms');
+
+    // Neither an endless animation nor a very long one is worth a wait.
+    await page.evaluate(`void (() => {
+      const fade = document.querySelector('#fade');
+      fade.animate([{ opacity: 1 }, { opacity: 0.5 }], { duration: 300, iterations: Infinity });
+      fade.animate([{ left: 0 }, { left: '50px' }], 60_000);
+    })()`);
+    await delay(300);
+    const times: number[] = [];
+    for (let index = 0; index < 5; index += 1) {
+      const start = performance.now();
+      await reply('screenshot', { format: 'png' });
+      times.push(performance.now() - start);
+    }
+    assert.ok(Math.min(...times) < 450, `Screenshots took ${times.map(Math.round)} ms`);
   });
 });
 
