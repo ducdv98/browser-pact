@@ -98,7 +98,11 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
     element.style.top = `${insetY + y}px`;
     // The button that had the focus may be hidden or gone now. After Stop there is none, and the page's
     // field does not get the focus: a held Enter would go there.
-    if (hadFocus && !focused()) focusButton(buttons()[0]);
+    if (hadFocus) {
+      // Chrome takes the focus off a hidden button only later.
+      const active = focused();
+      if (!active || !buttons().includes(active)) focusButton(buttons()[0]);
+    }
   }
 
   function save() {

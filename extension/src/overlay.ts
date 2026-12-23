@@ -26,6 +26,7 @@ const cursor = topFrame ? createAgentCursor() : undefined;
 if (cursor) shadow.append(cursor.element);
 const gate = createGate({
   host, blocker,
+  overDock: (x, y) => dock?.element.contains(shadow.elementFromPoint(x, y)) ?? false,
   reply: (id, result) => send({ type: 'gate-reply', id, result }),
   claim: (nonce) => send({ type: 'claimed', nonce }),
 });
@@ -39,6 +40,7 @@ let leaseUntil = 0;
 let expiry: number | undefined;
 /** What had the focus in this frame when Tab led to the Dock. Chrome clears it when another frame takes the focus. */
 let frameFocus: Element | null = null;
+let agentPressedDock = false;
 let heartbeat: number | undefined;
 
 const inputEvents = [
@@ -88,7 +90,10 @@ function filterInput(event: Event) {
   const overDock = targetsDock(event);
   // Only the Agent's keys arrive while the gate is armed, sometimes after their permit has ended.
   const keyInput = event instanceof KeyboardEvent || (event instanceof MouseEvent && event.type === 'click' && event.detail === 0);
-  if (overDock && (gate.isAgentInput(event) || (gate.armed && keyInput))) {
+  if (event.type === 'pointerdown') agentPressedDock = overDock && gate.isAgentInput(event);
+  // The Dock refuses the Agent's press, and the release that Chrome gets afterwards has no permit.
+  const agentClick = agentPressedDock && !keyInput;
+  if (overDock && (gate.isAgentInput(event) || agentClick || (gate.armed && keyInput))) {
     event.stopImmediatePropagation();
     if (event.type !== 'pointerdown') event.preventDefault();
     return;

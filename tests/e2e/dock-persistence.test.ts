@@ -72,7 +72,7 @@ test('the Dock keeps its position across reload and navigation, clamps on resize
   });
 });
 
-test("the Agent's keys never reach the Dock", async () => {
+test("the Agent's keys and clicks never press a Dock button", async () => {
   await withHarness({}, async (harness) => {
     const { page, call, spaceId, windowId } = await openPage(harness, 'Agent keys', `${harness.urls.main}/input.html`);
     await focusWindow(harness, windowId);
@@ -127,6 +127,22 @@ test("the Agent's keys never reach the Dock", async () => {
     toolResult(await call('press', { keys: 'Enter' }));
     assert.equal(await control(), 'AGENT_CONTROL');
     assert.equal(await page.evaluate('observed.submissions'), 2);
+
+    // The Agent clicks where the Dock covers the page, and then where it covers a frame.
+    const { x, y } = await dock.center(await dock.button('Take over'));
+    const clickDock = async () => {
+      await call('click', { target: `${Math.round(x)},${Math.round(y)}` });
+      assert.equal(await control(), 'AGENT_CONTROL', "The Agent's click should not press Take over");
+    };
+    await clickDock();
+    await page.evaluate(`document.body.insertAdjacentHTML('beforeend',
+      '<iframe src="${harness.urls.main}/input-next.html" style="position: fixed; right: 0; bottom: 0"></iframe>')`);
+    await waitFor(() => page.evaluate(`document.elementsFromPoint(${x}, ${y}).some(({ localName }) => localName === 'iframe')`),
+      Boolean, 'The frame should lie under the Dock');
+    await clickDock();
+    // The Person's own click still does.
+    await dock.click('Take over');
+    await dock.button('Give back');
   });
 });
 
@@ -183,6 +199,7 @@ test('the Person reaches and uses the Dock by keyboard while the Agent drives', 
 
     const grip = await dock.center(await overlayNode(page, 'dock-grip'));
     await page.drag(grip, { x: 1, y: grip.y });
+    await focusIs('Controls');
     await press('BackTab', null);
     await press('Tab', 'Controls');
     await press('Enter', 'Take over');
@@ -217,8 +234,10 @@ test('the Person reaches and uses the Dock by keyboard while the Agent drives', 
     const child = await waitFor(() => harness.person.connectFrame(frame).catch(() => undefined), Boolean, 'The frame should load');
     assert.ok(child);
     await waitFor(() => child.evaluate('Boolean(window.observed)'), Boolean, 'The frame document should load');
-    await child.evaluate("document.querySelector('#editor').focus()");
-    await waitFor(() => page.evaluate('document.activeElement.localName'), (name) => name === 'iframe', 'The frame should have the focus');
+    await waitFor(async () => {
+      await child.evaluate("document.querySelector('#editor').focus()");
+      return page.evaluate('document.activeElement.localName');
+    }, (name) => name === 'iframe', 'The frame should have the focus');
     await child.keys(keys.Tab);
     await focusIs('Take over');
     toolResult(await call('press', { keys: 'b' }));
