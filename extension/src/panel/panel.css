@@ -46,6 +46,7 @@ button:disabled { opacity: .55; }
   text-align: start;
   vertical-align: top;
 }
+#repro-report th { overflow-wrap: normal; }
 .filters, .filters label { display: grid; gap: .35rem; }
 .filters .checkbox { display: flex; align-items: center; }
 
