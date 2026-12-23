@@ -53,7 +53,7 @@ Compared with:
 
 An independent review found that in a pointer action the open gate had only the listeners of each frame behind it, and that a page removes those with `document.open()`: 13 to 20 of 20 clicks of a Person reached such a frame (2 to 4 before this ticket). Compared for that:
 
-- **The blocker up between the steps** (chosen). It does not depend on the page and covers every frame. It takes two messages more per step, and on pages with cross-site frames two paints per opening.
+- **The blocker up between the steps** (chosen). It does not depend on the page and covers every frame. Its two messages per step go together with the permit and its end, because on a slow page each wait of its own kept the gate closed so long that the mouse was missed. Pages with cross-site frames pay two paints per opening.
 - **Open the gate only for a mouse on or near the Dock.** With the gate closed nobody sees the mouse come, so a click during one long action is lost again.
 - **Only add the listeners again.** The overlay sees `document.open()` a little later, so it is not enough alone. Done as well, for the time of a step and for keys, which no blocker stops.
 
@@ -99,6 +99,7 @@ Median of 8 actions in ms, now and before this ticket, on the same machine: drag
 
 - Chrome drops every press in the middle of a native drag (measured with a drag kept running). A drag therefore waits up to 1 s before its press for a mouse that has just come to the Dock, but a press that falls into a running one is lost.
 - The Person's mouse of all these tests comes through DevTools. No test used a real mouse.
+- On a page that is busy two thirds of the time while the Agent's pointer moves without a pause, the overlay missed a mouse that came to the Dock and stopped at once in 1 of 27 runs (1 of 18 before the blocker change). It is seen with its next move.
 - While the Person's mouse is on the Dock the gate is open during the Agent's steps too. Then only the listeners keep a click beside the Dock off the page, until the overlay has told that the mouse left.
 - Keys in a frame that the page wrote itself: a listener that the page puts on the window in the same moment as `document.open()` comes before the Shield's.
 - That a late `mouse-in-frame` message does not hide a newer place of the mouse has no test of its own.

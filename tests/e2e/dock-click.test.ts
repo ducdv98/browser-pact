@@ -486,6 +486,9 @@ test("the Agent's moves that a slow page handles late do not hide the mouse on t
       { method: 'Input.dispatchMouseEvent' as const, params: { type: 'mouseMoved', x: 2 + step % 50 * 6, y: 2 + step % 7 * 9 } })), 60_000).catch(() => undefined);
     await waitFor(closings, (count) => count > 0, 'The action should be running');
     await page.approach(button);
+    // On such a page the mouse can stop before the overlay has seen it. Once seen, it must not be lost again.
+    const moving = async () => { await closings(); void page.moveMouse({ x: button.x + 3, y: button.y }); void page.moveMouse(button); await delay(300); return closings(); };
+    await waitFor(moving, (count) => count === 0, 'The mouse should be seen on the Dock');
     await delay(500);
     await closings();
     await delay(3_000);
