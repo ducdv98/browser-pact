@@ -103,6 +103,8 @@ test('the product site works at both widths, by keyboard, and loads only its own
       const paused = await state();
       assert.match(paused.edge, /238, 154, 40/);
       assert.equal(paused.focus, 'Resume');
+      await page.keys(enter);
+      assert.deepEqual(await state(), driving);
       assert.equal(await page.evaluate(`document.getAnimations().length`), 0, 'Nothing should move with reduced motion');
 
       // The video waits for the Person, is silent and has captions.

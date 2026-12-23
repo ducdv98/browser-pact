@@ -3,10 +3,10 @@ import type { ManualScript } from './manual-script.ts';
 import { serveSite } from './site-server.ts';
 
 const scenes = {
-  'Desktop, light theme': { width: 1280, height: 800, theme: 'light' },
-  'Desktop, dark theme': { width: 1280, height: 800, theme: 'dark' },
-  'Phone, light theme': { width: 360, height: 740, theme: 'light' },
-  'Phone, dark theme': { width: 360, height: 740, theme: 'dark' },
+  'Desktop, light theme': { width: 1280, theme: 'light' },
+  'Desktop, dark theme': { width: 1280, theme: 'dark' },
+  'Phone, light theme': { width: 360, theme: 'light' },
+  'Phone, dark theme': { width: 360, theme: 'dark' },
 } as const;
 
 export default {
@@ -20,6 +20,7 @@ export default {
       + 'and the page does not move sideways.',
     'Phone, dark theme': 'The same narrow page in dark colours, with everything as easy to read.',
     Video: 'Nothing plays by itself. Press Play the demo: the video plays without sound, and the captions fit and do not cover the Dock in the video.',
+    'Video on a phone': 'Press Play the demo on the narrow page: the captions can be read and do not cover the Dock in the video.',
     'Sample Dock': 'The page has a red edge and dots. Take over removes both, Give back brings them back, and Pause makes them amber until Resume.',
     'Keyboard only': 'Do not use the mouse. Tab goes through all links and buttons in the order they are read, always with a clear ring. '
       + 'Enter works on Take over, Give back and Play the demo.',
@@ -32,8 +33,11 @@ export default {
     try {
       await withManualHarness(operator, {}, async (harness) => {
         const page = await harness.person.open(site.url);
-        const show = async ({ width, height, theme }: typeof scenes[keyof typeof scenes]) => {
-          await page.command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 0, mobile: false });
+        const show = async ({ width, theme }: typeof scenes[keyof typeof scenes]) => {
+          await page.command('Emulation.setDeviceMetricsOverride', {
+            // The page keeps the height of the window, so the Person sees all of it.
+            width, height: 0, deviceScaleFactor: 0, mobile: width === 360,
+          });
           await page.command('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
           await page.command('Page.navigate', { url: site.url });
           await page.command('Page.bringToFront');
@@ -42,8 +46,8 @@ export default {
           await show(scene);
           await operator.check(point);
         }
-        for (const point of ['Video', 'Sample Dock', 'Keyboard only', 'Links', 'Truth']) {
-          await show(scenes['Desktop, light theme']);
+        for (const point of ['Video', 'Video on a phone', 'Sample Dock', 'Keyboard only', 'Links', 'Truth']) {
+          await show(scenes[point === 'Video on a phone' ? 'Phone, light theme' : 'Desktop, light theme']);
           await operator.check(point);
         }
       });

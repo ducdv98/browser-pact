@@ -13,7 +13,7 @@ const addresses = (text: string) => [...text.matchAll(/\s(?:href|src|poster|srcs
 
 test('the site links to install, source, security policy and releases', () => {
   const found = addresses(html());
-  for (const address of [`${source}/blob/main/README.md#install`, source, `${source}/blob/main/SECURITY.md`, `${source}/releases`]) {
+  for (const address of ['#install', `${source}/blob/main/README.md#install`, source, `${source}/blob/main/SECURITY.md`, `${source}/releases`]) {
     assert.ok(found.includes(address), address);
   }
 });
@@ -40,7 +40,7 @@ test('the site can load only its own files', () => {
 
 test('the site is published only when a maintainer starts it', () => {
   const workflow = readFileSync(join(repo, '.github/workflows/site.yml'), 'utf8');
-  assert.match(workflow, /^on:\n  workflow_dispatch:\n\n/m);
+  assert.match(workflow, /^on:\n  workflow_dispatch:\n\npermissions:/m);
   assert.match(workflow, /if: github\.ref == 'refs\/heads\/main'/);
   assert.match(workflow, /path: site\n/);
   for (const [, version] of workflow.matchAll(/uses: \S+@(\S+)/g)) assert.match(version, /^[0-9a-f]{40}$/);
