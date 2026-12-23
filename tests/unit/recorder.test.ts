@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 
 type Frame = { jpeg: Buffer; width: number; height: number; at: number };
 type Status = { active: boolean; recording: string; frames: number; bytes: number };
@@ -25,7 +26,7 @@ type Recorder = {
   }): Promise<{ path: string }>;
 };
 
-async function fixture(t: TestContext, writeFrame?: (file: string, jpeg: Buffer) => Promise<number>, startDelay = 0) {
+async function fixture(t: TestContext, writeFrame?: (file: string, jpeg: Buffer) => Promise<number>, startDelay = 0, firstFrame?: string) {
   const modulePath = '../../mcp/recorder.ts';
   const { Recorder } = await import(modulePath);
   const directory = await mkdtemp(join(tmpdir(), 'recorder-'));
@@ -47,6 +48,7 @@ async function fixture(t: TestContext, writeFrame?: (file: string, jpeg: Buffer)
         configurations.push(settings);
         now += startDelay;
         onFrame = receive;
+        if (firstFrame !== undefined) void receive({ jpeg: Buffer.from(firstFrame), width: 640, height: 480, at: now });
         return async () => { stops++; onFrame = undefined; };
       },
     },
@@ -193,4 +195,14 @@ cat > "$output"
   await assert.rejects(() => recorder.exportVideo({
     recording, ffmpeg: join(directory, 'missing-ffmpeg'), format: 'gif', render,
   }), { code: 'FFMPEG_MISSING' });
+});
+
+test('a start waits until the frame that came with it is stored', async (t) => {
+  const { recorder } = await fixture(t, async (file, jpeg) => {
+    await delay(50);
+    await writeFile(file, jpeg);
+    return jpeg.length;
+  }, 0, 'first');
+  assert.equal((await recorder.start()).frames, 1);
+  await recorder.finalise();
 });
