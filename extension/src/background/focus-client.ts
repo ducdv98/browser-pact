@@ -10,7 +10,7 @@ const MAX_REFUSALS = 2;
 const RAISE_MS = 100;
 const MOVES = 8;
 // For the first presses, before anything is measured.
-const FIRST_MOVE_MS = 125;
+const FIRST_MOVE_MS = 150;
 // How long to try to give the focus back; a press never gets more either.
 const GIVE_BACK_MS = 1_000;
 const POLL_MS = 5;
@@ -33,8 +33,8 @@ interface Loan {
   from: Map<number, { agentControls: () => boolean; drags: () => boolean }>;
   /** The presses that have not taken the focus yet and still can. */
   presses: Press[];
-  /** While the focus is away: since when, how long after the answer to the press it went, and until when to ask for it. */
-  away?: { since: number; after: number; returnBy: number };
+  /** While the focus is away: since when, how long after the answer to the press it went, and when to ask for it next. */
+  away?: { since: number; after: number; ask: number };
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -63,9 +63,9 @@ export function createFocusClient() {
 
   /** The focus is in a Space window: one press explains that, and it is used up. */
   function taken(from: Loan) {
-    if (from.away) return;
+    if (from.away) return from.away;
     const since = performance.now();
-    from.away = { since, after: since - (from.presses.shift()?.answered ?? since), returnBy: since + GIVE_BACK_MS };
+    return from.away = { since, after: since - (from.presses.shift()?.answered ?? since), ask: since };
   }
 
   async function giveBack(mine: Loan) {
@@ -88,9 +88,14 @@ export function createFocusClient() {
       } else if (focused !== undefined) {
         // Another window, or a Space that the Person has taken over: they moved the focus themselves.
         if (!mine.from.get(focused)?.agentControls()) break;
-        taken(mine);
-        // A compositor can refuse at first, so ask until it works.
-        await chrome.windows.update(mine.to, { focused: true }).catch(() => undefined);
+        const away = taken(mine);
+        // A compositor can refuse at first, so ask until it works. On Wayland Chrome sends one request after
+        // the other, also when they are no longer needed. Many of them would hold up the next move of the focus
+        // and undo one of the Person, so the longer it takes, the longer the waits.
+        if (performance.now() >= away.ask) {
+          await chrome.windows.update(mine.to, { focused: true }).catch(() => undefined);
+          away.ask = performance.now() + (performance.now() - away.since) / 8;
+        }
       }
       const now = performance.now();
       const last = now - raiseMs();
@@ -98,7 +103,7 @@ export function createFocusClient() {
         if (answered <= last) moved(0);
         return answered > last;
       });
-      if (mine.away ? mine.away.returnBy < now : !mine.presses.length) break;
+      if (mine.away ? mine.away.since + GIVE_BACK_MS < now : !mine.presses.length) break;
       await sleep(POLL_MS);
     }
     if (loan === mine) loan = undefined;
