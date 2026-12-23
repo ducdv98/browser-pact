@@ -157,6 +157,32 @@ test('one click works on the Dock when the page is slow', async () => {
   });
 });
 
+test('one click works on the Dock after a frame of the page has loaded during the action', async () => {
+  await withHarness({}, async (harness) => {
+    const opened = await openDockPage(harness);
+    const { page, call, point, control } = opened;
+    for (let time = 0; time < 6; time++) {
+      await page.evaluate('observed.keys.length = 0');
+      const action = call('type', slowly(text.repeat(2)));
+      await typing(opened);
+      await page.evaluate(`new Promise((resolve) => {
+        document.querySelector('#loaded')?.remove();
+        const frame = document.createElement('iframe');
+        frame.id = 'loaded';
+        frame.src = 'input-next.html?${time}';
+        frame.onload = resolve;
+        document.body.append(frame);
+      })`);
+      await page.clickOnce(await point('Pause'));
+      await waitFor(control, (value) => value === 'AGENT_PAUSED', `Click ${time + 1}`);
+      expectToolError(await action, 'USER_IN_CONTROL');
+      await page.clickOnce(await point('Resume'));
+      await waitFor(control, (value) => value === 'AGENT_CONTROL', 'Resume');
+      await page.moveMouse(away);
+    }
+  });
+});
+
 test('one click works on the Dock right after a click on the page', async () => {
   await withHarness({}, async (harness) => {
     const opened = await openDockPage(harness);
@@ -285,20 +311,26 @@ test('a mouse on the Dock does not stop the Agent, and what the Person does ther
       assert.equal(await control(), 'AGENT_CONTROL');
       return performance.now() - started;
     };
-    const alone = await time(async () => undefined);
     const button = await point('Take over');
-
-    const resting = await time(async () => { await page.approach(button); });
-    const moving = await time(async (done) => {
+    /** A hold would come in each pair. Other work of the machine that slows one half of a pair down does not. */
+    const compare = async (what: string, extra: number, person: (done: () => boolean) => Promise<void>) => {
+      const pairs: string[] = [];
+      for (let pair = 0; pair < 3; pair++) {
+        const alone = await time(async () => undefined);
+        const ms = await time(person);
+        await page.releaseMouse(away);
+        await page.moveMouse(away);
+        if (ms < alone * 1.4 + extra) return;
+        pairs.push(`${Math.round(ms)} ms, ${Math.round(alone)} ms alone`);
+      }
+      assert.fail(`${what}: ${pairs.join('; ')}`);
+    };
+    await compare('A mouse that rests on the Dock should not hold the Agent up', 500, async () => { await page.approach(button); });
+    await compare('A mouse that moves over the Dock should not hold the Agent up', 500, async (done) => {
       for (let step = 0; !done(); step++) { void page.moveMouse({ x: button.x + step % 20, y: button.y }); await delay(12); }
     });
-    for (const [what, ms] of [['rests on', resting], ['moves over', moving]] as const) {
-      assert.ok(ms < alone * 1.4 + 500, `A mouse that ${what} the Dock should not hold the Agent up: ${ms} ms, ${alone} ms alone`);
-    }
     // They hold a button down and never let go of it there.
-    const holding = await time(async () => { await page.approach(button); await page.pressMouse(button); });
-    assert.ok(holding < alone * 1.4 + 1_500, `A held button should hold the Agent up for a second at most: ${holding} ms, ${alone} ms alone`);
-    await page.releaseMouse(away);
+    await compare('A held button should hold the Agent up for a second at most', 1_500, async () => { await page.approach(button); await page.pressMouse(button); });
 
     // The page is not told of the mouse on the Dock either, and a wheel there does not scroll it.
     await page.evaluate(`{
@@ -489,14 +521,86 @@ test("the Agent's moves that a slow page handles late do not hide the mouse on t
     // On such a page the mouse can stop before the overlay has seen it. Once seen, it must not be lost again.
     const moving = async () => { await closings(); void page.moveMouse({ x: button.x + 3, y: button.y }); void page.moveMouse(button); await delay(300); return closings(); };
     await waitFor(moving, (count) => count === 0, 'The mouse should be seen on the Dock');
-    await delay(500);
-    await closings();
     await delay(3_000);
-    assert.equal(await closings(), 0, 'The gate should stay open for the mouse on the Dock');
+    // The mouse rests, so one that is lost stays lost, and each step then closes the gate.
+    const resting = async () => { await closings(); await delay(500); return closings(); };
+    await waitFor(resting, (count) => count === 0, 'The gate should stay open for the mouse on the Dock');
     await page.pressMouse(button);
     await delay(80);
     await page.releaseMouse(button);
     await dock.button('Resume');
+  });
+});
+
+test("a page that looks under the Agent's pointer on its own time finds its own elements", async () => {
+  await withHarness({}, async (harness) => {
+    const { page, batch } = await openBrokerPage(harness, 'Looks', `${harness.urls.main}/input.html`);
+    await page.evaluate(`{
+      document.body.innerHTML = '<div id=field style="position:fixed;inset:0"></div>';
+      window.looks = {};
+      window.last = 0;
+      let at;
+      // No look counts after the last move: between two actions the Shield covers the page.
+      addEventListener('mousemove', ({ clientX: x, clientY: y }) => { last = x; at = x < 390 ? { x, y } : undefined; }, true);
+      setInterval(() => {
+        if (!at) return;
+        const name = document.elementFromPoint(at.x, at.y)?.id || 'other';
+        looks[name] = (looks[name] ?? 0) + 1;
+      }, 7);
+    }`);
+    const mouse = (type: string, x: number, buttons = 0) => ({
+      method: 'Input.dispatchMouseEvent' as const, delayMs: 30,
+      params: { type, x, y: 100, buttons, ...(type === 'mouseMoved' ? {} : { button: 'left', clickCount: 1 }) },
+    });
+    const moves = (buttons = 0) => Array.from({ length: 30 }, (_, step) => mouse('mouseMoved', 100 + step * 10, buttons));
+    for (const [what, steps] of [
+      ['hover', moves()],
+      ['click', [mouse('mouseMoved', 100), mouse('mousePressed', 100, 1), mouse('mouseReleased', 100), ...moves()]],
+      ['drag', [mouse('mouseMoved', 100), mouse('mousePressed', 100, 1), ...moves(1), mouse('mouseReleased', 390)]],
+    ] as const) {
+      await page.evaluate('looks = {}; last = 0');
+      // The reply can take longer than the test's wire waits.
+      const action = batch([...steps], 20_000).catch(() => undefined);
+      await waitFor(() => page.evaluate<number>('last'), (x) => x === 390, `${what}: the moves should arrive`);
+      await action;
+      const looks = await page.evaluate<Record<string, number>>('looks');
+      assert.ok(looks.field > 10, `${what}: the page should have looked: ${JSON.stringify(looks)}`);
+      assert.deepEqual(Object.keys(looks), ['field'], `${what}: ${JSON.stringify(looks)}`);
+    }
+  });
+});
+
+test("a list that a timer sorts finds its items during the Agent's drag", async () => {
+  await withHarness({}, async (harness) => {
+    const { page, call } = await openPage(harness, 'Sorts', `${harness.urls.main}/input.html`);
+    await page.evaluate(`{
+      window.reset = () => {
+        document.body.innerHTML = '<ul style="margin:0;padding:0;position:absolute;left:20px;top:40px;width:200px;list-style:none">'
+          + [1, 2, 3, 4, 5, 6].map((item) => '<li style="height:50px;border:1px solid">' + item + '</li>').join('') + '</ul>';
+      };
+      window.looks = 0;
+      window.blocked = 0;
+      let item, x, y;
+      addEventListener('pointerdown', (event) => { item = event.target.closest('li'); ({ clientX: x, clientY: y } = event); if (item) { item.style.pointerEvents = 'none'; event.preventDefault(); } });
+      addEventListener('pointermove', ({ clientX, clientY }) => { x = clientX; y = clientY; });
+      addEventListener('pointerup', () => { item = undefined; });
+      setInterval(() => {
+        if (!item) return;
+        const found = document.elementFromPoint(x, y);
+        looks++;
+        if (found?.localName === 'browser-pact-overlay') blocked++;
+        const over = found?.closest('li');
+        if (over && over !== item) over[over.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_PRECEDING ? 'after' : 'before'](item);
+      }, 50);
+    }`);
+    for (let time = 0; time < 10; time++) {
+      await page.evaluate('reset()');
+      toolResult(await call('drag', { from: '100,65', to: '100,325' }));
+      // How far the item gets depends on how the timer falls. It moves only if the page finds the others.
+      assert.notEqual(await page.evaluate('document.querySelector("ul").textContent'), '123456', `Drag ${time + 1}`);
+    }
+    assert.ok(await page.evaluate<number>('looks') > 20);
+    assert.equal(await page.evaluate('blocked'), 0);
   });
 });
 

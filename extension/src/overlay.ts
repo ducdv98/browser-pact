@@ -334,6 +334,7 @@ function setState(next: DockState | null) {
     gate.release();
     blocker.style.pointerEvents = '';
     blocker.style.visibility = '';
+    blocker.style.clipPath = '';
     host.removeAttribute('data-capture');
     recordingMode = null;
     syncVisualVisibility();
@@ -418,6 +419,7 @@ function connect() {
     }
     if (message.type === 'agent-point') {
       dockPointer?.setAgentPoint(message);
+      gate.setAgentPoint(message);
       return;
     }
     if (message.type === 'dock-focus') {

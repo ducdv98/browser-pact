@@ -1,6 +1,6 @@
 import { checkTypingFocus, describeElement, findFocusedElement } from '../../shared/focus.ts';
 import { CLAIM_KEY } from './overlay-messages.ts';
-import type { Box, GateRequest, HitResult, Permit, PermitReport } from './overlay-messages.ts';
+import type { AgentPoint, Box, GateRequest, HitResult, Permit, PermitReport } from './overlay-messages.ts';
 import { nextPaint } from './next-paint.ts';
 
 const INPUT_NOT_JUDGED = /^(iframe|frame|embed|object|fencedframe|portal)$/;
@@ -20,6 +20,8 @@ const KEY_TYPES = { down: new Set(['keydown', 'keypress']), up: new Set(['keyup'
 const SINGLE_TYPES = new Set(['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'keydown', 'keyup']);
 const DRAG_TYPES = new Set(['dragstart', 'dragenter', 'dragover', 'dragleave', 'drop']);
 const TOLERANCE = 1.5;
+/** From the Agent's pointer to each side of the hole in the blocker. A page can round the place. */
+const HOLE_PX = 2;
 /** Event times and the clock are rounded, each in its own way. */
 const CLOCK_MS = 0.2;
 const DRAG_MARK = 'application/x-browser-pact-drag';
@@ -310,8 +312,18 @@ export function createGate(options: {
     };
   }
 
-  /** A blocker that is up takes every press in the page and its frames, whatever the page does. */
+  /** Where the Agent's pointer is, in the top document. */
+  let agentPoint: AgentPoint | undefined;
+
+  /**
+   * A blocker that is up takes every press in the page and its frames, whatever the page does. During an action it has
+   * a hole at the Agent's pointer: a page can ask at any time what is there, as one does that sorts a list during a
+   * drag. Only the listeners keep the Person's input off that spot.
+   */
   function cover(covered: boolean) {
+    const { x, y } = agentPoint ?? {};
+    blocker.style.clipPath = armed && x !== undefined && y !== undefined
+      ? `path(evenodd, "M0 0H${innerWidth}V${innerHeight}H0ZM${x - HOLE_PX} ${y - HOLE_PX}h${2 * HOLE_PX}v${2 * HOLE_PX}h${-2 * HOLE_PX}Z")` : '';
     blocker.style.pointerEvents = covered ? '' : 'none';
     blocker.style.visibility = covered ? '' : 'hidden';
   }
@@ -374,6 +386,7 @@ export function createGate(options: {
   });
 
   return {
+    setAgentPoint(point: AgentPoint) { agentPoint = point; },
     admits, handle, isAgentInput, notePerson,
     get armed() { return armed; },
     get touching() { return permit?.kind === 'touch'; },

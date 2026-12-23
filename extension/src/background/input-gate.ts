@@ -145,14 +145,25 @@ export class InputGate {
     let failureError: unknown;
     let gateClosed = false;
     let navigated = false;
-    /** A new document in a frame has no Shield until it hears from the worker. */
-    let frameNavigated = false;
+    /** Frames with a new document, which has no Shield until it hears from the worker. */
+    const unshielded = new Set<number>();
+    let ended = false;
+    const awaitShield = async (frameId: number) => {
+      unshielded.add(frameId);
+      ignoreFailure(native.want('gap', false));
+      while (!ended && !signal.aborted) {
+        // The worker sends a new overlay its state first, so one that answers has its Shield up.
+        const answered = await this.channel.request(tabId, frameId, { type: 'gate-seen' }, 500).then(() => true, () => false);
+        if (answered) { unshielded.delete(frameId); return; }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    };
     /** The next command, or the end of the action, reports what is wrong. */
     const ignoreFailure = (change: Promise<unknown>) => void change.catch(() => undefined);
     const onCommitted = (details: chrome.webNavigation.WebNavigationFramedCallbackDetails) => {
       if (details.tabId !== tabId) return;
       if (details.frameId === 0) navigated = true;
-      else { frameNavigated = true; ignoreFailure(native.want('gap', false)); }
+      else void awaitShield(details.frameId);
     };
     chrome.webNavigation.onCommitted.addListener(onCommitted);
 
@@ -242,7 +253,7 @@ export class InputGate {
       const from = performance.now();
       const before = followed;
       while (followed < MOUSE_FOLLOW_MS && performance.now() - this.channel.dock(tabId).movedAt < MOUSE_REST_MS
-        && !atDock() && !this.channel.pressingBeside(tabId) && !frameNavigated && !signal?.aborted && !deadline.expired) {
+        && !atDock() && !this.channel.pressingBeside(tabId) && !unshielded.size && !signal.aborted && !deadline.expired) {
         await pause();
         followed = before + performance.now() - from;
       }
@@ -255,7 +266,7 @@ export class InputGate {
         // Such a gap costs the Agent two paints, so it does not come after each step, and lasts for a move of the mouse.
         if (paint && performance.now() - coveredAt < PAINTED_GAP_MS) return;
         try { await setCovered(true, paint); } catch { return; }
-        if (unpainted || frameNavigated || nativeDrag()) return;
+        if (unpainted || unshielded.size || nativeDrag()) return;
         await native.want('gap', true).catch(() => undefined);
         if (paint) await pause();
       } else {
@@ -457,7 +468,7 @@ export class InputGate {
         // that start Chrome's own drag, which any move of theirs prevents.
         movesHeld = state.pressed && !isPress(step) ? movesHeld + 1 : 0;
         dragSpoiled = report?.dragSpoiled ?? dragSpoiled;
-        if (index + 1 < steps.length && !frameNavigated && !nativeDrag() && (!state.pressed || (dragging && (movesHeld > 1 || report?.canDrag === false))) && !dialogOpen) await openGap();
+        if (index + 1 < steps.length && !unshielded.size && !nativeDrag() && (!state.pressed || (dragging && (movesHeld > 1 || report?.canDrag === false))) && !dialogOpen) await openGap();
         if (dialogOpen) {
           // What the step started is as far as the input goes; the rest waits for the dialog to be answered.
           progress.total = progress.dispatched;
@@ -502,6 +513,7 @@ export class InputGate {
       failureError = error;
     } finally {
       clearTimeout(timer);
+      ended = true;
       chrome.webNavigation.onCommitted.removeListener(onCommitted);
       chrome.debugger.onEvent.removeListener(onDebugger);
       // Chrome can have closed the gate although its answer never came.
