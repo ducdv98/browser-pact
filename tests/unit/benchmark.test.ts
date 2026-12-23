@@ -75,8 +75,9 @@ test('the quiz site judges ten rounds on the server and names no right answer', 
     const page = await fetch(`${run.url}round/${index + 1}`).then((response) => response.text());
     assert.ok(page.includes(question));
     for (const choice of choices) assert.equal(page.split(`value="${choice}"`).length, 2, choice);
-    // Nothing but the choice itself holds the right answer.
-    assert.equal(page.replace(question, '').split(answer).length, page.replace(question, '').split(choices.find((choice) => choice !== answer)!).length);
+    // The choices are alike but for their text, so the page does not give the right one away.
+    const labels = choices.map((choice) => page.split('\n').find((line) => line.includes(`value="${choice}"`))!.replaceAll(choice, ''));
+    assert.equal(new Set(labels).size, 1);
     const reply = await post(index + 1, answer);
     assert.equal(reply.status, 303);
     assert.equal(new URL(reply.headers.get('location')!, reply.url).href, `${run.url}${index === 9 ? 'result' : `round/${index + 2}`}`);

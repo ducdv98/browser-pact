@@ -78,7 +78,6 @@ const practicePage = layout('Practice', `<label>Player name <input name="player"
 <p id="ready" hidden>Ready to play</p>
 <script>
   function getReady() {
-    document.querySelector('#ready').hidden = true;
     setTimeout(() => { document.querySelector('#ready').hidden = false; }, ${revealMs});
   }
 </script>`);

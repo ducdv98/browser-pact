@@ -3,6 +3,7 @@
  * MCP client's side. Writes evidence/benchmark-scripted.json. Exits 1 when a target is missed.
  */
 import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { currentPlatform, recordEvidence } from '../scripts/evidence.ts';
 import { benchmarkMachine, evidenceChecks, requirementFailures } from '../scripts/g6-checks.ts';
@@ -14,17 +15,17 @@ import { summarize } from './statistics.ts';
 
 const item = 'benchmark-scripted';
 const { values } = parseArgs({ options: { short: { type: 'boolean', default: false }, out: { type: 'string' } } });
-if (values.short && !values.out) {
-  console.error('--short needs --out DIRECTORY: a run with so few samples is no evidence for the gate.');
+if (values.short && (!values.out || resolve(values.out) === resolve('evidence'))) {
+  console.error('--short needs --out with another directory than evidence: so few samples are no evidence for the gate.');
   process.exit(2);
 }
 // The first samples and tasks only warm up the browser and are left out.
-const size = values.short ? { samples: 2, warmUp: 1, tasks: 1, warmUpTasks: 1 }
+const size = values.short ? { samples: 2, warmUp: 1, tasks: 1, warmUpTasks: 0 }
   : { samples: 50, warmUp: 10, tasks: 10, warmUpTasks: 2 };
 
 function evidenceSource(env = process.env) {
   return env.GITHUB_RUN_ID ? `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`
-    : `npm run benchmark${values.short ? ' -- --short' : ''}`;
+    : `npm run benchmark${values.short ? ' -- --short --out DIR' : ''}`;
 }
 
 const { measurements, browserVersion } = await withHarness({}, async (harness) => {
@@ -83,10 +84,12 @@ const { measurements, browserVersion } = await withHarness({}, async (harness) =
     const screenshotMs = await measure(() => onTab('screenshot', { format: 'png' }));
 
     await onTab('navigate', { url: quiz.practiceUrl });
-    const waitMs = await measure(
-      () => onTab('wait', { text: 'Ready to play' }),
-      () => onTab('evaluate', { expression: 'getReady()' }),
-    );
+    // The page is told to show the text once the wait is on its way, so the wait has to look again.
+    const waitMs = await measure(async () => {
+      const wait = onTab('wait', { text: 'Ready to play' });
+      const [waited] = await Promise.all([wait, onTab('evaluate', { expression: 'getReady()' })]);
+      return waited;
+    }, () => onTab('evaluate', { expression: 'document.querySelector("#ready").hidden = true' }));
     const typeMs = await measure(
       () => onTab('type', { target: 'input[name=player]', text: 'Ada Lovelace' }),
       () => onTab('evaluate', { expression: 'document.querySelector("input[name=player]").value = ""' }),

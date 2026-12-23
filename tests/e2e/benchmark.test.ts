@@ -44,7 +44,9 @@ test('a short benchmark run measures every target and writes valid evidence', as
 });
 
 test('a short run cannot write into the evidence of the gate', async () => {
-  const { errors, status } = await runBenchmark('--short');
-  assert.equal(status, 2);
-  assert.match(errors, /--short needs --out/);
+  for (const out of [[], ['--out', 'evidence']]) {
+    const { errors, status } = await runBenchmark('--short', ...out);
+    assert.equal(status, 2);
+    assert.match(errors, /--short needs --out/);
+  }
 });
