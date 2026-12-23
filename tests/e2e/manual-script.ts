@@ -3,7 +3,7 @@
  * each point. Start one with `npm run manual -- NAME`.
  *
  * To add one, write tests/e2e/NAME.manual.ts that exports a ManualScript as its default. Its item is
- * manual-NAME, a check in scripts/g6-checks.ts. Use withManualHarness() for a browser with the extension.
+ * manual-NAME, or NAME for gnome-session, a check in scripts/g6-checks.ts. Use withManualHarness() for a browser with the extension.
  */
 import { execFileSync } from 'node:child_process';
 import { globSync, rmSync } from 'node:fs';
@@ -13,18 +13,28 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { codeChanged, currentPlatform, recordEvidence } from '../../scripts/evidence.ts';
-import { evidenceChecks } from '../../scripts/g6-checks.ts';
+import { evidenceChecks, fromSystem } from '../../scripts/g6-checks.ts';
 import { withHarness } from './harness.ts';
 
 export interface Operator {
-  /** Asks for the verdict on a point, and returns it. The scene, if given, repeats until the Person answers. */
-  check(point: string, scene?: () => Promise<unknown>): Promise<'pass' | 'fail'>;
+  /**
+   * Asks for the verdict on a point, and returns it. The scene, if given, repeats until the Person answers; its signal says
+   * that they did. The state, if given, is what the script can see itself: it is shown at each change and
+   * never replaces the verdict.
+   */
+  check(
+    point: string, scene?: (answered: AbortSignal) => Promise<unknown>, state?: () => Promise<string>,
+  ): Promise<'pass' | 'fail'>;
   /**
    * What was tested, for the evidence. withManualHarness() names its browser. A script that tests an installed
    * release names the commit of that release; otherwise it is the checkout.
    */
   tested(subject: { browserVersion?: string; commit?: string }): void;
   print(line: string): void;
+  /** Records a verdict that needs no Person, and shows what the script saw. */
+  measured(point: string, passed: boolean, seen: string): void;
+  /** Waits until the Person wants to go on, for example after a warning. */
+  proceed(): Promise<void>;
 }
 
 export interface ManualScript {
@@ -33,6 +43,8 @@ export interface ManualScript {
   title: string;
   /** What the Person should see or feel, by the name of each point. Every point needs a verdict. */
   points: Record<string, string>;
+  /** Why the script cannot run here. Asked before anything else happens. */
+  problem?(): string | undefined;
   run(operator: Operator): Promise<void>;
 }
 
@@ -46,7 +58,8 @@ class Stopped extends Error {}
 
 /** Writes the evidence when every point has a verdict. Any other end leaves no evidence at all. */
 export async function runManualScript(script: ManualScript, name: string, {
-  ask, stop, build = () => {}, print = console.log, directory = join(process.cwd(), 'evidence'), repeatMs = 1_500,
+  ask, stop, build = () => {}, print = console.log, directory = join(process.cwd(), 'evidence'),
+  repeatMs = 1_500, stateMs = 200,
 }: {
   /** Undefined means that the Person stopped. The signal ends a question whose scene broke. */
   ask(question: string, signal: AbortSignal): Promise<string | undefined>;
@@ -58,6 +71,8 @@ export async function runManualScript(script: ManualScript, name: string, {
   directory?: string;
   /** The pause between two plays of a scene. */
   repeatMs?: number;
+  /** The pause between two reads of the state. */
+  stateMs?: number;
 }) {
   // An earlier pass must not outlive a run that stops half way.
   rmSync(join(directory, `${script.item}.json`), { force: true });
@@ -77,19 +92,37 @@ export async function runManualScript(script: ManualScript, name: string, {
     }
   }
 
-  async function check(point: string, scene?: () => Promise<unknown>) {
+  const check: Operator['check'] = async (point, scene, state) => {
     const expectation = script.points[point];
     if (stop?.aborted) throw new Stopped();
     if (!expectation) throw new Error(`${name} has no point ${point}`);
     print(`\n${names.indexOf(point) + 1}/${names.length} ${point}\n  ${expectation}`);
     const question = new AbortController();
     const answered = new AbortController();
-    const playing = (async () => {
+    const pause = (ms: number) => delay(ms, undefined, { signal: answered.signal }).catch(() => undefined);
+    async function play() {
       while (scene && !answered.signal.aborted) {
-        await scene();
-        await delay(repeatMs, undefined, { signal: answered.signal }).catch(() => undefined);
+        await scene(answered.signal);
+        await pause(repeatMs);
       }
-    })();
+    }
+    async function watch() {
+      let previous: string | undefined;
+      let shown: string | undefined;
+      while (state && !answered.signal.aborted) {
+        // The Person may have closed the window it reads. They can still judge the point.
+        const seen = await state().catch((error: Error) => `nothing (${error.message})`);
+        // A value that is still changing would fill the terminal.
+        if (seen === previous && seen !== shown && !answered.signal.aborted) {
+          print(`  The script sees: ${seen}`);
+          shown = seen;
+        }
+        previous = seen;
+        await pause(stateMs);
+      }
+    }
+    const watching = watch();
+    const playing = play();
     try {
       return verdicts[point] = await Promise.race([
         answer(question.signal), playing.then(() => new Promise<never>(() => {})),
@@ -97,14 +130,28 @@ export async function runManualScript(script: ManualScript, name: string, {
     } finally {
       answered.abort();
       question.abort();
-      await playing;
+      await watching;
+      // Only after an answer: a scene can hang on a paused Agent, and a Person who stops must not wait for it.
+      if (verdicts[point]) await playing;
     }
+  };
+
+  function measured(point: string, passed: boolean, seen: string) {
+    if (stop?.aborted) throw new Stopped();
+    if (!script.points[point]) throw new Error(`${name} has no point ${point}`);
+    print(`\n${names.indexOf(point) + 1}/${names.length} ${point}\n  ${script.points[point]}\n  ${passed ? 'Yes' : 'NO'}: ${seen}`);
+    verdicts[point] = passed ? 'pass' : 'fail';
+  }
+
+  async function proceed() {
+    const text = await ask('\nPress Enter to go on, or q and Enter to stop: ', new AbortController().signal);
+    if (text === undefined || /^q(uit)?$/i.test(text.trim())) throw new Stopped();
   }
 
   print(`${script.title}: ${names.length} points`);
   try {
     await script.run({
-      check, print,
+      check, measured, print, proceed,
       tested(subject) {
         browserVersion = subject.browserVersion ?? browserVersion;
         commit = subject.commit ?? commit;
@@ -169,15 +216,21 @@ async function main() {
     console.error('A manual script needs a Person at a terminal.');
     return 2;
   }
+  const problem = script.problem?.();
+  if (problem) {
+    console.error(problem);
+    return 2;
+  }
   // The harness and its helpers read this. A Person cannot judge a headless browser.
   process.env.E2E_HEADLESS = '0';
   const { os } = currentPlatform();
   const wanted = evidenceChecks.get(script.item)?.os;
-  if (wanted && !os.startsWith(wanted)) console.log(`Note: the gate accepts this only from ${wanted}, not ${os}.`);
+  if (!fromSystem(os, wanted)) console.log(`Note: the gate accepts this only from ${wanted}, not ${os}.`);
   if (codeChanged('HEAD')) console.log('Note: the code differs from the last commit, so the gate will not accept this.');
 
   const terminal = createInterface({ input: process.stdin, output: process.stdout });
   const closed = new AbortController();
+  let asking = false;
   terminal.on('SIGINT', () => {
     console.log('\nStopping…');
     terminal.close();
@@ -187,14 +240,24 @@ async function main() {
     const verdict = await runManualScript(script, name, {
       directory: values.evidence,
       stop: closed.signal,
+      print(line) {
+        if (!asking) return console.log(line);
+        // Put the line above the open question, and keep what the Person has typed.
+        process.stdout.write('\r\x1b[J');
+        console.log(line);
+        terminal.prompt(true);
+      },
       build: () => { execFileSync(process.execPath, ['scripts/build-extension.ts'], { stdio: 'inherit' }); },
       ask: async (question, signal) => {
         if (closed.signal.aborted) return undefined;
+        asking = true;
         try {
           return await terminal.question(question, { signal: AbortSignal.any([signal, closed.signal]) });
         } catch (error) {
           if (closed.signal.aborted || signal.aborted) return undefined;
           throw error;
+        } finally {
+          asking = false;
         }
       },
     });

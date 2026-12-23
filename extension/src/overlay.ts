@@ -53,6 +53,8 @@ const KEY_REPORT_MS = 300;
 let keyReportedAt = -KEY_REPORT_MS;
 const MOUSE_REPORT_MS = 50;
 let mouseReportedAt = -MOUSE_REPORT_MS;
+/** Where the Person's mouse was seen last, on the screen. */
+let mousePlace: { x: number; y: number } | undefined;
 let heartbeat: number | undefined;
 
 const inputEvents = [
@@ -101,10 +103,18 @@ function reportMouse({ clientX, clientY }: MouseEvent) {
   send({ type: 'mouse-moved' });
 }
 
+/** Chrome also sends pointerover to a resting mouse, when the shield or the page changes under it. */
+function mouseMoved({ type, screenX: x, screenY: y }: PointerEvent) {
+  const before = mousePlace;
+  if (!before || type === 'pointermove') mousePlace = { x, y };
+  return type === 'pointermove' && !!before && (before.x !== x || before.y !== y);
+}
+
 function filterInput(event: Event) {
   if (!event.isTrusted) return;
   if (event instanceof PointerEvent && event.pointerType === 'mouse'
-    && (event.type === 'pointermove' || event.type === 'pointerover') && !gate.armed && !gate.isAgentInput(event)) {
+    && (event.type === 'pointermove' || event.type === 'pointerover') && !gate.armed && !gate.isAgentInput(event)
+    && mouseMoved(event)) {
     dock?.revealRecording();
   }
   const overDock = targetsDock(event);
@@ -339,10 +349,10 @@ function syncVisualVisibility() {
 }
 
 function replyVisibility(port: chrome.runtime.Port, id: number, waitForPaint: boolean) {
-  const reply = () => { if (connection === port) send({ type: 'gate-reply', id }); };
+  const reply = (painted: boolean) => { if (connection === port) send({ type: 'gate-reply', id, result: { painted } }); };
   if (waitForPaint && host.isConnected && document.visibilityState === 'visible') {
     void nextPaint().then(reply);
-  } else reply();
+  } else reply(!waitForPaint || !host.isConnected);
 }
 
 function send(request: OverlayRequest) {

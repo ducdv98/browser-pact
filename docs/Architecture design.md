@@ -24,7 +24,7 @@ Read the diagram top down for an agent command and bottom up for an action by th
 | Script runner | `mcp/run.ts`, `mcp/run-worker.ts` | `browser_run`: child Node process under the permission model, JSON lines over stdout, hard-stop kill |
 | Reports | `mcp/report.ts` | Report steps, request grouping, notes, Markdown/JSON/PNG export, cURL |
 | Recordings | `mcp/recorder.ts`, `mcp/recording-player.html` | Screencast frames, retention, HTML player export, ffmpeg MP4/GIF via headless Chrome |
-| Guards | `mcp/path-guard.ts`, `mcp/redact.ts`, `shared/local-url.ts` | Host file rules, credential masking, local-URL detection |
+| Guards | `mcp/path-guard.ts`, `mcp/host-file.ts`, `mcp/redact.ts`, `shared/local-url.ts` | Host file rules, saves within them, credential masking, local-URL detection |
 | Helpers | `mcp/keys.ts`, `mcp/snapshot.ts`, `mcp/input-error.ts`, `mcp/navigation-error.ts`, `mcp/update-notice.ts` | Key chords, snapshot formatting, error wording |
 | Broker client | `mcp/broker-client.ts` | Socket connect, hello with token, agent key, reconnect secret, request ids, events, reconnect |
 | Broker | `broker/broker.ts`, `native-io.ts`, `paths.ts`, `browser.ts` | Native messaging host: length-prefixed stdio to the extension, token-authenticated unix socket to MCP servers, agent-key stamping, proofs |
@@ -145,9 +145,9 @@ Create tests first, then build until they pass. A test is never loosened to get 
 | Layer | What | How we use it |
 | --- | --- | --- |
 | Typecheck | `tsc -p tsconfig.json` (TypeScript 7) | Required on every PR |
-| Unit | 60 files, `node --test tests/unit/*.test.ts`, under a minute | Written first from the spec; every PR |
-| End to end | 41 files, real Chrome with a temporary profile, the extension loaded, the real broker and MCP server; human input simulated as trusted events | Written first from the spec; run per area locally, full suite in CI |
-| Manual | 7 `*.manual.ts` scripts (demo video, visual, Claude Code session, site) | Run before releases on macOS |
+| Unit | 62 files, `node --test tests/unit/*.test.ts`, under a minute | Written first from the spec; every PR |
+| End to end | 44 files, real Chrome with a temporary profile, the extension loaded, the real broker and MCP server; human input simulated as trusted events | Written first from the spec; run per area locally, full suite in CI |
+| Manual | 7 `*.manual.ts` scripts (demo video, visual, Claude Code session, site), and one for a GNOME Wayland session | Run before releases on macOS; the GNOME one on Linux |
 | Benchmark | `bench/agent.ts`, `bench/run.ts` against the quiz site | Check the bench |
 
 

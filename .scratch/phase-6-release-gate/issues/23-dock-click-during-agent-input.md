@@ -38,6 +38,7 @@ With a Person who moves the mouse all the time over the page:
 | --- | --- | --- |
 | Scrolls that moved the page | 20 of 44 | 44 of 44 |
 | Native drags reported as done that did not drop | 5 of 25 | 0 of 25 (4 of them `INPUT_INTERRUPTED`) |
+| The same, with the mouse going to the Dock | 7 of 40 | 0 of 320 (5 of them `INPUT_INTERRUPTED`) |
 | `browser_type` with an unconfirmed click, Person clicking the page | 2 of 90 | 1 of 90 |
 
 ## Approach
@@ -69,19 +70,23 @@ What the overlay sees with the gate closed: nothing. A fast click without a move
 
 - A wheel of the Agent was refused by the Shield when the page handled it after Chrome had answered (`results`: "a wheel scrolls the page although a Person moves the mouse all the time"). It was there before.
 - A Person's mouse move between the Agent's press and the start of a native drag kept the drag from starting, and the Agent was told that it worked. It now gets `INPUT_INTERRUPTED` (`dock-click`: "a Person at the Dock during a drag leaves the Agent's drag whole").
+- A native drag could be reported as done although the page did not get the drop. It now gets `INPUT_INTERRUPTED` (`dock-click`: "a native drag keeps its gate closed until the drop, and tells when the page did not get the drop").
 - The page could see the Person's mouse on the Dock, and a wheel there scrolled it. Not any more while an action runs.
 
 ## Decisions for the owner to review
 
 - **The native gate is open between two steps**, where it was closed. Alternative: closed, with a pause when the mouse nears the Dock, which cannot see the mouse come. Undo: the `gap` reason in `input-gate.ts`.
-- **The test "cleanup after Take over does not open the input gate of the next action" expects 160 changes of the gate, not 82**, because the gate now also opens between steps. It still demands that they alternate exactly, so a stray opening fails it.
+- **The test "cleanup after Take over does not open the input gate of the next action" expects 162 changes of the gate, not 82**, because the gate now also opens between steps and before the first. It still demands that they alternate exactly, so a stray opening fails it.
 - **For 1 s after a key of the Person the gate closes around permits again**, also with the mouse on the Dock. A click in that second can be lost. Alternative: keep it open, and accept that the same key at the same moment passes for the Agent's more easily. Undo: `TYPING_MS` in `overlay-channel.ts`.
+- **A drag waits up to 1 s before its press** for a mouse that has just come to the Dock or is still moving. A Person who keeps the mouse moving over the page makes each drag up to 1 s slower.
+- **The page does not see the Person's mouse on the Dock while an action runs.** Before, it could.
 - **A press on the Dock holds the Agent for 1 s at most in a burst.** Undo or change: `DOCK_HOLD_MS`.
 
 ## Left as it is
 
 - Chrome drops every press in the middle of a native drag (measured with a drag kept running). A drag therefore waits up to 1 s before its press for a mouse that has just come to the Dock, but a press that falls into a running one is lost.
-- In tests a Person's mouse move during a native drag becomes a drag event, and the drop can then miss while the tool reports `html5`. The moves come through DevTools; whether a real mouse does this is not checked.
+- The Person's mouse of all these tests comes through DevTools. No test used a real mouse.
+- `dock-click`: "the Agent's moves that a slow page handles late do not hide the mouse on the Dock" also passes without the memory of ended permits (`wasAgentInput`), so it guards the behaviour but does not prove that part of the code. Traces under load showed such late moves.
 - A touch or pen that comes down on the Dock without a move before it can be lost during an action.
 - Seen before the change too: a Person's press on the page's own scrollbar scrolls the page although the Agent drives, also between actions. A scrollbar inside the page moved only while an action ran.
 - If Chrome replaces the debugger session in the middle of an action, the rest of it runs with the native gate open and only the Shield. It was so before.

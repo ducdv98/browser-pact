@@ -249,6 +249,11 @@ export function benchmarkFailures({ platform, browserVersion }: Evidence) {
   return failures;
 }
 
+/** Whether a platform name, such as "Ubuntu 24.04", is the system that a check wants. */
+export function fromSystem(name: string, wanted: EvidenceCheck['os']) {
+  return wanted === 'Linux' ? !/^(?:macOS|win32)/.test(name) : name.startsWith(wanted ?? '');
+}
+
 function judgeEvidence(id: string, text: string, sameCode: ReadonlySet<string>, privateWords: readonly string[]): CheckResult {
   const file = `evidence/${id}.json`;
   const { evidence, refused } = readEvidence(id, text, privateWords);
@@ -261,8 +266,7 @@ function judgeEvidence(id: string, text: string, sameCode: ReadonlySet<string>, 
   const failures = requirementFailures(id, measurements);
   if (evidence.verdict === 'fail') failures.unshift('recorded as failed');
   if (benchmark) failures.push(...benchmarkFailures(evidence));
-  const rightOs = os === 'Linux' ? !/^(?:macOS|win32)/.test(platform.os) : platform.os.startsWith(os ?? '');
-  if (!rightOs) failures.push(`platform is ${platform.os}, not ${os}`);
+  if (!fromSystem(platform.os, os)) failures.push(`platform is ${platform.os}, not ${os}`);
   return { ...result, ...outcome(failures, [], `${evidence.date.slice(0, 10)}, ${platform.os}, ${evidence.browserVersion}`) };
 }
 

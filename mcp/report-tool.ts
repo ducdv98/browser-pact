@@ -1,7 +1,4 @@
-import {
-  closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync,
-  realpathSync, statSync, unlinkSync, writeFileSync,
-} from 'node:fs';
+import { closeSync, constants, mkdtempSync, openSync, unlinkSync, writeFileSync } from 'node:fs';
 import { lstat, mkdir, realpath } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { homedir } from 'node:os';
@@ -15,6 +12,7 @@ import { Blocks } from './blocks.ts';
 import { fail } from './engine.ts';
 import type { Engine, NetRecord, TabState } from './engine.ts';
 import { checkHostPath } from './evaluation-file.ts';
+import { openFolder, openHostFolder } from './host-file.ts';
 import { classifyRequest, createReport, REPORT_ACTION_LIMIT, REPORT_STEP_LIMIT } from './report.ts';
 import type { ReportAction, ReportCapture, ReportDraft, ReportFields, ReportRequest, ReportStep } from './report.ts';
 import { tools } from './tool-schemas.ts';
@@ -118,99 +116,25 @@ export function panelReportView(draft: ReportDraft, revision: number): PanelRepo
   }) } };
 }
 
-async function optionalFile(path: string) {
-  return lstat(path).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== 'ENOENT') throw error;
-  });
-}
-
-export function openReportDirectory(folder: string, path = folder) {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-  const close = () => closeSync(fd);
-  try {
-    const { dev, ino } = fstatSync(fd, { bigint: true });
-    const matches = (info: { dev: bigint; ino: bigint }) => info.dev === dev && info.ino === ino;
-    if (process.platform === 'linux') {
-      const anchor = `/proc/self/fd/${fd}/`;
-      if (realpathSync(anchor) !== folder || !matches(lstatSync(anchor, { bigint: true }))) {
-        fail('BAD_REQUEST', 'The report folder changed while it was being opened.');
-      }
-      return { close, folder, within: <T>(operation: (base: string) => T) => operation(anchor) };
-    }
-    // On systems without traversable descriptor paths, the working directory pins the inode.
-    // Keep this scope synchronous and verify it against the original descriptor before writing.
-    function within<T>(operation: (base: string) => T) {
-      const previous = process.cwd();
-      process.chdir(folder);
-      try {
-        if (realpathSync('.') !== folder || !matches(statSync('.', { bigint: true }))) {
-          fail('BAD_REQUEST', 'The report folder changed while it was being opened.');
-        }
-        return operation('.');
-      } finally {
-        process.chdir(previous);
-      }
-    }
-    within(() => undefined);
-    return { close, folder, within };
-  } catch (error) {
-    close();
-    throw error;
-  }
-}
-
 async function reportDirectory(dir: string | undefined, title: string) {
   if (dir === undefined) {
     const root = join(resolveStateFolder(homedir(), process.env), 'reports');
     await mkdir(root, { mode: 0o700, recursive: true });
     if (!(await lstat(root)).isDirectory()) fail('BAD_REQUEST', 'The reports folder must be a directory.');
-    const parent = openReportDirectory(join(await realpath(dirname(root)), basename(root)));
+    const parent = openFolder(join(await realpath(dirname(root)), basename(root)));
     try {
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
       const name = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 64) || 'report';
       return parent.within((base) => {
         const created = mkdtempSync(join(base, `${stamp}-${name}-`));
-        return openReportDirectory(join(parent.folder, basename(created)), created);
+        return openFolder(join(parent.folder, basename(created)), created);
       });
     } finally {
       parent.close();
     }
   }
   if (!isAbsolute(dir)) fail('BAD_REQUEST', 'Pass an absolute path for the report folder.');
-  await checkHostPath(dir, 'write');
-
-  // Pin the existing ancestor, then create and open each missing directory through its parent.
-  const missing: string[] = [];
-  let base = dir;
-  while (!await optionalFile(base)) {
-    const name = basename(base);
-    if (name === '.' || name === '..' || base === dirname(base)) fail('BAD_REQUEST', 'Pass a valid report folder.');
-    missing.unshift(name);
-    base = dirname(base);
-  }
-  let pinned = openReportDirectory(await realpath(base));
-  try {
-    await checkHostPath(pinned.folder, 'write');
-    for (const name of missing) {
-      const folder = join(pinned.folder, name);
-      await checkHostPath(folder, 'write');
-      const next = pinned.within((base) => {
-        const child = join(base, name);
-        try {
-          mkdirSync(child, { mode: 0o700 });
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        }
-        return openReportDirectory(folder, child);
-      });
-      pinned.close();
-      pinned = next;
-    }
-    return pinned;
-  } catch (error) {
-    pinned.close();
-    throw error;
-  }
+  return openHostFolder(dir);
 }
 
 export async function saveReport(dir: string | undefined, draft: ReturnType<Draft['render']>, screenshots: Map<number, string>) {

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Delivery desk</title>
+<style>
+  body { margin: 0; padding: 24px 40px; background: #fff; color: #1b1f24; font: 16px/1.5 system-ui, sans-serif; }
+  main { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; max-width: 960px; }
+  h1 { grid-column: 1 / -1; margin: 0; }
+  textarea { box-sizing: border-box; display: block; width: 100%; height: 200px; margin-top: 6px; padding: 10px; font: inherit; }
+  button { font: inherit; padding: 8px 14px; }
+</style>
+<main>
+  <h1>Delivery desk</h1>
+  <label>The Agent writes here<textarea id="note"></textarea></label>
+  <label>You write here<textarea id="yours"></textarea></label>
+  <p><button id="count">Count a parcel</button> Parcels: <output id="parcels">0</output></p>
+</main>
+<script>
+  // Input that reached the Person's own controls. The Agent never uses them.
+  window.received = { keys: 0, clicks: 0 };
+  const parcels = document.querySelector('#parcels');
+  document.querySelector('#yours').addEventListener('keydown', () => { received.keys++; });
+  document.querySelector('#count').addEventListener('click', () => { parcels.value = ++received.clicks; });
+</script>

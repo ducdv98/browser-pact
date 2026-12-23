@@ -123,7 +123,7 @@ Performance work uses `Tracing` instead of `Profiler`. `browser_capabilities` re
 | `extension/` | `manifest.json`; `src/background/` (service worker and its modules: debugger, CDP policy, known methods, input permits and deadlines, frame input, panel hub, hand-off notice, recovery); `src/content/` (overlay, effects, frame input); `src/overview/`, `src/panel/` |
 | `scripts/` | build, release build, install, doctor, isolated Chrome, release verify and smoke, CDP protocol diff, CI helpers |
 | `test-site/`, `demo/shop/` | Local pages for tests; a demo shop with planted bugs |
-| `tests/unit/`, `tests/e2e/`, `tests/fixtures/` | Unit and end-to-end tests and their fixtures; 7 `*.manual.ts` scripts (demo video, visual check, Claude Code session, site) run by hand on macOS before releases |
+| `tests/unit/`, `tests/e2e/`, `tests/fixtures/` | Unit and end-to-end tests and their fixtures; 7 `*.manual.ts` scripts (demo video, visual check, Claude Code session, site) run by hand on macOS before releases, and `gnome-session.manual.ts`, run in a real GNOME Wayland session |
 | `bench/` | Benchmark: the quiz site, a scripted run (`bench/run.ts`) and a real-agent run (`bench/agent.ts`) |
 | `site/` | The product site |
 | `evidence/` | Results that `check:g6` reads, one JSON file per check |
@@ -652,12 +652,12 @@ The engine sends an `input.batch`. The service worker, at the head of the Space�
    2. **Identify the frame.** The content script posts a one-time nonce into the `<iframe>`, and the document that gets it claims it; an unused claim expires after 5 s. Requests are bound to that document: one that has replaced it gets no permit and no keys, and the step fails with `PAGE_NAVIGATED` (`INPUT_INTERRUPTED` once input went out).
    3. **Permit.** Close the native gate if it is open since the last step. Only the destination document (both of them for a held button, as above) installs a short-lived permit for the step’s event types, button and local coordinates or key, and acknowledges. A press permit admits no release and the other way round, and each press or release only once. All other documents keep filtering.
    4. **Dispatch.** Re-check Space control; open the native gate, send the step, close it; revoke the permit. After a touch move, the permit stays until the document has drawn, because Chrome can answer the move before the page gets it. After a wheel, the permit first ends for input that Chrome takes from then on, because a busy page can still have the agent’s wheel to handle, and the native gate stays open until each document on the way has drawn (at most 0.5 s if Chrome is not drawing it, 0.9 s if it does not answer): Chrome passes the unused scroll of an iframe up to the page only after it answered, and drops it if the gate is closed.
-   5. **Between two steps**, and before the first, no permit is installed, and the native gate is open: the shield’s listeners refuse all input, as between two actions, and the overlay sees the person’s mouse come to the Dock. It stays closed between the press and release of a click, in a drag from something natively draggable until the page has had the two moves after the press, and once a frame has navigated, because its new document has no shield at first.
+   5. **Between two steps**, and before the first, no permit is installed, and the native gate is open: the shield’s listeners refuse all input, as between two actions, and the overlay sees the person’s mouse come to the Dock. It stays closed between the press and release of a click, in a drag from something natively draggable until the page has had the two moves after the press, during the whole of a native drag, and once a frame has navigated, because its new document has no shield at first.
 3. At the end restore the top blocker and reopen native input to the shield’s control. The next burst on the tab starts only after this, also when Take over ended the action.
 
 ### The person’s click on the Dock
 
-Chrome drops a press while the native gate is closed, and nothing can bring it back. So the overlay follows the person’s mouse. As soon as a trusted mouse event that is not the agent’s is over the Dock, it tells the worker, and the native gate stays open until the mouse leaves (the overlay of a frame also tells when the mouse is in it), also while a permit is installed. The agent goes on meanwhile. The Dock takes the person’s mouse and wheel and the page is not told of it; the shield’s listeners alone keep the rest of the person’s input off the page. For 1 s after a key of the person the gate closes around each permit as usual, because their key could pass for the agent’s.
+Chrome drops a press while the native gate is closed, and nothing can bring it back. So the overlay follows the person’s mouse. As soon as a trusted mouse event that is not the agent’s is over the Dock, it tells the worker, and the native gate stays open until the mouse leaves (the overlay of a frame also tells when the mouse is in it), also while a permit is installed, but not during a native drag. The agent goes on meanwhile. The Dock takes the person’s mouse and wheel and the page is not told of it; the shield’s listeners alone keep the rest of the person’s input off the page. For 1 s after a key of the person the gate closes around each permit as usual, because their key could pass for the agent’s.
 
 - **Hold.** While the person holds a Dock button pressed, no step starts, so that their release and click come first. A press during the agent’s own click waits for its release instead. Chrome takes no mouse input at all during a native drag, so a drag also waits, before its press, for a mouse that has just come to the Dock or has not been still for 100 ms. A hold ends 1 s after the press or the arrival, and one burst holds for 1 s at most in all. It counts against the burst’s deadline. A mouse that rests on the Dock, moves over it or never lets go cannot stall the agent beyond that.
 - **Click.** During an action a press and a release on the same Dock button use it, not Chrome’s click, which does not come if the agent pressed elsewhere in between or the page captured the mouse.
@@ -717,6 +717,7 @@ Chrome drops all input to a tab while one of its own tab-modal dialogs covers it
 - Native drag events reach the page even while Chrome ignores input, so agent drag events carry an extra `application/x-browser-pact-drag` item holding a fresh secret per burst. The shield admits a `drop` in any frame only while the agent’s drop is dispatched, once, carrying that secret. A human drop during the burst is cancelled.
 - Chrome scrolls a page while a drag is within 20 px of its edge. `browser_drag` first scrolls a drop target that close to the top or bottom edge to the middle, so that it does not move away.
 - A person’s mouse move between the agent’s press and the start of a native drag makes Chrome forget the button, and the page starts no drag. If something draggable was pressed, the person’s mouse moved and no drag started, the agent gets `INPUT_INTERRUPTED`.
+- During a native drag the native gate is open only for the drag’s own steps. If the page did not get the drop although it had accepted one, or the last drag event it got was not at the agent’s place, the agent gets `INPUT_INTERRUPTED`. A target that takes no drop is no error.
 - An aborted drag sends `dragCancel` (page gets `dragend`, no drop). A cancelled native drag counts as ended only once Chrome confirmed the cancel. The drag path is frozen after a short wait for a late native drag; a native drag intercepted later is cancelled.
 - Drag events cannot reach a cross-site (out-of-process) iframe. The extension hit-tests the press origin before the press and the drop point before each native drag event (with the shield inert): a frame element there means a cross-site iframe, and the drag is cancelled with `ELEMENT_NOT_ACTIONABLE`.
 
@@ -825,7 +826,7 @@ The cURL keeps method, URL, body and only `content-type`, `accept`, `accept-lang
 
 | Action | Behaviour |
 | --- | --- |
-| `start` | `live` (default true) keeps the real agent cursor and labels in frames; `live: false` hides the cursor too and export draws a cursor and click rings from the timeline. While recording the dock, dot field and edge light are hidden (the shield still works); moving the mouse over the page shows the dock briefly with a REC mark; the toolbar icon shows REC. On hand-off the dock shows as usual. Auto-stop after `maxMinutes` (default 5, max 15) or 400 MB |
+| `start` | Hides the overlay, waits until the page has painted without it, starts the screencast, and returns once the first frame is there (at most 2 s): a recording begins with the page and never with the overlay. `live` (default true) keeps the real agent cursor and labels in frames; `live: false` hides the cursor too and export draws a cursor and click rings from the timeline. While recording the dock, dot field and edge light are hidden (the shield still works); moving the mouse over the page shows the dock briefly with a REC mark (a mouse at rest does not, also when the page changes under it); the toolbar icon shows REC. On hand-off the dock shows as usual. Auto-stop after `maxMinutes` (default 5, max 15) or 400 MB |
 | `stop` | Returns the recording id |
 | `status` | Frames and size so far |
 | `export` | `html` (default): `recording.html`, a player with the steps beside the video, a scrubber with step marks, speeds, a “skip idle time” switch (waits longer than `maxIdleMs`, default on), and a button that saves a WebM. Frames up to 60 MB are embedded (one file); above that the page reads `frames/` next to it. `mp4`/`gif`: frames rendered by the same player in a headless Chrome with a temporary profile, piped to ffmpeg. Without ffmpeg on PATH → `FFMPEG_MISSING` (never install it without asking the person) |
@@ -899,8 +900,9 @@ Applied to every tool that reads or writes a host file: upload, download save, s
 | State folder `~/.browser-pact` | nothing may be written; only `reports`, `recordings`, `captures` may be read |
 | Writes into any `.`-named file or folder deeper under home | refused (`.git/config`, `.envrc`, `.vscode/tasks.json`, `.mcp.json`: tools load and run those) |
 | Overwrite | saving a download, screenshot or trace never replaces an existing file unless `overwrite: true` |
-| Folders in raw file commands | may not contain the home or state folder (the page would get every file below it) |
-| Resolution | compared after resolving symlinks (also dangling ones and `..` after a link), and by file identity (device + inode) so another name for the same folder (macOS `/System/Volumes/Data/Users/...`, bind mounts) gets the same rule; case-insensitive on macOS |
+| Folders in raw file commands | may not contain the home or state folder (the page would get every file below it), by path or by file identity, also when `BROWSER_PACT_ALLOW_PATHS` names it |
+| Writing | the file is made in the folder that was checked, held open meanwhile, so a link that is put in place of a folder or the file during a save is not followed; a file with several hard links is not replaced |
+| Resolution | compared after resolving symlinks (also dangling ones, chains, and `..` after a link; links that lead only to each other are refused), and by file identity (device + inode) so another name for the same folder (macOS `/System/Volumes/Data/Users/...`, bind mounts) gets the same rule; case-insensitive on macOS |
 | Opt-out | `BROWSER_PACT_ALLOW_PATHS` in the MCP server’s environment: absolute folders separated by `:` (`;` on Windows). No tool parameter can lift a rule; the state folder stays protected even then |
 
 Files written by tools are owner-only (0600; folders 0700).
@@ -975,7 +977,7 @@ A closed Shadow DOM host shown as a popover in the top layer (re-raised when pag
 - **Agent label** from the raw agent name: contains “claude” → “Claude Code” (with “code”) or “Claude”, mark “C”; “codex”, “openai” or “gpt” → “Codex”, mark “Cx”; “gemini” → “Gemini”, mark “G”; otherwise the name without a trailing number, title-cased, with a sparkle mark. Neutral monograms only, no third-party logos.
 - Drag the grip on the left edge to move it; the position persists (validated dock preferences saved through a background message, never direct storage access). Dragged against the left or right edge it tucks into a small tab there; click the tab to bring it back. Never tucked while the agent waits for the person.
 - Buttons act only on trusted clicks. A press on the Dock does not move the focus, so the agent’s next key still goes to its field. While the agent drives or is paused, the person’s Tab and Shift+Tab lead into the Dock and through its buttons, then back to the page; the agent’s next key also returns the focus to its field. The agent’s keys never reach the Dock, and its own Tab passes the Dock by. The page does not see keys pressed in the Dock. A state change plays a short swap animation.
-- While recording: hidden; mouse over the page shows it briefly with a REC mark.
+- While recording: hidden; moving the mouse over the page shows it briefly with a REC mark. Only a new place on the screen counts: Chrome also sends `pointerover` to a mouse at rest.
 
 ### Spaces overview (`overview.html`)
 
@@ -1095,11 +1097,11 @@ Each check prints ok or fail with the next step to take: platform (macOS, Linux 
 
 ### Isolated profile (`node scripts/isolated-chrome.mjs <name>`)
 
-Starts a separate browser process with its own profile under `~/.browser-pact/isolated/<name>/profile` and its own state folder (`.../state`: token, socket, broker), with the extension installed. The browser is controlled through `--remote-debugging-pipe` held only by the launcher (no TCP port); the launcher stays alive as the pipe holder and the browser exits with it. It prints the `claude mcp add` command for that instance (with `BROWSER_PACT_HOME` pointing at its state). Options `--browser`, `--headless`, `--url`. A profile stays with the browser that created it. Brave ignores `--user-data-dir` for native hosts: on Linux the launcher moves its per-user folders inside the profile (`XDG_CONFIG_HOME`); on macOS that would take cookies and passwords out of the Keychain, so isolated mode refuses Brave there.
+Starts a separate browser process with its own profile under `~/.browser-pact/isolated/<name>/profile` and its own state folder (`.../state`: token, socket, broker), with the extension installed. The browser is controlled through `--remote-debugging-pipe` held only by the launcher (no TCP port); the launcher stays alive as the pipe holder and the browser exits with it. If the Broker does not report the extension within 30 seconds, or the browser closes before that, the launcher ends the browser and the processes that it started, and exits with code 1. The profile stays. It prints the `claude mcp add` command for that instance (with `BROWSER_PACT_HOME` pointing at its state). Options `--browser`, `--headless`, `--url`. A profile stays with the browser that created it. Brave ignores `--user-data-dir` for native hosts: on Linux the launcher moves its per-user folders inside the profile (`XDG_CONFIG_HOME`); on macOS that would take cookies and passwords out of the Keychain, so isolated mode refuses Brave there.
 
 ### GNOME focus guard (Linux Wayland)
 
-On GNOME’s mutter with its default `focus-new-windows 'smart'`, every new window takes the focus and Chrome cannot open one in the background. Before opening an unfocused Space window the extension sends `quiet` (1000 ms lease, expires after 1.5 s of waiting); the broker runs exactly `gsettings set org.gnome.desktop.wm.preferences focus-new-windows strict` for at most 3 s, then restores the person’s value (only if it is still `strict`). The value to restore is written first to `run/focus-guard.json` (0600) and repaired at the next broker start. Nothing in the request reaches the command line; agents cannot send `quiet`. If the value already is `strict`, nothing changes. Off with `{"gnomeFocusGuard": false}` in `settings.json`. On X11, Chrome itself activates the window on every press it delivers, so Spaces come forward on clicks; browser-pact activates the window just before each press there (otherwise the window manager can report the real pointer mid-press), and on Wayland it stops asking after two refusals.
+On GNOME’s mutter with its default `focus-new-windows 'smart'`, every new window takes the focus and Chrome cannot open one in the background. Before opening an unfocused Space window, new or restored, the extension sends `quiet` (1000 ms lease, expires after 1.5 s of waiting); the broker runs exactly `gsettings set org.gnome.desktop.wm.preferences focus-new-windows strict` for at most 3 s, then restores the person’s value (only if it is still `strict`). The value to restore is written first to `run/focus-guard.json` (0600) and repaired at the next broker start, also when the guard is off by then; if a restore fails, the next lease or broker start tries again. Nothing in the request reaches the command line; agents cannot send `quiet`. If the value already is `strict`, nothing changes. Off with `{"gnomeFocusGuard": false}` in `settings.json`. On X11, Chrome itself activates the window on every press it delivers, so Spaces come forward on clicks; browser-pact activates the window just before each press there (otherwise the window manager can report the real pointer mid-press), and on Wayland it stops asking after two refusals. The leases go on then; they stop only after two refused in a row.
 
 ### Auto-update
 
@@ -1137,7 +1139,7 @@ Tarball `manifest.json`: `{"name": "browser-pact", "version": "X.Y.Z", "protocol
 | `npm run typecheck` | `tsc` over everything |
 | `npm test` | Unit tests, `node --test tests/unit/*.test.ts`, under a minute |
 | `npm run test:e2e` | End-to-end tests, one at a time, in real Chrome |
-| `npm run manual -- NAME` | One manual script, `tests/e2e/NAME.manual.ts`, for a person at a terminal: sets up each scene, asks for a verdict on each point and writes `evidence/manual-NAME.json`. `demo-video` also writes `demo.mp4`, `demo.jpg` and `demo.vtt` in `site/` and needs ffmpeg; `claude-session` needs a Claude login and may cost money |
+| `npm run manual -- NAME` | One manual script, `tests/e2e/NAME.manual.ts`, for a person at a terminal: sets up each scene, asks for a verdict on each point and writes `evidence/manual-NAME.json`. `gnome-session` tries the focus guard, writes `evidence/gnome-session.json`, and runs only in a real GNOME Wayland session; it always gives the person’s setting back. `demo-video` also writes `demo.mp4`, `demo.jpg` and `demo.vtt` in `site/` and needs ffmpeg; `claude-session` needs a Claude login and may cost money |
 | `npm run install:host`, `npm run doctor`, `npm run mcp` | Install, diagnose, run the MCP server from the checkout |
 | `npm run test-site`, `npm run demo-shop` | Local test pages (127.0.0.1:8765) and demo shop (127.0.0.1:8790) |
 | `npm run benchmark` | The scripted benchmark; writes `evidence/benchmark-scripted.json` and fails when a target is missed by more than 20%. `-- --out DIR` writes elsewhere; `--short` with `--out` takes few samples, to try the command |
@@ -1156,7 +1158,7 @@ One file per module, pure where possible. `tests/areas.ts` names the test files 
 - **Broker:** Auth, protocol, agentKey rules, size limits, events routing; runs the real broker against a fake extension over stdio.
 - **Broker client:** Connection to the broker, matching replies, reconnect.
 - **CDP policy:** Deny-list, site scope per method, trace config, known methods snapshot.
-- **Path guard:** Every rule, including symlinks and file identity.
+- **Path guard:** Every rule, including symlinks and file identity; saves while links are swapped.
 - **Redaction:** Credentials in bodies, forms, headers, cookies and URLs; other text stays as it is.
 - **Snapshot:** Building from recorded AX trees.
 - **Selector errors:** Messages and the naming of ambiguous matches.
@@ -1177,8 +1179,8 @@ One file per module, pure where possible. `tests/areas.ts` names the test files 
 - **Tarball reading:** Paths, links, devices, size.
 - **Install:** Layout and refusals.
 - **Doctor:** A next step for each failed check.
-- **Identity and isolated profile:** Extension ID, state folder, the plan for a second browser.
-- **Focus guard:** The GNOME setting is lent for a short time and given back.
+- **Identity and isolated profile:** Extension ID, state folder, the plan for a second browser, and the end of one that does not become ready.
+- **Focus guard:** The GNOME setting is lent for a short time and given back, also when a command fails, the Broker crashes, or the script for a real session is killed.
 - **Release workflow:** Reproducible build, licence notices, steps of the tag workflow.
 - **Version equality:** One version everywhere in a release.
 - **MCP log:** One line per call, without arguments or results.
@@ -1186,6 +1188,7 @@ One file per module, pure where possible. `tests/areas.ts` names the test files 
 - **Demo shop:** The planted bugs can be reproduced and switched off.
 - **Benchmarks:** Statistics, quiz site, spend and comparison of runs.
 - **Documents:** Links, commands, test areas and file counts.
+- **Product site:** Links, only files of its own, publishing by hand only.
 - **Test tools:** Gate runners, retry, shards and manual scripts.
 
 ### End-to-end tests
@@ -1209,7 +1212,8 @@ The harness launches the installed Chrome with a temporary profile (never the pe
 | Recovery | Spaces restored after service worker restart, extension reload and Chrome restart; reclaim proofs |
 | Emulation and screenshots | Device emulation lift and re-apply, HiDPI capture scale, screenshot settle, preview capture |
 | Release | A built release installs, starts and reports ready; a stand-in for Claude Code works through it, and the person's own files stay the same however the session script ends |
-| Platform | GNOME focus guard (needs a Wayland session), other extensions’ frames removed |
+| Platform | GNOME focus guard (needs a Wayland session): new and restored Spaces, a killed Broker, the guard turned off; other extensions’ frames removed |
+| Product site | Phone and desktop width, both themes, contrast, keyboard, reduced motion, the sample Dock, the video; no request to another host |
 | Test tools | The harness, both benchmark runners |
 
 ### CI (GitHub Actions)

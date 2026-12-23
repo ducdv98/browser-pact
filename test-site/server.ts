@@ -14,7 +14,7 @@ const pageNames = [
   'input.html', 'input-next.html', 'results.html', 'ambiguous.html', 'frame.html',
   'drag.html', 'files.html', 'popup.html', 'console.html', 'blocked-input.html',
   'render-blocked.html', 'waits.html',
-  'visuals.html', 'no-webgl.html', 'modal-fullscreen.html', 'small-viewport.html',
+  'control.html', 'notes.html', 'visuals.html', 'no-webgl.html', 'modal-fullscreen.html', 'small-viewport.html',
 ];
 
 export const downloadText = 'This is the fixture receipt.\n';

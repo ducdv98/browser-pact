@@ -29,7 +29,11 @@ type Entry = {
   receive?: (frame: ScreencastFrame) => void;
 };
 
+/** Longest wait for the first frame. Chrome may not be drawing the page, for example while a dialog is open. */
+const FIRST_FRAME_MS = 2_000;
+
 const lost = () => new ProtocolFailure({ code: 'EXTENSION_NOT_CONNECTED', message: 'The browser connection was lost.' });
+const detached = () => new ProtocolFailure({ code: 'DEBUGGER_DETACHED', message: 'Chrome detached the recording debugger.' });
 const badRequest = (message: string) => new ProtocolFailure({ code: 'BAD_REQUEST', message });
 const reportError = (error: unknown) => console.warn('Recording cleanup failed', error);
 
@@ -163,12 +167,27 @@ export function createRecordingTools(broker: BrokerClient, reportTimeline?: Repo
           };
           try {
             signal.throwIfAborted();
-            modeRequested = true;
-            await inStart(() => broker.request('record.state', { tabId, mode, ready: false }, undefined, signal));
+            // Waits in the Space's queue, so a paused start shows no REC mark. There is no screencast to stop yet.
+            await inStart(() => broker.request('cdp', { tabId, method: 'Page.stopScreencast', params: {} }, undefined, signal));
             signal.throwIfAborted();
-            entry.receive = sample.receive;
-            await attach(true);
+            modeRequested = true;
+            // Answers once the page has painted without the overlay. Chrome's first frame is what the page showed
+            // last, and frames arrive late and out of order, so the screencast must not start before that.
             await inStart(() => broker.request('record.state', { tabId, mode }, undefined, signal));
+            signal.throwIfAborted();
+            const firstFrame = Promise.withResolvers<void>();
+            entry.receive = (frame) => {
+              sample.receive(frame);
+              firstFrame.resolve();
+            };
+            await attach(true);
+            // A static page sends no second frame, so a recording stopped at once would be empty.
+            const timer = setTimeout(firstFrame.resolve, FIRST_FRAME_MS);
+            signal.addEventListener('abort', () => firstFrame.resolve(), { once: true });
+            await firstFrame.promise;
+            clearTimeout(timer);
+            signal.throwIfAborted();
+            if (entry.detached) throw detached();
             entry.resume = () => resuming ??= attach().then(() => { entry.awaitingReturn = false; })
               .finally(() => { resuming = undefined; });
             return stop;
@@ -246,11 +265,9 @@ export function createRecordingTools(broker: BrokerClient, reportTimeline?: Repo
       entry.detached = true;
       if (event.type === 'debugger-detached' && (entry.awaitingReturn || entry.start)) return;
       if (event.type !== 'debugger-detached') entries.delete(event.tabId);
-      finalizeTab(entry, new ProtocolFailure({
-        code: event.type === 'tab-removed' ? 'TAB_NOT_IN_SPACE' : event.type === 'tab-closed' ? 'TAB_CLOSED' : 'DEBUGGER_DETACHED',
-        message: event.type === 'tab-removed' ? event.reason
-          : event.type === 'tab-closed' ? 'The recording tab closed.' : 'Chrome detached the recording debugger.',
-      }));
+      finalizeTab(entry, event.type === 'debugger-detached' ? detached() : new ProtocolFailure(event.type === 'tab-removed'
+        ? { code: 'TAB_NOT_IN_SPACE', message: event.reason }
+        : { code: 'TAB_CLOSED', message: 'The recording tab closed.' }));
     } else if (event.type === 'control') {
       const { spaceId, owner, ownerConnected, control } = event.space;
       for (const entry of entries.values()) {
