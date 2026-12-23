@@ -335,9 +335,9 @@ export class InputGate {
             // Chrome passes a wheel on, from an iframe with no room to the page around it, only after it has answered.
             // Closing the gate before that drops the scroll, so wait until each document it can reach has drawn.
             if (step.params.type === 'mouseWheel' && !dialogOpen) {
-              // The scroll needs only the native gate. Without a permit the page takes no wheel from the Person.
-              // The frame handles its messages in order, so its answer below comes after this one.
-              void this.channel.request(tabId, frame.frameId, { type: 'gate-revoke' }, 900, signal, frame.document).catch(() => undefined);
+              // The scroll needs only the native gate, so the page takes no more wheel from the Person. A busy page may
+              // still have the Agent's to handle: it is revoked below, when the document has drawn.
+              this.channel.post(tabId, frame.frameId, { type: 'gate-lapse', id: 0 });
               for (const { frameId, document } of [...destination.path].reverse()) {
                 if (dialogOpen || navigated || signal.aborted) break;
                 await Promise.race([dialogOpened.promise, this.channel.request(tabId, frameId, { type: 'gate-arm', inert: true, paint: true }, 900, signal, document).catch(() => undefined)]);

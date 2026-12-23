@@ -55,6 +55,8 @@ export type GateRequest =
   | { type: 'gate-focus'; id: number }
   | { type: 'gate-permit'; id: number; permit: Permit }
   | { type: 'gate-revoke'; id: number }
+  /** The permit takes no input that Chrome gets from now on, but still what the page has yet to handle. No reply. */
+  | { type: 'gate-lapse'; id: number }
   | { type: 'gate-mark'; id: number }
   | { type: 'gate-check'; id: number }
   | { type: 'gate-seen'; id: number }

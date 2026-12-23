@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { expectToolError, waitFor } from './g1-tools.ts';
 import { openPage, textBlock } from './g2-tools.ts';
 import { extensionWorker } from './g3-tools.ts';
@@ -338,5 +339,23 @@ test('network results, events and raw browser commands mask credentials in every
       for (const [leak] of readable(event).matchAll(/leak-\w+/g)) problems.push(`${event.method} ${leak}`);
     }
     assert.deepEqual(problems, []);
+  });
+});
+
+test('a wheel scrolls the page although a Person moves the mouse all the time', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, action } = await openPage(harness, 'Scroll and mouse', `${harness.urls.main}/input.html`);
+    await page.evaluate("document.body.style.height = '9000px'");
+    let moving = true;
+    const mouse = (async () => {
+      for (let step = 0; moving; step++) { void page.moveMouse({ x: 300 + step % 300, y: 200 + step % 90 }); await delay(12); }
+    })();
+    const scrolled: boolean[] = [];
+    for (let time = 0; time < 20; time++) {
+      scrolled.push((await action<{ scrolled: boolean }>('scroll', { dy: time % 2 ? -300 : 300 })).scrolled);
+    }
+    moving = false;
+    await mouse;
+    assert.deepEqual(scrolled, scrolled.map(() => true));
   });
 });
