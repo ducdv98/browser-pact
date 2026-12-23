@@ -81,6 +81,8 @@ export type DockFocus = { type: 'dock-focus'; backward: boolean };
 export type MouseInFrame = { type: 'mouse-in-frame' };
 /** The Person's mouse moves over this document. Sent at most every 50 ms. */
 export type MouseMoved = { type: 'mouse-moved' };
+/** The Person pressed a mouse button beside the Dock while an action runs. Sent at most every 50 ms. */
+export type HumanPress = { type: 'human-press' };
 
 /** Where the Agent's own pointer goes next, in the top document. It is not the Person's, whichever document gets it. */
 export type AgentPoint = { type: 'agent-point'; x: number; y: number };
@@ -101,6 +103,7 @@ export type OverlayRequest =
   | { type: 'position-get' }
   | DockFocus
   | MouseMoved
+  | HumanPress
   | { type: 'position'; position: DockPosition }
   | { type: 'claimed'; nonce: string }
   /** A Person pressed or released a button while the Agent held one. */

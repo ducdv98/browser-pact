@@ -212,7 +212,9 @@ export class InputGate {
     const nativeDrag = () => state.dragData !== undefined && !state.dropped;
     const atDock = () => this.channel.dock(tabId).over && !nativeDrag();
     let dockChanged = Promise.withResolvers<void>();
+    const openGap = () => { if (!this.channel.pressingBeside(tabId)) ignoreFailure(native.want('gap', true)); };
     const unwatch = this.channel.watchDock(tabId, () => {
+      if (this.channel.pressingBeside(tabId)) ignoreFailure(native.want('gap', false));
       ignoreFailure(native.want('dock', atDock()));
       dockChanged.resolve();
       dockChanged = Promise.withResolvers();
@@ -254,7 +256,7 @@ export class InputGate {
       ignoreFailure(native.want('dock', atDock()));
       await native.begin(open);
       // The first permit is still to come, and on a busy machine that takes long enough for a mouse to reach the Dock.
-      ignoreFailure(native.want('gap', true));
+      openGap();
       const kept = this.held.get(tab);
       if (kept && kept.attachment === attachment) {
         const present = ({ frame }: HeldDestination) => this.channel.frame(tabId, frame.frameId).document === frame.document;
@@ -394,7 +396,7 @@ export class InputGate {
         // that start Chrome's own drag, which any move of theirs prevents.
         movesHeld = state.pressed && !isPress(step) ? movesHeld + 1 : 0;
         dragSpoiled = report?.dragSpoiled ?? dragSpoiled;
-        if (index + 1 < steps.length && !frameNavigated && !nativeDrag() && (!state.pressed || (dragging && (movesHeld > 1 || report?.canDrag === false)))) ignoreFailure(native.want('gap', true));
+        if (index + 1 < steps.length && !frameNavigated && !nativeDrag() && (!state.pressed || (dragging && (movesHeld > 1 || report?.canDrag === false)))) openGap();
         if (dialogOpen) {
           // What the step started is as far as the input goes; the rest waits for the dialog to be answered.
           progress.total = progress.dispatched;

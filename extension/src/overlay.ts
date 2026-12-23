@@ -27,7 +27,7 @@ const cursor = topFrame ? createAgentCursor() : undefined;
 if (cursor) shadow.append(cursor.element);
 const gate = createGate({
   host, blocker,
-  overDock: (x, y) => dock?.element.contains(shadow.elementFromPoint(x, y)) ?? false,
+  overDock: isOverDock,
   reply: (id, result) => send({ type: 'gate-reply', id, result }),
   claim: (nonce) => send({ type: 'claimed', nonce }),
   humanButton: () => send({ type: 'human-button' }),
@@ -35,7 +35,7 @@ const gate = createGate({
 const dock = topFrame ? createDock(send, gate.isAgentInput, () => gate.armed) : undefined;
 if (dock) shadow.append(dock.element);
 const dockPointer = dock && createDockPointer({
-  overDock: (x, y) => dock.element.contains(shadow.elementFromPoint(x, y)),
+  overDock: isOverDock,
   buttonAt: (x, y) => shadow.elementFromPoint(x, y)?.closest('button') ?? null,
   released: dock.released,
   report: (pointer) => send({ type: 'dock-pointer', ...pointer }),
@@ -53,6 +53,7 @@ const KEY_REPORT_MS = 300;
 let keyReportedAt = -KEY_REPORT_MS;
 const MOUSE_REPORT_MS = 50;
 let mouseReportedAt = -MOUSE_REPORT_MS;
+let pressReportedAt = -MOUSE_REPORT_MS;
 /** Where the Person's mouse was seen last, on the screen. */
 let mousePlace: { x: number; y: number } | undefined;
 let heartbeat: number | undefined;
@@ -92,7 +93,14 @@ function targetsDock(event: Event) {
   // Enter and Space click a button without a pointer, so the click has no place on the page.
   const point = event instanceof MouseEvent ? event.type === 'click' && event.detail === 0 ? undefined : event
     : event instanceof TouchEvent ? event.changedTouches[0] : undefined;
-  return dock.element.contains(point ? shadow.elementFromPoint(point.clientX, point.clientY) : shadow.activeElement);
+  return point ? isOverDock(point.clientX, point.clientY) : dock.element.contains(shadow.activeElement);
+}
+
+function isOverDock(x: number, y: number) {
+  if (!dock) return false;
+  // A hit test costs much more than this, and a Person can click fast.
+  const { left, top, right, bottom } = dock.element.getBoundingClientRect();
+  return x >= left && x <= right && y >= top && y <= bottom && dock.element.contains(shadow.elementFromPoint(x, y));
 }
 
 function reportMouse({ clientX, clientY }: MouseEvent) {
@@ -134,6 +142,10 @@ function filterInput(event: Event) {
     dockPointer?.track(event);
     if (event.type === 'pointermove') reportMouse(event);
     if (overDock) gate.notePerson(event);
+    else if (event.type === 'pointerdown' && gate.armed && performance.now() - pressReportedAt > MOUSE_REPORT_MS) {
+      pressReportedAt = performance.now();
+      send({ type: 'human-press' });
+    }
   } else if (event.type === 'keydown' && shield && !agentInput && performance.now() - keyReportedAt > KEY_REPORT_MS) {
     keyReportedAt = performance.now();
     send({ type: 'human-key' });

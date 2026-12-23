@@ -13,6 +13,8 @@ export interface Frame { frameId: number; document?: FrameDocument }
 const CLAIM_LIFETIME_MS = 5_000;
 /** A Person who types does not click. Their key could pass for the Agent's if the gate stayed open around its permit. */
 const TYPING_MS = 1_000;
+/** How long after a Person's press beside the Dock the gate stays closed between steps. */
+const PRESSING_MS = 150;
 type Without<T, K extends string> = T extends unknown ? Omit<T, K> : never;
 
 /** Request and reply messages between the service worker and the overlay of each frame. */
@@ -24,6 +26,7 @@ export class OverlayChannel {
   /** The Person's mouse on the Dock of each tab, until its document goes away. */
   private readonly docks = new Map<number, DockPointer & { overAt: number; pressedAt: number }>();
   private readonly movedAt = new Map<number, number>();
+  private readonly pressedBesideAt = new Map<number, number>();
   private readonly typing = new Map<number, ReturnType<typeof setTimeout>>();
   private readonly dockWatchers = new Map<number, () => void>();
   private readonly recordingMode: (tabId: number) => RecordingMode;
@@ -41,7 +44,7 @@ export class OverlayChannel {
     port.onDisconnect.addListener(() => {
       if (frames.get(frameId) === port) {
         frames.delete(frameId);
-        if (frameId === 0) { this.setDock(tabId); this.movedAt.delete(tabId); }
+        if (frameId === 0) { this.setDock(tabId); this.movedAt.delete(tabId); this.pressedBesideAt.delete(tabId); }
       }
       if (!frames.size && this.frames.get(tabId) === frames) this.frames.delete(tabId);
       for (const request of this.pending.values()) {
@@ -74,6 +77,11 @@ export class OverlayChannel {
     return { ...dock, over: dock.over && (dock.pressed || !this.typing.has(tabId)), movedAt: this.movedAt.get(tabId) ?? -Infinity };
   }
 
+  /** Whether the Person is clicking on the page. Each click that the gate lets in costs the page time that the Agent needs. */
+  pressingBeside(tabId: number) {
+    return performance.now() - (this.pressedBesideAt.get(tabId) ?? -Infinity) < PRESSING_MS;
+  }
+
   /** Calls back when the Person's mouse comes to or leaves the Dock, or uses it. Returns what ends that. */
   watchDock(tabId: number, changed: () => void) {
     this.dockWatchers.set(tabId, changed);
@@ -102,6 +110,9 @@ export class OverlayChannel {
     } else if (message.type === 'mouse-moved') {
       this.movedAt.set(tabId, performance.now());
       if (frameId !== 0) this.post(tabId, 0, { type: 'mouse-in-frame' });
+    } else if (message.type === 'human-press') {
+      this.pressedBesideAt.set(tabId, performance.now());
+      this.dockWatchers.get(tabId)?.();
     } else if (message.type === 'human-key') {
       clearTimeout(this.typing.get(tabId));
       this.typing.set(tabId, setTimeout(() => {

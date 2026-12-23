@@ -157,6 +157,28 @@ test('one click works on the Dock when the page is slow', async () => {
   });
 });
 
+test('one click works on the Dock right after a click on the page', async () => {
+  await withHarness({}, async (harness) => {
+    const opened = await openDockPage(harness);
+    const { page, call, point, control } = opened;
+    const human = await center(page, '#human');
+    for (let time = 0; time < 5; time++) {
+      await page.evaluate('observed.keys.length = observed.mouse.length = 0');
+      const action = call('type', slowly(text.repeat(2)));
+      await typing(opened);
+      const button = await point('Pause');
+      await page.click(human);
+      await page.clickOnce(button);
+      await waitFor(control, (value) => value === 'AGENT_PAUSED', `Click ${time + 1}`);
+      expectToolError(await action, 'USER_IN_CONTROL');
+      assert.deepEqual(await page.evaluate("observed.mouse.filter(({ id }) => id === 'human')"), []);
+      await page.clickOnce(await point('Resume'));
+      await waitFor(control, (value) => value === 'AGENT_CONTROL', 'Resume');
+      await page.moveMouse(away);
+    }
+  });
+});
+
 test('one click works on a Dock over a modal dialog, and only the mouse on it holds the gate open', async () => {
   await withHarness({}, async (harness) => {
     const opened = await openDockPage(harness);
@@ -394,8 +416,8 @@ for (const site of ['main', 'localhost'] as const) {
       await page.approach(button);
       const during = async () => { await closings(); await delay(200); return closings(); };
       await waitFor(during, (count) => count === 0, 'The gate should stay open for the mouse on the Dock');
-      // It stops at once in the frame, so that nothing but its leaving can tell.
-      await page.moveMouse({ x: button.x, y: button.y - 200 });
+      // Chrome can merge a single move with the Agent's own, so the mouse moves on in the frame as a hand does.
+      for (let step = 0; step < 10; step++) { void page.moveMouse({ x: button.x - step * 3, y: button.y - 200 }); await delay(12); }
       await waitFor(during, (count) => count > 2, `The gate should close again (${site})`);
     });
   });
