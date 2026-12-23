@@ -16,7 +16,7 @@ import { withHarness } from './harness.ts';
 
 const launcher = fileURLToPath(new URL('../../scripts/isolated-chrome.mjs', import.meta.url));
 
-test('a browser with an isolated profile shares no site data, Spaces or token with the everyday browser', { timeout: 90_000 }, async () => {
+test('a browser with an isolated profile shares no site data, Spaces or token with the everyday browser', { timeout: 90_000 }, async (t) => {
   await withHarness({}, async (harness) => {
     const url = `${harness.urls.main}/input-next.html`;
     const everydayState = harness.mcpServer.env[STATE_FOLDER_ENV];
@@ -36,7 +36,8 @@ test('a browser with an isolated profile shares no site data, Spaces or token wi
         E2E_CHROME_NO_SANDBOX: process.env.E2E_CHROME_NO_SANDBOX,
       },
     });
-    const closed = once(child, 'close');
+    const closed = once(child, 'close').then(() => true);
+    let ended = false;
     let output = '';
     const agent = new Client({ name: 'browser-pact-e2e-isolated', version: '0.0.0' });
     try {
@@ -55,13 +56,15 @@ test('a browser with an isolated profile shares no site data, Spaces or token wi
         // Another profile would take Brave's cookies out of the Keychain, so there is nothing to share.
         assert.ok(brave && process.platform === 'darwin', output);
         assert.match(output, /Refused: Isolated Brave is not supported on macOS/);
+        t.skip('Isolated Brave is not supported on macOS');
         return;
       }
 
       // The state folder as the printed command gives it to an Agent.
       const state = output.match(new RegExp(` env ${STATE_FOLDER_ENV}=(\\S+) `))?.[1].replaceAll("'", '');
       assert.ok(state, output);
-      assert.notEqual(await readFile(join(state, 'token'), 'utf8'), await readFile(join(everydayState, 'token'), 'utf8'));
+      const token = (folder: string) => readFile(join(folder, 'token'), 'utf8');
+      assert.ok(await token(state) !== await token(everydayState), 'The isolated browser should have its own token');
       const { command, args, env } = harness.mcpServer;
       await agent.connect(new StdioClientTransport({
         command, args, env: { ...env, [STATE_FOLDER_ENV]: state }, cwd: harness.directory, stderr: 'inherit',
@@ -84,10 +87,12 @@ test('a browser with an isolated profile shares no site data, Spaces or token wi
       assert.deepEqual((await call('spaces_list')).spaces.map(({ name }: SpaceSummary) => name), ['Isolated Space']);
       assert.deepEqual(await listed(), ['Everyday Space']);
     } finally {
-      await agent.close();
       child.kill('SIGTERM');
-      await closed;
+      ended = await Promise.race([closed, delay(10_000, false, { ref: false })]);
+      if (!ended) child.kill('SIGKILL');
+      await agent.close();
     }
+    assert.ok(ended, 'The launcher should end when it is asked to');
     assert.deepEqual(await listed(), ['Everyday Space'], 'The everyday browser should go on after the isolated one closes');
   });
 });

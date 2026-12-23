@@ -4,17 +4,18 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Each unit and e2e area in the Technical specification is mapped to its test files, and the map is checked by a test
-- [ ] Each area without a test gets one
-- [ ] No file is split or merged to reach a count
-- [ ] The file counts in the PRD and Architecture design match the suite, and a test keeps them equal
+- [x] Each unit and e2e area in the Technical specification is mapped to its test files, and the map is checked by a test
+- [x] Each area without a test gets one
+- [x] No file is split or merged to reach a count
+- [x] The file counts in the PRD and Architecture design match the suite, and a test keeps them equal
 
 ## Evidence
 
+- `npm test` passes with 58 unit files. The new end-to-end test and the Wayland run used Chromium on arm64 Linux; hosted CI was not run.
 - The map is `tests/areas.ts`; `tests/unit/tested-areas.test.ts` checks it against the area lists of the Technical specification and against the files. Each fault was tried once and named by the check: a new file without an area, an area without a file, a file that does not exist, a wrong count.
-- Two areas had no real test. `tests/unit/path-guard.test.ts` covers the host file rules; every rule was broken once and at least one test failed (the state folder has two layers, so both had to be broken). `tests/e2e/isolated-profile.test.ts` covers "isolated profile shares nothing"; it failed with a shared state folder, and with a shared profile the second browser did not start.
+- Two areas had no real test. `tests/unit/path-guard.test.ts` covers the host file rules, except the two cases in defects 1 and 2 below, where the product does not do what the specification says; each covered rule was broken once and at least one test failed (the state folder has two layers, so both had to be broken). `tests/e2e/isolated-profile.test.ts` covers "isolated profile shares nothing"; it failed with a shared state folder, and with a shared profile the second browser did not start.
 - The GNOME focus guard is tested by `tests/e2e/spaces-create.test.ts`, but only on the Wayland run: there it passed with the guard and failed without it.
 
 ## Decisions for the owner to review
@@ -26,6 +27,14 @@
 ## Left for the owner
 
 Gaps that ticket 04 closes: focus after clearing a field, blocked input, waitForText, full-page screenshots.
+
+Weak spots that the reviews found in existing tests; each area still has a test:
+
+- `take-over` (e2e) starts the control shortcut by its command, so a wrong key binding would pass.
+- `results` (e2e) changes the address and the title together, so it does not show that each is reported alone.
+- `drag-paths` counts the points between start and end without checking where they are.
+- `demo-shop` checks the switch of SHOP-57, not the badge in the page.
+- The network limit of the `browser_run` sandbox is tested only on Node 25 and later; on Node 24 that check is left out.
 
 Defects found and not fixed here, because this ticket changes no product code:
 

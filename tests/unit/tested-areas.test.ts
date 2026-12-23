@@ -47,7 +47,7 @@ test('test files are only in tests/unit and tests/e2e, where the runners look', 
   assert.deepEqual(files.filter((file) => !/^tests\/(unit|e2e)\/[^/]+$/.test(file)), []);
 });
 
-test('the documents state the real number of test files', () => {
+test('the documents state the real number of test files, and of manual scripts that the gate names', () => {
   const count = (kind: string) => files.filter((file) => file.startsWith(`tests/${kind}/`)).length;
   // The gate names every manual script that a release needs, also one that is still to be written.
   const manual = [...evidenceChecks.keys()].filter((id) => id.startsWith('manual-')).length;

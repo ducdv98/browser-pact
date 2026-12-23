@@ -43,6 +43,7 @@ export const unitAreas: Record<string, readonly string[]> = {
   ],
   'Space recovery': [
     'background-authority',
+    'phase-three-regressions',
     'recovery-checkpoint',
     'recovery-expiry',
     'recovery-reclaim',
@@ -109,7 +110,10 @@ export const e2eAreas: Record<string, readonly string[]> = {
     'navigate-input',
     'take-over', // Input that Chrome holds up.
   ],
-  'Selectors and iframes': ['iframes'],
+  'Selectors and iframes': [
+    'acceptance', // A ref from an older snapshot.
+    'iframes',
+  ],
   Results: ['results'],
   'CDP scope': [
     'cdp-scope',
