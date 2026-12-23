@@ -39,7 +39,8 @@ const play = find('.play');
 video.controls = false;
 play.hidden = false;
 function toggle() {
-  video.controls = true;
+  // A paused video would show the controls all the time.
+  video.controls = video.paused;
   if (video.paused) void video.play();
   else video.pause();
 }

@@ -61,6 +61,11 @@ test('the product site works at both widths, by keyboard, and loads only its own
       }
       assert.equal(backgrounds.size, 2, 'Each theme should have its own background');
 
+      // The Person's browser can have a text size twice the normal one.
+      await open({ ...phone, theme: 'light' });
+      await page.evaluate(`document.documentElement.style.fontSize = '34px'`);
+      assert.deepEqual(await page.evaluate(`[innerWidth, document.documentElement.scrollWidth]`), [phone.width, phone.width], 'Large text should fit');
+
       // By keyboard only: every control gets the focus, in reading order, and shows it.
       await open({ ...desktop, theme: 'light', reduced: true });
       const controls = await page.evaluate<number>(`document.querySelectorAll('a[href], button').length`);
@@ -140,7 +145,7 @@ test('the product site works at both widths, by keyboard, and loads only its own
       await waitFor(dockBrightness, (light) => light > 200, 'The controls should fade and show the Dock in the video');
       await page.keys(enter);
       await waitFor(label, (text) => text === 'Play the demo', 'The button should pause the video and offer to play it');
-      assert.partialDeepStrictEqual(await video(), { paused: true });
+      assert.partialDeepStrictEqual(await video(), { paused: true, controls: false });
       assert.equal(await page.evaluate(`document.querySelector('video').textTracks[0].cues.length`), 5);
 
       await delay(500); // A late request would come after the load.

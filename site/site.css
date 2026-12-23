@@ -19,6 +19,7 @@
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+body { overflow-wrap: break-word; }
 body, h1, h2, h3, p, figure, dl, dd, ul, ol, pre { margin: 0; }
 h1, h2, h3, dt, b, strong { font-weight: 650; }
 h1, h2 { letter-spacing: -.03em; text-wrap: balance; }
@@ -35,6 +36,9 @@ a:hover { text-decoration-thickness: 2px; }
 main > section + section { margin-top: clamp(4rem, 9vw, 7rem); }
 .prose { max-width: 42rem; }
 .prose + .prose, .prose p + p { margin-top: 1rem; }
+
+/* A column that long words cannot widen */
+.intro, .pitch, .states, .states > div, .limits, .setup, ol { display: grid; grid-template-columns: minmax(0, 1fr); }
 
 /* What a page in an Agent's window looks like */
 .edge { position: fixed; inset: 0; pointer-events: none; transition: box-shadow 180ms ease; }
@@ -55,13 +59,12 @@ main > section + section { margin-top: clamp(4rem, 9vw, 7rem); }
 .name { font-weight: 650; font-size: 1.125rem; }
 nav { display: flex; flex-wrap: wrap; gap: .35rem 1rem; font-size: 1rem; }
 
-.intro { display: grid; gap: 1.75rem 2.75rem; padding-top: clamp(.75rem, 3vw, 2rem); }
-.intro > * { min-width: 0; }
+.intro { gap: 1.75rem 2.75rem; padding-top: clamp(.75rem, 3vw, 2rem); }
 video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; background: #f7f6f0; border: 1px solid var(--line); border-radius: 10px; }
-.play { min-width: 9.5rem; margin-top: .75rem; padding: .5rem 1rem; border: 1px solid var(--text); border-radius: 8px; background: var(--surface); color: inherit; font: inherit; font-weight: 650; cursor: pointer; }
+.play { min-width: min(9.5rem, 100%); max-width: 100%; margin-top: .75rem; padding: .5rem 1rem; border: 1px solid var(--text); border-radius: 8px; background: var(--surface); color: inherit; font: inherit; font-weight: 650; cursor: pointer; }
 .play:hover { text-decoration: underline; }
 figcaption { margin-top: .75rem; color: var(--muted); font-size: .9375rem; }
-.pitch { display: grid; gap: 1rem; align-content: start; }
+.pitch { gap: 1rem; align-content: start; }
 .main-link { display: inline-block; padding: .65rem 1.15rem; border-radius: 8px; background: var(--text); color: var(--ground); font-weight: 650; text-decoration: none; }
 .main-link:hover { text-decoration: underline; }
 .try { margin-top: .5rem; color: var(--muted); font-size: .9375rem; }
@@ -85,13 +88,16 @@ figcaption { margin-top: .75rem; color: var(--muted); font-size: .9375rem; }
   color: var(--text);
   line-height: 1.35;
 }
+/* The browser's captions shrink with the video. */
+@media (max-width: 40rem) { video::cue { font-size: 13px; } }
+.dock > div { min-width: 0; }
 .grip { padding: .5rem .2rem; }
-.buttons { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .5rem; min-width: 10.5rem; }
+.buttons { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .5rem; min-width: min(10.5rem, 100%); }
 .dock button { font: inherit; color: inherit; padding: .4rem .7rem; border: 1px solid light-dark(#767676, #8b939c); border-radius: 4px; background: light-dark(#efefef, #3a3f46); cursor: pointer; }
 .dock button:hover { background: light-dark(#e2e2e2, #4a5058); }
 
-.states { display: grid; gap: 2rem; }
-.states > div { display: grid; gap: .35rem 2.5rem; grid-template-rows: auto auto 1fr; }
+.states { gap: 2rem; }
+.states > div { gap: .35rem 2.5rem; grid-template-rows: auto auto 1fr; }
 .states dd { max-width: 42rem; }
 .states .window {
   display: grid;
@@ -116,17 +122,17 @@ figcaption { margin-top: .75rem; color: var(--muted); font-size: .9375rem; }
   .after { margin-left: 17.5rem; }
 }
 
-.limits { display: grid; gap: 1.75rem 3rem; margin-bottom: 2rem; }
+.limits { gap: 1.75rem 3rem; margin-bottom: 2rem; }
 .limits ul { margin-top: .5rem; padding-left: 1.2rem; }
 .limits li + li { margin-top: .3rem; }
 @media (min-width: 40rem) { .limits { grid-template-columns: repeat(2, minmax(0, 24rem)); } }
 
 #install { scroll-margin-top: 2rem; }
-.setup { display: grid; gap: 1.75rem 4rem; margin-bottom: 1.75rem; }
+.setup { gap: 1.75rem 4rem; margin-bottom: 1.75rem; }
 .needs ul { margin-block: .5rem 1rem; padding-left: 1.2rem; }
 .needs li + li { margin-top: .3rem; }
 .more { margin-top: .5rem; }
-ol { display: grid; align-content: start; gap: 1.25rem; min-width: 0; max-width: 42rem; padding-left: 1.6rem; }
+ol { align-content: start; gap: 1.25rem; max-width: 42rem; padding-left: 1.6rem; }
 @media (min-width: 62rem) {
   .setup { grid-template-columns: minmax(0, 42rem) minmax(0, 1fr); }
   .needs { order: 1; }

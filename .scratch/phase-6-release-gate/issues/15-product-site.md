@@ -27,12 +27,16 @@ A Content-Security-Policy in the page lets it load only its own files. All paths
 
 ## Review
 
-Codex reviewed the diff on both axes, before the last change to the video button. Fixed: the page did not say that the edge is hidden during a recording; the text under the video left out its end; tests did not cover Resume, the link to the install steps and a second trigger of the workflow; no point for the video on a phone.
+Codex reviewed the diff on both axes, and the finished state once more. Fixed: the page did not say that the edge is hidden during a recording; the text under the video left out its end; tests did not cover Resume, the link to the install steps and a second trigger of the workflow; no point for the video on a phone.
 
 Found afterwards in the browser: Chrome keeps its controls over the Dock while the video has the focus. The focus now stays on the page's own button.
 
+The last review found, and these are fixed: a paused video had the controls over the Dock again; captions were too small on a phone; large text did not fit at 360 px; the text on recordings and under the video was not exact.
+
 Not changed:
 
+- *Everyone who may write to the repository can start the workflow.* GitHub works this way. A required reviewer closes it, see the steps for the owner.
+- *The test server answers a reversed byte range wrongly.* No browser sends one.
 - *The page does not say Space and Agent client.* It is for a person who does not know the words; the README explains them.
 - *Two minutes, and the overview as a way back, need more detail.* The page says what the README says.
 - *The sample Dock is more than the ticket asks.* See the decisions.
