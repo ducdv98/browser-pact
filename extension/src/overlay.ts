@@ -108,9 +108,18 @@ function filterInput(event: Event) {
   const agentInput = gate.isAgentInput(event) || agentClick || (dockPointer?.atAgentPoint(event) ?? false);
   if (event instanceof MouseEvent && !agentInput && !fromTouch(event)) {
     dockPointer?.track(event);
-    if (overDock) gate.noteMove(event);
+    if (overDock) gate.notePerson(event);
+  } else if (event instanceof KeyboardEvent && !agentInput) {
+    dockPointer?.typed();
   }
   if (overDock && (agentInput || (gate.armed && keyInput))) {
+    event.stopImmediatePropagation();
+    if (event.type !== 'pointerdown') event.preventDefault();
+    return;
+  }
+  if (overDock && gate.armed && event instanceof MouseEvent && !fromTouch(event)) {
+    // The mouse can be here all through an action. The page must not see that, nor scroll, and dockPointer knows
+    // what is pressed.
     event.stopImmediatePropagation();
     if (event.type !== 'pointerdown') event.preventDefault();
     return;

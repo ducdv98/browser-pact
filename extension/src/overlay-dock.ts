@@ -50,7 +50,7 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
     uses.set(control, use);
     control.addEventListener('click', (event) => {
       if (!event.isTrusted || isAgentInput(event)) return;
-      clicked = control;
+      if (event.detail) clicked = control;
       use();
     });
   }
@@ -215,8 +215,8 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
     },
     returnFocus,
     /**
-     * The Person pressed and released a button, and the click that Chrome made of it has come already. It makes none
-     * if the Agent pressed elsewhere in between, or if the page has captured the mouse.
+     * The Person pressed and released a button. While an action runs the Dock gets no click of it; otherwise the click
+     * has come already.
      */
     released(control: Element) {
       const done = clicked === control;

@@ -348,14 +348,19 @@ test('a wheel scrolls the page although a Person moves the mouse all the time', 
     await page.evaluate("document.body.style.height = '9000px'");
     let moving = true;
     const mouse = (async () => {
-      for (let step = 0; moving; step++) { void page.moveMouse({ x: 300 + step % 300, y: 200 + step % 90 }); await delay(12); }
+      const sent = [];
+      for (let step = 0; moving; step++) { sent.push(page.moveMouse({ x: 300 + step % 300, y: 200 + step % 90 })); await delay(12); }
+      await Promise.allSettled(sent);
     })();
     const scrolled: boolean[] = [];
-    for (let time = 0; time < 20; time++) {
-      scrolled.push((await action<{ scrolled: boolean }>('scroll', { dy: time % 2 ? -300 : 300 })).scrolled);
+    try {
+      for (let time = 0; time < 20; time++) {
+        scrolled.push((await action<{ scrolled: boolean }>('scroll', { dy: time % 2 ? -300 : 300 })).scrolled);
+      }
+    } finally {
+      moving = false;
+      await mouse;
     }
-    moving = false;
-    await mouse;
     assert.deepEqual(scrolled, scrolled.map(() => true));
   });
 });

@@ -3,6 +3,8 @@ import type { AgentPoint, DockPointer } from './overlay-messages.ts';
 interface Point { x: number; y: number }
 
 const TOLERANCE = 1.5;
+/** A Person who types does not click. Their key could pass for the Agent's if the gate stayed open around its permit. */
+const TYPING_MS = 1_000;
 
 /**
  * Follows the Person's mouse over the Dock, so that the worker keeps Chrome's input gate open for it while an action
@@ -12,7 +14,7 @@ const TOLERANCE = 1.5;
 export function createDockPointer(options: {
   overDock: (x: number, y: number) => boolean;
   buttonAt: (x: number, y: number) => Element | null;
-  /** Comes after the click, if Chrome made one. */
+  /** The Person let go of a button that they had pressed. Comes after the click, if there is one. */
   released: (button: Element) => void;
   report: (pointer: DockPointer) => void;
 }) {
@@ -20,10 +22,11 @@ export function createDockPointer(options: {
   let agent: Point | undefined;
   let over = false;
   let pressed: Element | null = null;
+  let typing: number | undefined;
   let reported: DockPointer = { over: false, pressed: false };
 
   function report() {
-    const now = { over, pressed: pressed !== null };
+    const now = { over: over && typing === undefined, pressed: pressed !== null };
     if (now.over === reported.over && now.pressed === reported.pressed) return;
     reported = now;
     options.report(now);
@@ -48,14 +51,28 @@ export function createDockPointer(options: {
     /** The document no longer has a Dock or a worker to tell. */
     reset() {
       agent = undefined;
+      clearTimeout(typing);
+      typing = undefined;
       over = false;
       pressed = null;
       reported = { over: false, pressed: false };
     },
+    /** The Person used a key. */
+    typed() {
+      clearTimeout(typing);
+      typing = window.setTimeout(() => { typing = undefined; report(); }, TYPING_MS);
+      report();
+    },
     /** Takes a trusted mouse event that is not the Agent's. */
     track(event: MouseEvent) {
-      // A locked pointer has no place of its own.
-      if (atAgentPoint(event) || document.pointerLockElement) return;
+      if (atAgentPoint(event)) return;
+      if (document.pointerLockElement) {
+        // A locked pointer has no place of its own.
+        last = undefined;
+        pressed = null;
+        refresh();
+        return;
+      }
       const { clientX: x, clientY: y } = event;
       switch (event.type) {
         case 'pointermove':
@@ -65,9 +82,8 @@ export function createDockPointer(options: {
           refresh();
           break;
         case 'pointerout':
-          // The mouse left the window.
-          if (event.relatedTarget) break;
-          last = undefined;
+          // It may go to a frame, whose moves do not come here. Without a target it left the window.
+          last = event.relatedTarget ? { x, y } : undefined;
           refresh();
           break;
         case 'mousedown':
@@ -78,7 +94,7 @@ export function createDockPointer(options: {
         case 'mouseup': {
           if (event.button !== 0 || !pressed) break;
           const button = options.buttonAt(x, y) === pressed ? pressed : null;
-          // The click of this release comes in the same task. The Shield must still be up for it.
+          // A click of this release comes in the same task, and the Shield must still be up for it.
           pressed = null;
           setTimeout(() => {
             if (button) options.released(button);

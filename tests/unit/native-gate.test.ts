@@ -56,10 +56,22 @@ test('a command that failed is sent again, and only its own caller hears of it',
   assert.deepEqual(sent, ['open', 'open', 'close']);
 });
 
+test('a close that failed is no error for the step, and is sent again', async () => {
+  let fail = true;
+  const { sent, gate } = gateWith({ close: async () => { if (fail) throw new Error('no answer'); } });
+  await gate.begin(false);
+  await gate.want('step', true);
+  await gate.want('step', false);
+  fail = false;
+  await gate.want('gap', false);
+  await gate.want('gap', false);
+  assert.deepEqual(sent, ['open', 'close', 'close']);
+});
+
 test('nothing is sent after the end', async () => {
   const { sent, gate } = gateWith();
   await gate.begin(false);
-  await gate.end();
+  gate.end();
   await gate.want('dock', true);
   assert.deepEqual(sent, []);
 });

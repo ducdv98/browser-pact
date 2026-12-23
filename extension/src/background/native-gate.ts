@@ -7,7 +7,7 @@ export type OpenFor = 'step' | 'gap' | 'dock';
 /** Keeps Chrome's native input gate open while there is a reason to, and sends its commands one after the other. */
 export function createNativeGate(commands: { open: () => Promise<unknown>; close: () => Promise<unknown> }) {
   const reasons = new Set<OpenFor>();
-  /** Undefined when Chrome's answer to the last command did not come. */
+  /** Undefined when the last command failed or got no answer, so that the next one is sent in any case. */
   let open: boolean | undefined;
   let active = false;
   let last: Promise<unknown> = Promise.resolve();
@@ -17,7 +17,13 @@ export function createNativeGate(commands: { open: () => Promise<unknown>; close
       const wanted = reasons.size > 0;
       if (!active || wanted === open) return;
       open = undefined;
-      await (wanted ? commands.open() : commands.close());
+      try {
+        await (wanted ? commands.open() : commands.close());
+      } catch (error) {
+        // Only a step needs the gate open. One that did not close may still close next time, or when the action ends.
+        if (wanted) throw error;
+        return;
+      }
       open = wanted;
     });
     last = change.catch(() => undefined);
@@ -37,10 +43,7 @@ export function createNativeGate(commands: { open: () => Promise<unknown>; close
       else reasons.delete(reason);
       return settle();
     },
-    /** Sends nothing more, and waits for what was sent. */
-    end() {
-      active = false;
-      return last;
-    },
+    /** Sends nothing more. */
+    end() { active = false; },
   };
 }

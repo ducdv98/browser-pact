@@ -127,8 +127,12 @@ export class InputGate {
     let failureError: unknown;
     let gateClosed = false;
     let navigated = false;
+    /** A new document in a frame has no Shield until it hears from the worker. */
+    let frameNavigated = false;
     const onCommitted = (details: chrome.webNavigation.WebNavigationFramedCallbackDetails) => {
-      if (details.tabId === tabId && details.frameId === 0) navigated = true;
+      if (details.tabId !== tabId) return;
+      if (details.frameId === 0) navigated = true;
+      else frameNavigated = true;
     };
     chrome.webNavigation.onCommitted.addListener(onCommitted);
 
@@ -185,11 +189,10 @@ export class InputGate {
     const bounded = (promise: Promise<unknown>, ms = 1_500) => Promise.race([
       promise.catch(() => undefined), new Promise((resolve) => setTimeout(resolve, ms)),
     ]);
-    let cleaning = false;
+    // Only for the attachment that the action began with: another one has its gate open, and none may come for a mouse.
     const native = createNativeGate({
-      open: () => cleaning ? undo('Input.setIgnoreInputEvents', { ignore: false }, AbortSignal.timeout(2_000))
-        : command('Input.setIgnoreInputEvents', { ignore: false }),
-      close: () => bounded(undo('Input.setIgnoreInputEvents', { ignore: true }, AbortSignal.timeout(2_000)), dialogOpen ? 100 : 2_000),
+      open: () => undo('Input.setIgnoreInputEvents', { ignore: false }, signal),
+      close: () => undo('Input.setIgnoreInputEvents', { ignore: true }, AbortSignal.timeout(dialogOpen ? 100 : 2_000)),
     });
     const atDock = () => { const { over, pressed } = this.channel.dock(tabId); return over || pressed; };
     /** The next command, or the end of the action, reports what is wrong. */
@@ -254,6 +257,7 @@ export class InputGate {
         let step = steps[index];
         requireControl();
         if (deadline.expired) break;
+        const started = performance.now();
         if (step.drag === 'native' || (step.drag === 'pointer' && state.dragData)) {
           // A native drag replaces the remaining pointer steps; native steps need an intercepted drag.
           const wanted = step.drag === 'native';
@@ -316,7 +320,7 @@ export class InputGate {
             requireControl();
             if (deadline.expired) break;
             // The Person pressed a button of the Dock since. Their click comes first, and then this step again.
-            if (dockHoldMs(step)) { index -= 1; continue; }
+            if (dockHoldMs(step)) { held += performance.now() - started; index -= 1; continue; }
             if (!permitHasTime(installedAt + permit.lifetimeMs, performance.now())) {
               throw failure('TIMEOUT', 'The input permit expired before the step was sent.');
             }
@@ -369,7 +373,7 @@ export class InputGate {
         // that start a drag, which any move of theirs prevents.
         movesHeld = state.pressed && !isPress(step) ? movesHeld + 1 : 0;
         dragSpoiled = report?.dragSpoiled ?? dragSpoiled;
-        if (index + 1 < steps.length && (!state.pressed || (dragging && movesHeld > 1))) ignoreFailure(native.want('gap', true));
+        if (index + 1 < steps.length && !frameNavigated && (!state.pressed || (dragging && movesHeld > 1))) ignoreFailure(native.want('gap', true));
         if (dialogOpen) {
           // What the step started is as far as the input goes; the rest waits for the dialog to be answered.
           progress.total = progress.dispatched;
@@ -404,7 +408,7 @@ export class InputGate {
         // A drag the page started late, or one that never reached its drop, is cancelled.
         throw failure('ELEMENT_NOT_ACTIONABLE', 'The page started a drag that could not be dropped there.');
       }
-      if (dragSpoiled && !state.dragData) {
+      if (dragging && dragSpoiled && !state.dragData) {
         throw new ProtocolFailure({
           code: 'INPUT_INTERRUPTED',
           message: `The page did not start its drag, because a Person's mouse moved at that moment. Check the page before retrying (${progress.dispatched} step(s) dispatched).`,
@@ -421,11 +425,14 @@ export class InputGate {
       // Chrome can have closed the gate although its answer never came.
       attachment ??= this.sessions.attachment(tab);
       progress.expired = deadline.expired;
-      cleaning = true;
-      ignoreFailure(native.want('step', false));
+      // From here on a mouse on the Dock changes nothing: what is open for it stays open, and the action ends open.
+      unwatch();
       await bounded(native.want('gap', false), dialogOpen ? 100 : 2_000);
+      native.end();
       const failed = failureError !== undefined || !inputOutcome(progress).ok;
       // An action that ends early, or a drag that a dialog cut short, leaves nothing held. One that sent nothing changes nothing.
+      // Nor is the release of the Agent's button the Person's, wherever it comes down.
+      if (state.last) this.channel.post(tabId, 0, { type: 'agent-point', ...state.last });
       if (progress.dispatched && (failed || dragging)) await bounded(this.letGo(state, undo), dialogOpen ? 100 : 2_500);
       // A page that navigated or a Person who took over ends the attachment or the document, and what was held with it.
       const { last, pressed, touch } = state;
@@ -440,8 +447,6 @@ export class InputGate {
         await Promise.all([...touched.values()].map(({ frameId, document }) =>
           this.channel.request(tabId, frameId, { type: 'gate-arm', inert: false }, 1_000, restore, document).catch(() => undefined)));
       }
-      unwatch();
-      await bounded(native.end(), dialogOpen ? 100 : 2_000);
       if (gateClosed) await bounded(undo('Input.setIgnoreInputEvents', { ignore: false }, restore), dialogOpen ? 100 : 3_000);
     }
 

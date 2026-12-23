@@ -148,21 +148,23 @@ export function createGate(options: {
     return event.timeStamp >= active.from - CLOCK_MS && event.timeStamp <= active.until;
   }
 
-  /** Chrome forgets a held button when the mouse moves without one, and then starts no drag. */
-  function noteMove(event: Event) {
-    if (agentButtonDown && event instanceof MouseEvent && MOUSE_TYPES.has(event.type)) humanMoved = true;
-  }
-
   function human(event: Event) {
     return event.type === 'mousedown' || event.type === 'mouseup' || event.type === 'pointerdown' || event.type === 'pointerup';
   }
 
-  function refuse(event: Event) {
-    noteMove(event);
-    if (!agentButtonDown || !human(event)) return false;
+  /** Notes what the Person's mouse does while the Agent holds a button, also on the Dock. */
+  function notePerson(event: Event) {
+    if (!agentButtonDown) return;
+    // Chrome forgets a held button when the mouse moves without one, and then starts no drag.
+    if (event instanceof MouseEvent && MOUSE_TYPES.has(event.type)) humanMoved = true;
+    if (!human(event)) return;
     // The page may be too busy to report it when the worker asks.
     if (!humanButtons) options.humanButton();
     humanButtons += 1;
+  }
+
+  function refuse(event: Event) {
+    notePerson(event);
     return false;
   }
 
@@ -293,7 +295,7 @@ export function createGate(options: {
         armed = message.inert;
         blocker.style.pointerEvents = message.inert && !message.keys ? 'none' : '';
         blocker.style.visibility = message.inert && !message.keys ? 'hidden' : '';
-        if (!message.inert) { agentButtonDown = false; dragSecret = undefined; permit = undefined; }
+        if (!message.inert) { agentButtonDown = false; dragSecret = undefined; permit = undefined; humanMoved = false; dragPress = undefined; }
         else seenSinceArm = 0;
         if (message.inert && message.paint) void nextPaint().then(() => options.reply(message.id));
         else options.reply(message.id);
@@ -339,7 +341,7 @@ export function createGate(options: {
   });
 
   return {
-    admits, handle, isAgentInput, noteMove,
+    admits, handle, isAgentInput, notePerson,
     get armed() { return armed; },
     get touching() { return permit?.kind === 'touch'; },
     lateOverlay,

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expectToolError, toolResult, waitFor } from './g1-tools.ts';
-import { center, openPage } from './g2-tools.ts';
+import { center, openBrokerPage, openPage } from './g2-tools.ts';
 import { extensionWorker, focusWindow } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 import { dockOn } from './person.ts';
@@ -32,15 +32,15 @@ const editor = ({ page }: Opened) => page.evaluate<string>("document.querySelect
 function keepDoing({ call }: Opened, tool: string, args: (round: number) => Record<string, unknown>) {
   let stopped = false;
   const errors: string[] = [];
-  let done = 0;
+  let running = true;
   const loop = (async () => {
     for (let round = 0; !stopped && round < 200; round++) {
       const result = await call(tool, args(round));
       if (typeof result === 'string' && /^[A-Z_]+: /.test(result)) { errors.push(result); break; }
-      done++;
     }
+    running = false;
   })();
-  return { errors, get done() { return done; }, async stop() { stopped = true; await loop; } };
+  return { errors, get running() { return running; }, async stop() { stopped = true; await loop; } };
 }
 
 /** Counts how often the worker closes Chrome's native gate. It stays open while a Person's mouse is on the Dock. */
@@ -76,7 +76,7 @@ test('one click works on each Dock button while the Agent types', async () => {
       const running = call('type', slowly(text.repeat(3)));
       await typing(opened);
       await page.clickOnce(await point(label));
-      assert.equal(await control(), wanted, `One click on ${label}`);
+      await waitFor(control, (value) => value === wanted, `One click on ${label}`);
       expectToolError(await running, wanted === 'STOPPED' ? 'STOPPED' : 'USER_IN_CONTROL');
       if (next) await page.clickOnce(await point(next));
     }
@@ -99,8 +99,9 @@ for (const [name, path, tool, args] of [
       for (let time = 0; time < 5; time++) {
         const work = keepDoing(opened, tool, args);
         await delay(400 + time * 70);
+        assert.ok(work.running, 'The Agent should be busy');
         await page.clickOnce(await point('Pause'));
-        assert.equal(await control(), 'AGENT_PAUSED', `Click ${time + 1}`);
+        await waitFor(control, (value) => value === 'AGENT_PAUSED', `Click ${time + 1}`);
         // The page is as the Agent left it: an action that ended leaves no button held.
         await page.clickOnce(await point('Resume'));
         await work.stop();
@@ -149,7 +150,7 @@ test('one click works on a Dock over a modal dialog, and only the mouse on it ho
     const action = call('type', slowly(text.repeat(2)));
     await typing(opened);
     await page.clickOnce(await point('Pause'));
-    assert.equal(await control(), 'AGENT_PAUSED');
+    await waitFor(control, (value) => value === 'AGENT_PAUSED', 'One click on Pause');
     expectToolError(await action, 'USER_IN_CONTROL');
   });
 });
@@ -202,6 +203,29 @@ test('a mouse on the Dock does not stop the Agent, and what the Person does ther
     assert.ok(holding > alone * 0.6, String(holding));
     assert.ok(holding < alone * 1.4 + 1_500, `A held button should hold the Agent up for a second at most: ${holding} ms, ${alone} ms alone`);
     await page.releaseMouse(away);
+
+    // The page is not told of the mouse on the Dock either, and a wheel there does not scroll it.
+    await page.evaluate(`{
+      document.body.style.height = '9000px';
+      window.seen = [];
+      for (const type of ['pointermove', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'wheel']) {
+        addEventListener(type, (event) => { if (event.isTrusted && event.target.localName === 'browser-pact-overlay') seen.push(type); }, true);
+      }
+    }`);
+    await time(async (done) => {
+      await page.approach(button);
+      await page.evaluate('seen.length = 0; scrollTo(0, 0)');
+      for (let turn = 0; turn < 10 && !done(); turn++) {
+        await page.moveMouse({ x: button.x + turn % 5, y: button.y });
+        await page.command('Input.dispatchMouseEvent', { type: 'mouseWheel', ...button, deltaX: 0, deltaY: 200 });
+        // Pressed on the button, released beside it.
+        await page.pressMouse(button);
+        await page.releaseMouse({ x: button.x, y: button.y - 200 });
+      }
+      assert.equal(done(), false, 'The Agent should still be typing');
+      assert.deepEqual(await page.evaluate('[seen, scrollY]'), [[], 0]);
+    });
+    await page.evaluate("document.body.style.height = ''");
 
     // With the mouse on the Dock the gate stays open, and the Shield alone keeps the Person's input off the page.
     const human = await center(page, '#human');
@@ -265,7 +289,7 @@ test('neither the page nor the Agent can hold the input gate open through the Do
     await page.evaluate("document.querySelector('#cover').remove()");
 
     // The Agent's own pointer goes onto the Dock, in the page and over a frame of another site.
-    for (const frame of ['', `${harness.urls.localhost}/input-next.html`]) {
+    for (const frame of ['', `${harness.urls.main}/input-next.html`, `${harness.urls.localhost}/input-next.html`]) {
       if (frame) {
         await page.evaluate(`document.body.insertAdjacentHTML('beforeend', '<iframe src="${frame}" style="position: fixed; right: 0; bottom: 0; width: 500px; height: 300px"></iframe>')`);
         await harness.person.connectFrame(frame).catch(() => delay(500));
@@ -278,6 +302,41 @@ test('neither the page nor the Agent can hold the input gate open through the Do
       const started = performance.now();
       await keysClose(`The Agent's pointer on the Dock${frame && ' over a frame'}`);
       assert.ok(performance.now() - started < 5_000);
+    }
+  });
+});
+
+test('the gate closes again when the mouse goes from the Dock to a frame during one long action', async () => {
+  await withHarness({}, async (harness) => {
+    for (const site of ['main', 'localhost'] as const) {
+      const frame = `${harness.urls[site]}/input-next.html?${site}`;
+      const { page, tabId, batch } = await openBrokerPage(harness, `Leaves for ${site}`, `${harness.urls.main}/input.html`);
+      const worker = await extensionWorker(harness);
+      await focusWindow(harness, await worker.evaluate<number>(`chrome.tabs.get(${tabId}).then(({ windowId }) => windowId)`));
+      const dock = dockOn(page);
+      const button = await dock.center(await dock.button('Take over'));
+      await page.evaluate(`new Promise((resolve) => {
+        const frame = document.createElement('iframe');
+        frame.src = ${JSON.stringify(frame)};
+        frame.style = 'position: fixed; right: 0; bottom: 0; width: 600px; height: 400px; border: 0';
+        frame.onload = resolve;
+        document.body.append(frame);
+      })`);
+      const closings = await countClosings(harness);
+      // The reply can take longer than the test's wire waits. The gate itself shows what happens.
+      void batch(Array.from({ length: 200 }, () => ({ method: 'Input.dispatchMouseEvent' as const, params: { type: 'mouseMoved', x: 2, y: 2 } }))).catch(() => undefined);
+      await waitFor(closings, (count) => count > 0, 'The action should be running');
+      await page.approach(button);
+      await delay(100);
+      await closings();
+      await delay(300);
+      assert.equal(await closings(), 0, 'The gate should stay open for the mouse on the Dock');
+      // It stops at once in the frame, so that nothing but its leaving can tell.
+      await page.moveMouse({ x: button.x, y: button.y - 200 });
+      await delay(100);
+      await closings();
+      await delay(300);
+      assert.ok(await closings() > 3, `The gate should close again (${site})`);
     }
   });
 });
@@ -311,8 +370,10 @@ test('one click works on the Dock when the page has captured the mouse, and the 
     const { page, point, control } = opened;
     await page.evaluate(`{
       window.personEvents = [];
+      window.captures = 0;
       const slider = document.querySelector('#pointer');
       slider.addEventListener('pointerdown', (event) => slider.setPointerCapture(event.pointerId));
+      slider.addEventListener('gotpointercapture', () => captures++);
       for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
         addEventListener(type, (event) => { if (event.isTrusted && event.clientY > innerHeight * 0.8 && event.target.localName !== 'browser-pact-overlay') personEvents.push(type); }, true);
       }
@@ -320,12 +381,14 @@ test('one click works on the Dock when the page has captured the mouse, and the 
     for (let time = 0; time < 5; time++) {
       const work = keepDoing(opened, 'drag', () => ({ from: '#pointer', to: '#drop' }));
       await delay(400 + time * 50);
+      assert.ok(work.running, 'The Agent should be busy');
       await page.clickOnce(await point('Pause'));
-      assert.equal(await control(), 'AGENT_PAUSED', `Click ${time + 1}`);
+      await waitFor(control, (value) => value === 'AGENT_PAUSED', `Click ${time + 1}`);
       await page.clickOnce(await point('Resume'));
       await work.stop();
       await page.moveMouse(away);
     }
     assert.deepEqual(await page.evaluate('personEvents'), []);
+    assert.ok(await page.evaluate<number>('captures') >= 5, 'The page should have captured the mouse for its drags');
   });
 });
