@@ -166,6 +166,29 @@ test('masks header text, nameless cookies and URLs without an http scheme', () =
   assert.deepEqual(maskCredentials({ location: '/next?a=1&token=abc#x' }), { location: '/next?a=1&token=%5Bredacted+3+chars%5D#x' });
 });
 
+test('uses the type, the marks and the folds around a body', () => {
+  const type = { 'content-type': 'application/x-www-form-urlencoded' };
+  const [form, safe] = ['[a]=1&token=abc', '[a]=1&token=%5Bredacted+3+chars%5D'];
+  assert.deepEqual(maskCredentials({ headers: type, base64Encoded: true, postData: base64(form) }),
+    { headers: type, base64Encoded: true, postData: base64(safe) });
+  for (const base64Encoded of [true, false]) {
+    const reply = (body: string) => ({ requestHeaders: {}, responseHeaders: type, body: { body: base64Encoded ? base64(body) : body, base64Encoded } });
+    assert.deepEqual(maskCredentials(reply(form)), reply(safe));
+  }
+  assert.equal(maskCredentials('\ufeffa=1&token=abc'), '\ufeffa=1&token=%5Bredacted+3+chars%5D');
+  const plain = { 'content-type': 'text/plain' };
+  assert.deepEqual(maskCredentials({ headers: plain, postData: 'private_key=one\r\ntwo\r\na=1\r\n' }),
+    { headers: plain, postData: 'private_key=[redacted 8 chars]\r\na=1\r\n' });
+  const folded = (value: string) => `--b \r\nContent-Disposition: form-data; name="a"\r\n\r\n1\r\n--b\r\nContent-Disposition: form-data;\r\n name="password"\r\n\r\n${value}\r\n--b--\r\n`;
+  assert.equal(maskCredentials(folded('abc')), folded('[redacted 3 chars]'));
+  assert.equal(maskCredentials('{"cookie":{"sid":"abc"},"cookies":[{"name":"sid","value":"abc"}]}'),
+    '{"cookie":"[redacted 13 chars]","cookies":"[redacted 30 chars]"}');
+  const cookie = (value: string) => ({ cookies: [{ name: 'a', value, domain: 'x' }], associatedCookies: [{ cookie: { name: 'a', value, domain: 'x' } }] });
+  assert.deepEqual((maskCredentials(cookie('abc')) as ReturnType<typeof cookie>).cookies, cookie('[redacted 3 chars]').cookies);
+  assert.deepEqual(maskCredentials({ cookies: [], cookie: null }), { cookies: [], cookie: null });
+  assert.deepEqual(maskCredentials({ opcode: 1, payloadData: 'é\0' }), { opcode: 1, payloadData: 'é\0' });
+});
+
 test('returns text without credentials unchanged and stays fast on large bodies', () => {
   const plain = ['https://example.com', '/a b?c=d', '//cdn/x?a=%20', 'a=1&&b', '--x\r\nhello', '{ "a" : 1 }', '{"a":', '[note] token: x',
     'a=1\nb=2', '<p title="token">password=1</p>', 'https://example.com/?q=a b'];
@@ -181,7 +204,7 @@ test('returns text without credentials unchanged and stays fast on large bodies'
   ];
   for (const body of large) {
     const started = performance.now();
-    maskCredentials({ body, cookie: 'a=b;' + ' '.repeat(size), headersText: 'a:' + '\r\n '.repeat(size / 3) });
+    maskCredentials({ body, cookie: 'a=b;' + ' '.repeat(size), headersText: 'a:' + '\r\n '.repeat(size / 3), authorization: 'Bearer' + ' '.repeat(size) + 'x\r\n y' });
     maskCredentials({ body: base64(body), base64Encoded: true });
     const elapsed = performance.now() - started;
     assert.ok(elapsed < 5_000, `${JSON.stringify(body.slice(0, 40))} took ${Math.round(elapsed)} ms`);
