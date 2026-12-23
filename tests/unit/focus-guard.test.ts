@@ -355,6 +355,18 @@ test('a Person who leaves for another program between a press and its effect is 
   assert.deepEqual([desktop.focused, desktop.asked], [SPACE, []]);
 });
 
+test('a second press while the focus is between two windows does not lose it', async (t) => {
+  const { focus, desktop } = await client(t, 'x11');
+  desktop.focused = PERSON;
+  await focus.keepFocusThroughPress(SPACE, () => true);
+  desktop.focused = undefined;
+  const second = focus.keepFocusThroughPress(SPACE, () => true);
+  await Promise.resolve();
+  desktop.focused = SPACE;
+  await second;
+  await focusReaches(desktop, PERSON);
+});
+
 test('each of two presses that overlap gives back the focus that it takes, and no more', async (t) => {
   const { focus, desktop } = await client(t);
   desktop.focused = PERSON;

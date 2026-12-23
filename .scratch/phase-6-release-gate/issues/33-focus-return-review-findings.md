@@ -60,3 +60,9 @@ Not run: the other e2e files on openbox and Wayland, macOS, Google Chrome, Brave
 ## Review
 
 By the author only, on both axes, because Codex had no credits. No independent reviewer has read any of this change.
+
+## After the independent review
+
+- **A second press in the moment when no window has the focus lost it for good** (a double click, for example): one such look ended the loan, although `giveBack` waits for two. Fixed: the press looks a second time. Test: "a second press while the focus is between two windows does not lose it" in `tests/unit/focus-guard.test.ts`, which failed before.
+- **A press that takes the focus later than 100 ms is not undone**, as the decision on `RAISE_MS` says. The review confirmed it at 120 ms with a simulated desktop.
+- [ ] **`person-focus` passes on a busy machine.** On Wayland with a load of 14 to 22 on 4 cores, 3 of 7 runs failed (2 of 3 before the change above, 1 of 4 with it): "The Person should have the focus back after a click", and "The first letter should arrive", which is the setup of a test. Hosted CI has to pass without a retry
