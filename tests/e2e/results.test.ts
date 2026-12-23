@@ -706,6 +706,9 @@ test('network results, events and raw browser commands mask credentials in every
       return [text, ...decoded.flatMap((data) => [data.toString('latin1'), data.toString('utf16le')])].join('\n');
     };
     type Body = { body: string; base64Encoded: boolean };
+    // Chrome tells of the socket's end last, so by then the MCP server knows of every request.
+    await waitFor(() => action<{ events: object[] }>('events', { methodPrefix: 'Network.webSocketClosed' }), ({ events }) => events.length > 0,
+      'The news of the requests should come');
     const { requests } = await action<{ requests: { requestId: string; url: string }[] }>('network', { urlIncludes: '/echo' });
     assert.equal(requests.length, 8);
     const problems: string[] = [];
