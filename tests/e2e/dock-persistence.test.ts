@@ -72,6 +72,55 @@ test('the Dock keeps its position across reload and navigation, clamps on resize
   });
 });
 
+test("the Agent's keys never reach the Dock", async () => {
+  await withHarness({}, async (harness) => {
+    const { page, call, spaceId, windowId } = await openPage(harness, 'Agent keys', `${harness.urls.main}/input.html`);
+    await focusWindow(harness, windowId);
+    const dock = dockOn(page);
+    await dock.button('Take over');
+    const dockFocus = async () => {
+      const { nodeId } = await overlayNode(page, 'dock');
+      return inspectOverlay<string | null>(page, nodeId, 'function () { return this.getRootNode().activeElement?.textContent ?? null; }');
+    };
+    const control = async () => (await spaces(harness)).find((space) => space.spaceId === spaceId)?.control;
+    const value = () => page.evaluate<string>("document.querySelector('#editor').value");
+
+    // The Agent's own Tab goes past the Dock at the end of the page, forwards and backwards.
+    toolResult(await call('click', { target: '#next', button: 'middle' }));
+    await page.evaluate("document.querySelector('#next').focus()");
+    for (const keys of ['Tab', 'Tab', 'Shift+Tab', 'Shift+Tab']) {
+      toolResult(await call('press', { keys }));
+      assert.equal(await dockFocus(), null, `${keys} should not focus the Dock`);
+    }
+
+    toolResult(await call('click', { target: '#editor' }));
+    for (const [tool, args, wanted] of [
+      ['press', { keys: 'x' }, 'x'], ['press', { keys: 'Space' }, 'x '], ['type', { text: 'yz' }, 'x yz'], ['press', { keys: 'Enter' }, 'x yz'],
+    ] as const) {
+      // The Person leaves the focus on Take over.
+      await page.keys({ key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+      await waitFor(dockFocus, (label) => label === 'Take over', 'Tab should lead to the Dock');
+      toolResult(await call(tool, args));
+      assert.equal(await control(), 'AGENT_CONTROL', `${tool} should not press Take over`);
+      assert.equal(await value(), wanted);
+      assert.equal(await dockFocus(), null);
+    }
+    assert.equal(await page.evaluate('observed.submissions'), 1, "The Agent's Enter should reach its field");
+
+    // The Person gives the page back from the keyboard, so the focus is still on the Dock.
+    await page.keys({ key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+    for (const [label, next] of [['Take over', 'Give back'], ['Give back', 'Take over']]) {
+      await waitFor(dockFocus, (found) => found === label, `The focus should be on ${label}`);
+      await page.keys({ key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+      await dock.button(next);
+    }
+    await waitFor(dockFocus, (found) => found === 'Take over', 'The focus should stay on the Dock');
+    toolResult(await call('press', { keys: 'Enter' }));
+    assert.equal(await control(), 'AGENT_CONTROL');
+    assert.equal(await page.evaluate('observed.submissions'), 2);
+  });
+});
+
 test('the Person reaches and uses the Dock by keyboard while the Agent drives', async () => {
   await withHarness({}, async (harness) => {
     const frame = `${harness.urls.localhost}/input.html`;
@@ -127,6 +176,31 @@ test('the Person reaches and uses the Dock by keyboard while the Agent drives', 
     await page.drag(grip, { x: 1, y: grip.y });
     await press('BackTab', null);
     await press('Tab', 'Controls');
+    await press('Enter', 'Take over');
+
+    // The Agent's field can be in a shadow root, and the Dock can hide or change while it has the focus.
+    await page.evaluate(`document.body.insertAdjacentHTML('beforeend', '<div id="host"></div>');
+      document.querySelector('#host').attachShadow({ mode: 'open' }).innerHTML = '<input>';`);
+    const shadowInput = "document.querySelector('#host').shadowRoot.querySelector('input')";
+    await page.evaluate(`${shadowInput}.focus()`);
+    await waitFor(focused, (value) => value === null, 'The page should have the focus');
+    await press('Tab', 'Take over');
+    toolResult(await call('press', { keys: 'c' }));
+    assert.equal(await page.evaluate(`${shadowInput}.value`), 'c');
+    await press('Tab', 'Take over');
+    const { recordId } = toolResult<{ recordId: string }>(await call('record', { action: 'start' }));
+    await focusIs(null);
+    toolResult(await call('press', { keys: 'd' }));
+    assert.equal(await page.evaluate(`${shadowInput}.value`), 'cd');
+    toolResult(await call('record', { action: 'stop', recordId }));
+
+    const back = await dock.center(await overlayNode(page, 'dock-grip'));
+    await page.drag(back, { x: 1, y: back.y });
+    await press('Tab', 'Controls');
+    toolResult(await harness.callTool(0, 'space_handoff', { spaceId, reason: 'Review the order' }));
+    await focusIs('Give back');
+    // After the hand-off the Dock goes back to its edge.
+    await press('Enter', 'Controls');
     await press('Enter', 'Take over');
 
     // Focus inside a cross-site frame, which has no Dock of its own.

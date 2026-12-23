@@ -1,6 +1,6 @@
 import { createSpace, toolResult, waitFor } from './g1-tools.ts';
 import { openPage } from './g2-tools.ts';
-import { clickAt, focusWindow, hook, openOverview, overviewUrl, textAt, windows } from './g3-tools.ts';
+import { clickAt, focusWindow, hook, openOverview, overviewUrl, windows } from './g3-tools.ts';
 import type { PersonPage } from './g3-tools.ts';
 import { withManualHarness } from './manual-script.ts';
 import type { ManualScript } from './manual-script.ts';
@@ -15,7 +15,7 @@ export default {
   title: 'Overview and Dock',
   points: {
     'Overview, light theme': 'Four cards: Agent driving, Needs you, Paused and Failed. Each has a picture of its page, a name, a state, '
-      + 'an address and its buttons. Nothing overlaps or is cut off, and all text is easy to read.',
+      + 'an address and its buttons; scroll down for the fourth. No text or button overlaps or is cut off (the pictures may be cropped), and all text is easy to read.',
     'Overview, dark theme': 'The same page in dark colours. Nothing stays light by mistake, except the pictures of light pages.',
     'Overview focus by keyboard': 'Do not use the mouse. Press Tab and Shift+Tab. The focus goes through the filters, the cards and New Space '
       + 'in the order they are read, always with a clear ring around the control that has it.',
@@ -37,7 +37,7 @@ export default {
     await withManualHarness(operator, {}, async (harness) => {
       const overview = await openOverview(harness);
       const url = `${harness.urls.main}/visuals.html`;
-      const { page, windowId, spaceId } = await openPage(harness, 'Garden order', url);
+      const { page, windowId, spaceId, readSpace } = await openPage(harness, 'Garden order', url);
       const review = await createSpace(harness, 0, 'Checkout review', `${harness.urls.main}/input.html`);
       const paused = await createSpace(harness, 0, 'Price comparison', `${harness.urls.main}/waits.html`);
       const failed = await createSpace(harness, 0, 'Stock check', `${harness.urls.main}/no-webgl.html`);
@@ -57,8 +57,10 @@ export default {
       };
       await setTheme(overview, 'light');
       await showOverview();
+      // The Person judges a picture that never comes.
       await waitFor(() => overview.evaluate<number>(`[...document.querySelectorAll(${JSON.stringify(hook('space-preview'))})]
-        .filter((image) => image.checkVisibility()).length`), (count) => count === 4, 'Every card should show its page');
+        .filter((image) => image.checkVisibility()).length`), (count) => count === 4, 'Every card should show its page')
+        .catch(() => undefined);
       await operator.check('Overview, light theme');
       await setTheme(overview, 'dark');
       await operator.check('Overview, dark theme');
@@ -73,10 +75,10 @@ export default {
       const agentDrives = async () => {
         const part = (name: string) => `${hook('space-card')}[data-space-id="${spaceId}"] ${hook(name)}`;
         await clickAt(overview, hook('filter-all'));
-        const state = await textAt(overview, part('space-state'));
-        if (state === 'Paused' || state === 'You have control') await clickAt(overview, part('space-primary'));
-        else if (state !== 'Agent driving') await status('space_claim', spaceId, {});
-        await waitFor(() => textAt(overview, part('space-state')), (value) => value === 'Agent driving', 'The Agent should drive');
+        const space = await readSpace();
+        if (space?.control === 'AGENT_PAUSED' || space?.userReason === 'takeover') await clickAt(overview, part('space-primary'));
+        else if (space?.control !== 'AGENT_CONTROL') await status('space_claim', spaceId, {});
+        await waitFor(readSpace, (value) => value?.control === 'AGENT_CONTROL', 'The Agent should drive');
       };
       await agentDrives();
       await setTheme(page, 'light');

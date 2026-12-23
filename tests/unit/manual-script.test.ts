@@ -16,8 +16,8 @@ const script: ManualScript = {
   item,
   title: 'Example',
   points: { 'Edge light': 'A red glow on all four sides.', Dock: 'It moves with the mouse.' },
-  async run({ check, setBrowserVersion }) {
-    setBrowserVersion('Chrome/150.0.1.2');
+  async run({ check, tested }) {
+    tested({ browserVersion: 'Chrome/150.0.1.2' });
     await check('Edge light');
     await check('Dock');
   },
@@ -70,8 +70,8 @@ test('a stopped or broken script leaves no evidence, not even from an earlier ru
     await check('Edge light');
     throw new Error('Chrome exited');
   };
-  const unjudged = async ({ check, setBrowserVersion }: Parameters<ManualScript['run']>[0]) => {
-    setBrowserVersion('Chrome/150.0.1.2');
+  const unjudged = async ({ check, tested }: Parameters<ManualScript['run']>[0]) => {
+    tested({ browserVersion: 'Chrome/150.0.1.2' });
     await check('Edge light');
   };
   const badScene = async ({ check }: Parameters<ManualScript['run']>[0]) => {
@@ -93,6 +93,32 @@ test('a stopped or broken script leaves no evidence, not even from an earlier ru
   }
 });
 
+test('a stop after the last answer leaves no evidence', async (t) => {
+  const { file } = operator(t, []);
+  const stop = new AbortController();
+  const verdict = await runManualScript({
+    ...script,
+    async run(run) {
+      await script.run(run);
+      stop.abort();
+    },
+  }, 'example', { directory: join(file, '..'), print: () => {}, ask: async () => 'y', stop: stop.signal });
+  assert.equal(verdict, 'stopped');
+  assert.equal(existsSync(file), false);
+});
+
+test('a script that tests a release records the commit of the release', async (t) => {
+  const { run, evidence } = operator(t, ['y', 'y'], {
+    async run(run) {
+      run.tested({ commit: 'HEAD' });
+      await script.run(run);
+    },
+  });
+  await run();
+  const head = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+  assert.equal(evidence().commit, head);
+});
+
 test('the scene repeats until the Person answers', async (t) => {
   let plays = 0;
   let enough = () => {};
@@ -100,8 +126,8 @@ test('the scene repeats until the Person answers', async (t) => {
   const { file } = operator(t, []);
   await runManualScript({
     ...script,
-    async run({ check, setBrowserVersion }) {
-      setBrowserVersion('Chrome/150.0.1.2');
+    async run({ check, tested }) {
+      tested({ browserVersion: 'Chrome/150.0.1.2' });
       await check('Edge light', async () => { if (++plays === 3) enough(); });
       const before = plays;
       await check('Dock');
@@ -124,7 +150,10 @@ test('every manual script belongs to a check of the gate and stays out of the au
     assert.ok(evidenceChecks.has(found.item) && found.item === `manual-${name}`, name);
     assert.ok(Object.keys(found.points).length > 0, name);
   }
-  for (const file of files) assert.doesNotMatch(file, /\.test\.ts$/);
+  const suite = fileURLToPath(new URL('../../scripts/e2e-ci.mjs', import.meta.url));
+  const asked = spawnSync(process.execPath, [suite, files[0]], { encoding: 'utf8' });
+  assert.notEqual(asked.status, 0);
+  assert.match(asked.stderr, /Unknown e2e file/);
 });
 
 test('the manual command needs a Person at a terminal', () => {

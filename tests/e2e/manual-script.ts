@@ -5,6 +5,7 @@
  * To add one, write tests/e2e/NAME.manual.ts that exports a ManualScript as its default. Its item is
  * manual-NAME, a check in scripts/g6-checks.ts. Use withManualHarness() for a browser with the extension.
  */
+import { execFileSync } from 'node:child_process';
 import { globSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -18,8 +19,11 @@ import { withHarness } from './harness.ts';
 export interface Operator {
   /** Asks for the verdict on a point. The scene, if given, repeats until the Person answers. */
   check(point: string, scene?: () => Promise<unknown>): Promise<void>;
-  /** The version goes into the evidence. withManualHarness() sets it. */
-  setBrowserVersion(version: string): void;
+  /**
+   * What was tested, for the evidence. withManualHarness() names its browser. A script that tests an installed
+   * release names the commit of that release; otherwise it is the checkout.
+   */
+  tested(subject: { browserVersion?: string; commit?: string }): void;
   print(line: string): void;
 }
 
@@ -32,14 +36,18 @@ export interface ManualScript {
   run(operator: Operator): Promise<void>;
 }
 
+const checkoutCommit = () => execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+
 class Stopped extends Error {}
 
 /** Writes the evidence when every point has a verdict. Any other end leaves no evidence at all. */
 export async function runManualScript(script: ManualScript, name: string, {
-  ask, print = console.log, directory = join(process.cwd(), 'evidence'), repeatMs = 1_500,
+  ask, stop, print = console.log, directory = join(process.cwd(), 'evidence'), repeatMs = 1_500,
 }: {
   /** Undefined means that the Person stopped. The signal ends a question whose scene broke. */
   ask(question: string, signal: AbortSignal): Promise<string | undefined>;
+  /** The Person stopped, also between two questions. */
+  stop?: AbortSignal;
   print?(line: string): void;
   directory?: string;
   /** The pause between two plays of a scene. */
@@ -49,7 +57,9 @@ export async function runManualScript(script: ManualScript, name: string, {
   rmSync(join(directory, `${script.item}.json`), { force: true });
   const names = Object.keys(script.points);
   const verdicts: Record<string, 'pass' | 'fail'> = {};
+  const head = checkoutCommit();
   let browserVersion = '';
+  let commit: string | undefined;
 
   async function answer(signal: AbortSignal) {
     while (true) {
@@ -62,6 +72,7 @@ export async function runManualScript(script: ManualScript, name: string, {
 
   async function check(point: string, scene?: () => Promise<unknown>) {
     const expectation = script.points[point];
+    if (stop?.aborted) throw new Stopped();
     if (!expectation) throw new Error(`${name} has no point ${point}`);
     print(`\n${names.indexOf(point) + 1}/${names.length} ${point}\n  ${expectation}`);
     const question = new AbortController();
@@ -85,7 +96,14 @@ export async function runManualScript(script: ManualScript, name: string, {
 
   print(`${script.title}: ${names.length} points`);
   try {
-    await script.run({ check, print, setBrowserVersion: (version) => { browserVersion = version; } });
+    await script.run({
+      check, print,
+      tested(subject) {
+        browserVersion = subject.browserVersion ?? browserVersion;
+        commit = subject.commit ?? commit;
+      },
+    });
+    if (stop?.aborted) throw new Stopped();
   } catch (error) {
     if (!(error instanceof Stopped)) throw error;
     print('\nStopped. Nothing is recorded.');
@@ -93,10 +111,11 @@ export async function runManualScript(script: ManualScript, name: string, {
   }
   const missing = names.filter((point) => !verdicts[point]);
   if (missing.length) throw new Error(`${missing.join(', ')} has no verdict`);
+  if (checkoutCommit() !== head) throw new Error('The checkout moved to another commit during the run');
   const verdict = Object.values(verdicts).includes('fail') ? 'fail' : 'pass';
   const file = recordEvidence({
     item: script.item, verdict, browserVersion, measurements: verdicts, source: `npm run manual -- ${name}`,
-  }, { directory });
+  }, { directory, commit });
   print(`\n${verdict === 'pass' ? 'Passed' : 'Failed'}: ${file}`);
   return verdict;
 }
@@ -108,7 +127,7 @@ export async function withManualHarness(
   // The harness keeps logs of a run that throws. A Person who stops is no failure.
   let stopped: Stopped | undefined;
   await withHarness(options, async (harness) => {
-    operator.setBrowserVersion((await harness.browser.send<{ product: string }>('Browser.getVersion')).product);
+    operator.tested({ browserVersion: (await harness.browser.send<{ product: string }>('Browser.getVersion')).product });
     try {
       await run(harness);
     } catch (error) {
@@ -160,6 +179,7 @@ async function main() {
   try {
     const verdict = await runManualScript(script, name, {
       directory: values.evidence,
+      stop: closed.signal,
       ask: async (question, signal) => {
         if (closed.signal.aborted) return undefined;
         try {

@@ -1,6 +1,7 @@
 import { springStep } from './agent-field-math.ts';
 import type { DockState } from './dock.ts';
 import type { CursorUpdate } from './overlay-messages.ts';
+import { pageFocus } from './page-focus.ts';
 
 type Point = Pick<CursorUpdate, 'x' | 'y'>;
 type Control = DockState['control'] | undefined;
@@ -83,12 +84,7 @@ export function createAgentCursor() {
     label.textContent = text?.slice(0, 60) ?? '';
     if (text) {
       if (!position && driving()) {
-        let focused = document.activeElement;
-        while (focused instanceof HTMLElement) {
-          const inner = chrome.dom.openOrClosedShadowRoot(focused)?.activeElement;
-          if (!inner) break;
-          focused = inner;
-        }
+        const focused = pageFocus();
         const rect = focused?.getBoundingClientRect();
         const point = focused !== document.body && rect?.width && rect.height
           ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }

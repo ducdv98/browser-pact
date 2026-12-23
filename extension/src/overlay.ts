@@ -6,6 +6,7 @@ import { HEARTBEAT_MS, OVERLAY_PORT } from './overlay-messages.ts';
 import type { OverlayRequest, OverlayUpdate, RecordingMode } from './overlay-messages.ts';
 import { createGate } from './overlay-gate.ts';
 import { nextPaint } from './next-paint.ts';
+import { pageFocus } from './page-focus.ts';
 
 const topFrame = window === window.top;
 const extensionId = chrome.runtime.id;
@@ -85,7 +86,9 @@ function filterInput(event: Event) {
     dock?.revealRecording();
   }
   const overDock = targetsDock(event);
-  if (overDock && gate.isAgentInput(event)) {
+  // Only the Agent's keys arrive while the gate is armed, sometimes after their permit has ended.
+  const keyInput = event instanceof KeyboardEvent || (event instanceof MouseEvent && event.type === 'click' && event.detail === 0);
+  if (overDock && (gate.isAgentInput(event) || (gate.armed && keyInput))) {
     event.stopImmediatePropagation();
     if (event.type !== 'pointerdown') event.preventDefault();
     return;
@@ -112,7 +115,7 @@ function filterInput(event: Event) {
     event.preventDefault();
     if (dock) dock.moveFocus(event.shiftKey);
     else {
-      frameFocus = document.activeElement;
+      frameFocus = pageFocus();
       send({ type: 'dock-focus', backward: event.shiftKey });
     }
     return;
@@ -126,7 +129,8 @@ function filterInput(event: Event) {
 
 function returnFocus() {
   dock?.returnFocus();
-  if (frameFocus instanceof HTMLElement && frameFocus.isConnected) frameFocus.focus({ preventScroll: true });
+  const cleared = !document.activeElement || document.activeElement === document.body;
+  if (cleared && frameFocus instanceof HTMLElement && frameFocus.isConnected) frameFocus.focus({ preventScroll: true });
   frameFocus = null;
 }
 
