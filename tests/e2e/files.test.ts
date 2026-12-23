@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { STATE_FOLDER_ENV } from '../../shared/identity.ts';
 import { downloadText } from '../../test-site/server.ts';
 import { expectToolError, toolResult, waitFor } from './g1-tools.ts';
 import { openPage, textBlock } from './g2-tools.ts';
@@ -94,6 +95,61 @@ test('JavaScript dialogs are reported, skip the snapshot, and can be answered wh
       await action('dialog', options);
       assert.equal(await queued, expected);
       assert.equal(await page.evaluate('document.querySelector("#answer").value'), expected);
+    }
+  });
+});
+
+test('no save follows a link into a protected folder, and no raw command gives a page a folder around one', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, action, call, reply, spaceId } = await openPage(harness, 'Protected folders', `${harness.urls.files}/files.html`);
+    const home = join(harness.directory, 'home');
+    const keys = join(home, '.ssh');
+    await mkdir(keys);
+    await symlink(join(keys, 'planted'), join(harness.directory, 'file-link'));
+    await symlink(join(home, '.config/planted'), join(harness.directory, 'folder-link'));
+    const paths = ['file-link', 'folder-link', 'folder-link/missing/file'].map((name) => join(harness.directory, name));
+
+    await action('click', { target: '#download' });
+    const { id } = toolResult<{ id: number }>(await harness.callTool(0, 'browser_downloads', { spaceId, action: 'wait', timeoutMs: 10_000 }));
+    await action('trace', { action: 'start' });
+    await action('report', { action: 'start', title: 'Protected folders' });
+    for (const path of paths) {
+      expectToolError(await call('screenshot', { path, overwrite: true }), 'BAD_REQUEST');
+      expectToolError(await call('trace', { action: 'stop', path, overwrite: true }), 'BAD_REQUEST');
+      expectToolError(await call('report', { action: 'export', dir: path }), 'BAD_REQUEST');
+      expectToolError(await harness.callTool(0, 'browser_downloads', {
+        spaceId, action: 'save', downloadId: id, path, overwrite: true,
+      }), 'BAD_REQUEST');
+    }
+    assert.deepEqual(await readdir(keys), []);
+    await assert.rejects(stat(join(home, '.config')), { code: 'ENOENT' });
+    // The trace went on, and an ordinary link still leads to its place.
+    await symlink(join(harness.directory, 'traces'), join(harness.directory, 'ordinary'));
+    await action('trace', { action: 'stop', path: join(harness.directory, 'ordinary/trace.json') });
+    assert.ok((await stat(join(harness.directory, 'traces/trace.json'))).size > 0);
+
+    await writeFile(join(keys, 'key'), 'protected fixture');
+    const plain = join(harness.directory, 'plain');
+    await mkdir(join(plain, 'below'), { recursive: true });
+    await writeFile(join(plain, 'below/cart.txt'), 'plain fixture');
+    await page.evaluate("document.querySelector('#upload').webkitdirectory = true");
+    const { result } = JSON.parse(textBlock(await reply('cdp', { method: 'Runtime.evaluate', params: { expression: "document.querySelector('#upload')" } })));
+    const give = (files: string[]) => call('cdp', { method: 'DOM.setFileInputFiles', params: { files, objectId: result.objectId } });
+    const chosen = () => page.evaluate<string[]>("Array.from(document.querySelector('#upload').files, (file) => file.webkitRelativePath)");
+    await symlink(home, join(harness.directory, 'home-link'));
+    for (const folder of [home, join(harness.directory, 'home-link'), harness.directory, '/', harness.mcpServer.env[STATE_FOLDER_ENV]]) {
+      expectToolError(await give([folder]), 'BAD_REQUEST');
+      expectToolError(await give([plain, folder]), 'BAD_REQUEST');
+    }
+    assert.deepEqual(await chosen(), []);
+    await give([plain]);
+    await waitFor(chosen, (names) => names.join() === 'plain/below/cart.txt', 'The page should get the files of an ordinary folder');
+
+    // The other raw commands that take paths of this computer.
+    const drag = { type: 'drop', x: 1, y: 1, data: { items: [], files: [join(keys, 'key')], dragOperationsMask: 1 } };
+    expectToolError(await call('cdp', { method: 'Input.dispatchDragEvent', params: drag }), 'UNSUPPORTED');
+    for (const method of ['Page.setDownloadBehavior', 'Browser.setDownloadBehavior']) {
+      expectToolError(await call('cdp', { method, params: { behavior: 'allow', downloadPath: keys } }), 'CDP_METHOD_DENIED');
     }
   });
 });

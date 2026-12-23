@@ -11,11 +11,10 @@ import { tools } from './tool-schemas.ts';
 import { mergeEmulation } from './emulation.ts';
 import type { Emulation } from './emulation.ts';
 import { buildDragPaths } from '../shared/drag-paths.ts';
-import { chmod, copyFile, mkdir, open as openFile, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { checkHostPath } from './evaluation-file.ts';
-import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, resolve as resolvePath } from 'node:path';
-import { resolveStateFolder } from '../shared/identity.ts';
+import { saveCapture, saveHostFile } from './host-file.ts';
+import { isAbsolute, resolve as resolvePath } from 'node:path';
 import { isLocalUrl, LOCAL_URL_MESSAGE } from '../shared/local-url.ts';
 
 type Register = <Schema extends z.ZodType>(
@@ -486,6 +485,11 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
   }));
 
   const INLINE_LIMIT = 700_000;
+  const saveFailure = (path: string) => (error: NodeJS.ErrnoException) => {
+    if (error instanceof ProtocolFailure) throw error;
+    if (error.code === 'EEXIST') fail('BAD_REQUEST', `${path} already exists. Pass overwrite: true to replace it.`);
+    fail('BAD_REQUEST', `Could not write ${path}: ${error.code ?? 'error'}.`);
+  };
   handle(definition('browser_screenshot'), async (args) => {
     const { tabId } = args;
     const state = await engine.ensureTab(tabId);
@@ -509,19 +513,9 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     if (args.path !== undefined) {
       if (!isAbsolute(args.path)) fail('BAD_REQUEST', 'Pass an absolute path for the screenshot.');
       savedTo = resolvePath(args.path);
-      await checkHostPath(savedTo, 'write');
+      await saveHostFile(savedTo, bytes, args.overwrite).catch(saveFailure(savedTo));
     } else if (bytes.length > INLINE_LIMIT && !args.inline) {
-      const folder = join(resolveStateFolder(homedir(), process.env), 'captures');
-      await mkdir(folder, { recursive: true, mode: 0o700 });
-      savedTo = join(folder, `capture-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${extension}`);
-    }
-    if (savedTo) {
-      await mkdir(dirname(savedTo), { recursive: true });
-      const handle = await openFile(savedTo, args.overwrite ? 'w' : 'wx', 0o600).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === 'EEXIST') fail('BAD_REQUEST', `${savedTo} already exists. Pass overwrite: true to replace it.`);
-        fail('BAD_REQUEST', `Could not write ${savedTo}: ${error.code ?? 'error'}.`);
-      });
-      try { await handle.chmod(0o600); await handle.writeFile(bytes); } finally { await handle.close(); }
+      savedTo = await saveCapture(`capture-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${extension}`, bytes);
     }
     const meta = {
       mimeType: shot.mimeType, scale: shot.scale, bytes: bytes.length, ...(savedTo ? { savedTo } : {}),
@@ -623,13 +617,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     if (item.state !== 'complete') fail('BAD_REQUEST', `Download ${downloadId} is ${item.state}, not complete.`);
     if (!isAbsolute(path)) fail('BAD_REQUEST', 'Pass an absolute path.');
     const target = resolvePath(path);
-    await checkHostPath(target, 'write');
-    await mkdir(dirname(target), { recursive: true });
-    await copyFile(item.filename, target, overwrite ? 0 : 1).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'EEXIST') fail('BAD_REQUEST', `${target} already exists. Pass overwrite: true to replace it.`);
-      fail('BAD_REQUEST', `Could not save the download: ${error.code ?? 'error'}.`);
-    });
-    await chmod(target, 0o600);
+    await saveHostFile(target, { file: item.filename }, overwrite).catch(saveFailure(target));
     return { saved: target, bytes: item.bytes };
   });
 
@@ -667,7 +655,8 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     if (method === 'DOM.setFileInputFiles') {
       const files = (params as { files?: unknown }).files;
       if (!Array.isArray(files)) fail('BAD_REQUEST', 'Pass files as an array of absolute paths.');
-      for (const file of files) await checkHostPath(String(file), 'read');
+      // The browser gets the places that were checked, not the links that led there.
+      params = { ...params, files: await Promise.all(files.map((file) => checkHostPath(String(file), 'read'))) };
     }
     return engine.mask(await broker.request('cdp', { ...rest, tabId, sessionId, method, params: params as JsonObject }));
   });

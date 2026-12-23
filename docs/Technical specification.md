@@ -887,8 +887,9 @@ Applied to every tool that reads or writes a host file: upload, download save, s
 | State folder `~/.browser-pact` | nothing may be written; only `reports`, `recordings`, `captures` may be read |
 | Writes into any `.`-named file or folder deeper under home | refused (`.git/config`, `.envrc`, `.vscode/tasks.json`, `.mcp.json`: tools load and run those) |
 | Overwrite | saving a download, screenshot or trace never replaces an existing file unless `overwrite: true` |
-| Folders in raw file commands | may not contain the home or state folder (the page would get every file below it) |
-| Resolution | compared after resolving symlinks (also dangling ones and `..` after a link), and by file identity (device + inode) so another name for the same folder (macOS `/System/Volumes/Data/Users/...`, bind mounts) gets the same rule; case-insensitive on macOS |
+| Folders in raw file commands | may not contain the home or state folder (the page would get every file below it), by path or by file identity, also when `BROWSER_PACT_ALLOW_PATHS` names it |
+| Writing | the file is made in the folder that was checked, held open meanwhile, so a link that is put in place of a folder or the file during a save is not followed; a file with several hard links is not replaced |
+| Resolution | compared after resolving symlinks (also dangling ones, chains, and `..` after a link; links that lead only to each other are refused), and by file identity (device + inode) so another name for the same folder (macOS `/System/Volumes/Data/Users/...`, bind mounts) gets the same rule; case-insensitive on macOS |
 | Opt-out | `BROWSER_PACT_ALLOW_PATHS` in the MCP server’s environment: absolute folders separated by `:` (`;` on Windows). No tool parameter can lift a rule; the state folder stays protected even then |
 
 Files written by tools are owner-only (0600; folders 0700).
@@ -1083,7 +1084,7 @@ Each check prints ok or fail with the next step to take: platform (macOS, Linux 
 
 ### Isolated profile (`node scripts/isolated-chrome.mjs <name>`)
 
-Starts a separate browser process with its own profile under `~/.browser-pact/isolated/<name>/profile` and its own state folder (`.../state`: token, socket, broker), with the extension installed. The browser is controlled through `--remote-debugging-pipe` held only by the launcher (no TCP port); the launcher stays alive as the pipe holder and the browser exits with it. It prints the `claude mcp add` command for that instance (with `BROWSER_PACT_HOME` pointing at its state). Options `--browser`, `--headless`, `--url`. A profile stays with the browser that created it. Brave ignores `--user-data-dir` for native hosts: on Linux the launcher moves its per-user folders inside the profile (`XDG_CONFIG_HOME`); on macOS that would take cookies and passwords out of the Keychain, so isolated mode refuses Brave there.
+Starts a separate browser process with its own profile under `~/.browser-pact/isolated/<name>/profile` and its own state folder (`.../state`: token, socket, broker), with the extension installed. The browser is controlled through `--remote-debugging-pipe` held only by the launcher (no TCP port); the launcher stays alive as the pipe holder and the browser exits with it. If the Broker does not report the extension within 30 seconds, or the browser closes before that, the launcher ends the browser and the processes that it started, and exits with code 1. The profile stays. It prints the `claude mcp add` command for that instance (with `BROWSER_PACT_HOME` pointing at its state). Options `--browser`, `--headless`, `--url`. A profile stays with the browser that created it. Brave ignores `--user-data-dir` for native hosts: on Linux the launcher moves its per-user folders inside the profile (`XDG_CONFIG_HOME`); on macOS that would take cookies and passwords out of the Keychain, so isolated mode refuses Brave there.
 
 ### GNOME focus guard (Linux Wayland)
 
@@ -1144,7 +1145,7 @@ One file per module, pure where possible. `tests/areas.ts` names the test files 
 - **Broker:** Auth, protocol, agentKey rules, size limits, events routing; runs the real broker against a fake extension over stdio.
 - **Broker client:** Connection to the broker, matching replies, reconnect.
 - **CDP policy:** Deny-list, site scope per method, trace config, known methods snapshot.
-- **Path guard:** Every rule, including symlinks and file identity.
+- **Path guard:** Every rule, including symlinks and file identity; saves while links are swapped.
 - **Redaction:** Credentials in bodies, forms, headers, cookies and URLs; other text stays as it is.
 - **Snapshot:** Building from recorded AX trees.
 - **Selector errors:** Messages and the naming of ambiguous matches.
@@ -1164,7 +1165,7 @@ One file per module, pure where possible. `tests/areas.ts` names the test files 
 - **Tarball reading:** Paths, links, devices, size.
 - **Install:** Layout and refusals.
 - **Doctor:** A next step for each failed check.
-- **Identity and isolated profile:** Extension ID, state folder, the plan for a second browser.
+- **Identity and isolated profile:** Extension ID, state folder, the plan for a second browser, and the end of one that does not become ready.
 - **Focus guard:** The GNOME setting is lent for a short time and given back.
 - **Release workflow:** Reproducible build, licence notices, steps of the tag workflow.
 - **Version equality:** One version everywhere in a release.
