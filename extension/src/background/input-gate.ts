@@ -341,9 +341,10 @@ export class InputGate {
         }
         // Frames between the top document and the destination must not cover it; only the destination gets a permit.
         for (const each of [...destination.path, ...destination.under?.path ?? []]) await arm(each);
-        // From here to the step itself, a Person's input could pass for the Agent's.
-        await native.want('gap', false);
-        if (isPointerInput(step)) await setCovered(false, destination.crossOrigin === true);
+        if (destination.crossOrigin && isPointerInput(step)) {
+          await native.want('gap', false);
+          await setCovered(false, true);
+        }
         // Only now does no shield on the way cover a cross-site frame from Chrome's own hit test.
         if (destination.crossOrigin && ((dragging && isPress(step)) || step.method === 'Input.dispatchDragEvent')) await this.refuseCrossSite(command, step.params);
         if (step.focus?.check) {
@@ -362,13 +363,16 @@ export class InputGate {
         // The top document has no permit when a frame gets the step, but it sees the pointer pass.
         const [point] = pointsOf(step);
         if (point) this.channel.post(tabId, 0, { type: 'agent-point', ...point });
+        // From here to the step itself, a Person's input could pass for the Agent's.
+        await native.want('gap', false);
         const installedAt = performance.now();
         const { under } = destination;
         let report: PermitReport | undefined;
         let unreported = false;
         try {
           // An unanswered request may still have installed a permit, so these are revoked too.
-          await ask(frame, { type: 'gate-permit', permit });
+          // Asked together: the gate is closed meanwhile, and a slow page takes long for each answer.
+          await Promise.all([isPointerInput(step) && setCovered(false, false), ask(frame, { type: 'gate-permit', permit })]);
           if (under) await ask(under.frame, { type: 'gate-permit', permit: this.permitFor(step, under.points) });
           if (deadline.expired) break;
           if (!permitHasTime(installedAt + permit.lifetimeMs, performance.now())) {
@@ -423,7 +427,10 @@ export class InputGate {
           // The page of an open dialog cannot answer; its permit lapses on its own.
           if (!dialogOpen) {
             const revoke = (from: Frame) => ask<PermitReport>(from, { type: 'gate-revoke' }).catch(() => undefined);
-            const [reported, other] = await Promise.all([revoke(frame), under && revoke(under.frame)]);
+            const gapNext = index + 1 < steps.length && (!state.pressed || (dragging && movesHeld > 0));
+            const [reported, other] = await Promise.all([revoke(frame), under && revoke(under.frame),
+              // Together with it for the same reason. A blocker that must be painted waits for its own time.
+              gapNext && !this.sessions.hasCrossSiteFrames(tab) && setCovered(true, false).catch(() => undefined)]);
             unreported = !reported;
             // The other document can have got the release, but only the first knows of the press.
             report = other && (other.saw || other.refusedLate) ? { ...other, pressTarget: reported?.pressTarget ?? other.pressTarget } : reported;
