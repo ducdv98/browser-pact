@@ -85,6 +85,7 @@ export const unitAreas: Record<string, readonly string[]> = {
     'documents',
     'tested-areas',
   ],
+  'Product site': ['site'],
   'Test tools': [
     'check-g0',
     'check-g6',
@@ -157,6 +158,7 @@ export const e2eAreas: Record<string, readonly string[]> = {
     'foreign-extension',
     'spaces-create', // On Wayland a new Space window takes the focus without the focus guard.
   ],
+  'Product site': ['site'],
   'Test tools': [
     'agent-benchmark',
     'benchmark',

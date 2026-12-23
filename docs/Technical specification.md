@@ -1173,6 +1173,7 @@ One file per module, pure where possible. `tests/areas.ts` names the test files 
 - **Demo shop:** The planted bugs can be reproduced and switched off.
 - **Benchmarks:** Statistics, quiz site, spend and comparison of runs.
 - **Documents:** Links, commands, test areas and file counts.
+- **Product site:** Links, only files of its own, publishing by hand only.
 - **Test tools:** Gate runners, retry, shards and manual scripts.
 
 ### End-to-end tests
@@ -1197,6 +1198,7 @@ The harness launches the installed Chrome with a temporary profile (never the pe
 | Emulation and screenshots | Device emulation lift and re-apply, HiDPI capture scale, screenshot settle, preview capture |
 | Release | A built release installs, starts and reports ready; a stand-in for Claude Code works through it, and the person's own files stay the same however the session script ends |
 | Platform | GNOME focus guard (needs a Wayland session), other extensions’ frames removed |
+| Product site | Phone and desktop width, both themes, contrast, keyboard, reduced motion, the sample Dock, the video; no request to another host |
 | Test tools | The harness, both benchmark runners |
 
 ### CI (GitHub Actions)
