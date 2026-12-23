@@ -13,7 +13,7 @@ A fix makes the code do what the specification says, and comes with a test that 
 - macOS or Linux
 - Node.js 24.15 or later in the 24 series, or 26 or later
 - For end-to-end tests: Chrome, see [below](#end-to-end-tests)
-- Optional: ffmpeg, for the test that exports a recording as a video. Without it, that test is skipped.
+- Optional: ffmpeg, for the tests that make a video. Without it, they are skipped. The manual script for the demo video needs it.
 
 ## Build
 

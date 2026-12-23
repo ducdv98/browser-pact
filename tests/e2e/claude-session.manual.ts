@@ -108,7 +108,9 @@ export async function withReleaseSession(run: (session: {
           browser = new ChromePipe(browserExecutable, [
             ...args, ...process.env.E2E_CHROME_NO_SANDBOX === '1' ? ['--no-sandbox'] : [],
             ...platform ? [`--ozone-platform=${platform}`] : [],
-          ], browserEnv, directory, log.fd);
+          ], {
+            ...browserEnv, ...platform === 'wayland' ? { DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS } : {},
+          }, directory, log.fd);
           return browser;
         } finally {
           await log.close();
