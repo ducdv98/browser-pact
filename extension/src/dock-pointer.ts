@@ -21,6 +21,8 @@ export function createDockPointer(options: {
   /** When the Person's mouse was seen last (ms since 1970). */
   let lastAt = 0;
   let agent: Point | undefined;
+  /** Where the Agent's pointer is until its next step reaches Chrome. */
+  let agentBefore: Point | undefined;
   let over = false;
   let pressed: Element | null = null;
   let reported: DockPointer = { over: false, pressed: false };
@@ -37,8 +39,11 @@ export function createDockPointer(options: {
    * or goes under the pointer where it was last, long after the Agent's action. Other events are the Person's then.
    */
   function atAgentPoint(event: Event, acting: boolean) {
-    return agent !== undefined && event instanceof MouseEvent && (acting || BOUNDARY.test(event.type))
-      && Math.abs(event.clientX - agent.x) <= TOLERANCE && Math.abs(event.clientY - agent.y) <= TOLERANCE;
+    if (!(event instanceof MouseEvent)) return false;
+    const boundary = BOUNDARY.test(event.type);
+    const at = (point: Point | undefined) => point !== undefined
+      && Math.abs(event.clientX - point.x) <= TOLERANCE && Math.abs(event.clientY - point.y) <= TOLERANCE;
+    return ((acting || boundary) && at(agent)) || (boundary && at(agentBefore));
   }
 
   /** Looks again after the Dock moved or changed under a mouse that did not. */
@@ -51,7 +56,10 @@ export function createDockPointer(options: {
     refresh,
     atAgentPoint,
     /** The Agent's pointer is going there. */
-    setAgentPoint(point: AgentPoint) { agent = point; },
+    setAgentPoint(point: AgentPoint) {
+      agentBefore = agent;
+      agent = point;
+    },
     /** The Person's mouse was in a frame of the page at that time. */
     leave(at: number) {
       if (at < lastAt) return;
@@ -60,7 +68,7 @@ export function createDockPointer(options: {
     },
     /** The document no longer has a Dock or a worker to tell. */
     reset() {
-      agent = undefined;
+      agent = agentBefore = undefined;
       over = false;
       pressed = null;
       reported = { over: false, pressed: false };
@@ -68,7 +76,7 @@ export function createDockPointer(options: {
     /** Takes a trusted mouse event that is not the Agent's. */
     track(event: MouseEvent, acting: boolean) {
       // The pointer is where the Person has it now.
-      if (event.type === 'pointermove' && !acting) agent = undefined;
+      if (event.type === 'pointermove' && !acting) agent = agentBefore = undefined;
       lastAt = performance.timeOrigin + event.timeStamp;
       if (document.pointerLockElement) {
         // A locked pointer has no place of its own.
