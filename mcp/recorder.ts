@@ -146,6 +146,8 @@ export class Recorder {
         beginCapture(frame.at);
         return this.receive(current, frame);
       });
+      // The source is ready once the first frame arrived, but a frame counts only when its file is written.
+      await current.write?.catch(() => undefined);
       signal?.throwIfAborted();
       beginCapture(this.now());
       this.capture = current;

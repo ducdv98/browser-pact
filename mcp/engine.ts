@@ -2,9 +2,9 @@ import { ProtocolFailure } from '../shared/protocol-error.ts';
 import type { AgentEvent, ErrorCode, InputStep, JsonObject, SpaceSummary } from '../shared/protocol.ts';
 import { maskCredentials } from '../shared/credential-mask.ts';
 import type { BrokerClient } from './broker-client.ts';
-import { actionability, declaration, expression, findElements } from './page-scripts.ts';
-import type { Actionable, MatchInfo, TargetSpec } from './page-scripts.ts';
-import type { RequestRecord } from './receipt.ts';
+import { actionability, checkMatches, declaration, elementState, expression, findElements } from './page-scripts.ts';
+import type { Actionable, MatchInfo, Modal, TargetSpec, Toggles } from './page-scripts.ts';
+import type { ReceiptRequest, RequestRecord } from './receipt.ts';
 import { summarizeRequests } from './receipt.ts';
 import type { Point } from '../shared/drag-paths.ts';
 import { ambiguousTarget, checkSelectorSyntax, coveredTarget, notFoundTarget, removedTarget, staleRef } from './selector-errors.ts';
@@ -18,6 +18,12 @@ export const NETWORK_LIMIT = 400;
 export const CONSOLE_LIMIT = 400;
 export const EVENT_LIMIT = 1500;
 const IN_FLIGHT_GRACE_MS = 150;
+/** Tools that wait for the page, which answers nothing while a JavaScript dialog is open. */
+const PAGE_TOOLS = new Set(['click', 'type', 'press', 'select', 'drag', 'hover', 'scroll', 'upload', 'snapshot', 'screenshot',
+  'wait', 'evaluate', 'emulate', 'run'].map((name) => `browser_${name}`));
+/** Tools that leave the page as it is. */
+const READ_TOOLS = new Set(['snapshot', 'screenshot', 'wait', 'console', 'events', 'network', 'frames', 'capabilities', 'report', 'record']
+  .map((name) => `browser_${name}`));
 
 export interface NetRecord extends RequestRecord {
   id: string;
@@ -54,7 +60,7 @@ export interface TabState {
   lastTitle?: string;
   navigations: number;
   sameDocument: number;
-  dialog?: { type: string; message: string; defaultPrompt?: string; url?: string };
+  dialog?: { type: string; message: string; defaultPrompt?: string; url?: string; told?: boolean };
   popups: number[];
   controlChanged: number;
   extra: Map<string, unknown>;
@@ -65,6 +71,17 @@ export interface TabState {
   ruleCounter: number;
   windowOpens: number;
   tracing?: boolean;
+  /** The page-side watcher of the current document (page-watch.ts). */
+  watcher?: Promise<{ objectId: string }>;
+  topFrameId?: string;
+  /** The page asked for another document, which has neither come nor been given up. */
+  navigating?: boolean;
+  /** When a tool last did something that can make the page change. */
+  actedAt: number;
+  /** What the last receipt could tell, while the page may still do more because of its action. */
+  lastReceipt?: { at: number; lookedAt: number; modal: boolean; windowOpens: number; tabs: Set<number>; requests: boolean };
+  /** What the page did after its receipt, for the next tool result. */
+  late?: { modal?: Modal; popups?: { tabId: number; url: string }[]; requests?: ReceiptRequest[] };
 }
 
 export function fail(code: ErrorCode, message: string, data?: JsonObject): never {
@@ -108,6 +125,7 @@ export interface Resolved {
   tag: string;
   inFrame: boolean;
   box?: { x: number; y: number; width: number; height: number };
+  toggles?: Toggles;
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -128,6 +146,7 @@ export class Engine {
   private readonly tabs = new Map<number, TabState>();
   private seq = 0;
   private browserConnected = false;
+  private readonly eventWaiters = new Set<() => void>();
   private readonly connectionLossHooks: ConnectionLossHooks;
   private readonly recordingHooks?: RecordingHooks;
 
@@ -144,10 +163,27 @@ export class Engine {
       state = {
         tabId, refs: createSnapshotRefs(), net: new Map(), console: [], events: [], frameSessions: new Map(),
         navigations: 0, sameDocument: 0, popups: [], controlChanged: 0, extra: new Map(), rules: [], ruleCounter: 0, windowOpens: 0,
+        actedAt: 0,
       };
       this.tabs.set(tabId, state);
     }
     return state;
+  }
+
+  knownTab(tabId: number) { return this.tabs.get(tabId); }
+
+  /** Notes a tool that can change the page. Refuses one that the page cannot answer because of a dialog the Agent does not know of. */
+  beforeTool(name: string, tabId: number) {
+    const state = this.tabs.get(tabId);
+    if (!state) return;
+    if (state.dialog && !state.dialog.told && PAGE_TOOLS.has(name)) {
+      state.dialog.told = true;
+      const { type, message } = state.dialog;
+      fail('ELEMENT_NOT_ACTIONABLE', `A JavaScript dialog (${type}) opened on the page: ${JSON.stringify(message)}. Nothing was done. Answer it with browser_dialog, then retry.`);
+    }
+    // The page to come has nothing to do with the last action.
+    if (name === 'browser_navigate') state.lastReceipt = undefined;
+    if (!READ_TOOLS.has(name)) state.actedAt = performance.now();
   }
 
   private onEvent(event: AgentEvent) {
@@ -159,13 +195,14 @@ export class Engine {
       case 'cdp': this.onCdp(event.tabId, event.sessionId, event.method, event.params); break;
       case 'debugger-attached': {
         const state = this.tabs.get(event.tabId);
-        if (state) { state.enabled = undefined; state.frameSessions.clear(); void this.reapply(state); }
+        if (state) { state.enabled = undefined; state.watcher = undefined; state.frameSessions.clear(); void this.reapply(state); }
         break;
       }
       case 'debugger-detached': {
         const state = this.tabs.get(event.tabId);
         if (state) {
           state.enabled = undefined;
+          state.watcher = undefined;
           state.frameSessions.clear();
           state.tracing = false;
         }
@@ -241,6 +278,7 @@ export class Engine {
     if (method === 'Page.screencastFrame' && this.recordingHooks?.isCapturing(tabId)) return;
     const state = this.tab(tabId);
     this.seq += 1;
+    for (const wake of this.eventWaiters) wake();
     state.events.push({ seq: this.seq, tabId, sessionId, method, params });
     if (state.events.length > EVENT_LIMIT) state.events.shift();
     const p = params as Record<string, any>;
@@ -312,7 +350,19 @@ export class Engine {
       case 'Page.frameNavigated':
         if (!p.frame.parentId && sessionId === undefined) {
           state.refs.clear(); state.navigations += 1;
+          state.topFrameId = p.frame.id;
+          state.watcher = undefined;
+          state.navigating = false;
         }
+        break;
+      // The page reports the first two before it answers the next command, so an action cannot miss them.
+      case 'Page.frameScheduledNavigation':
+      case 'Page.frameRequestedNavigation':
+      case 'Page.frameStartedNavigating':
+        if (sessionId === undefined && p.frameId === state.topFrameId) state.navigating = true;
+        break;
+      case 'Page.frameStoppedLoading':
+        if (sessionId === undefined && p.frameId === state.topFrameId) state.navigating = false;
         break;
       case 'Page.navigatedWithinDocument':
         if (sessionId === undefined) state.sameDocument += 1;
@@ -458,6 +508,11 @@ export class Engine {
 
   get eventMark() { return this.seq; }
 
+  async spaceOfTab(tabId: number) {
+    const { spaces } = await this.broker.request<{ spaces: SpaceSummary[] }>('spaces.list', {});
+    return spaces.find((space) => space.tabs.some((tab) => tab.tabId === tabId));
+  }
+
   async pageState(tabId: number) {
     const info = await this.evaluate<{ url: string; title: string }>(tabId, '({url: location.href, title: document.title})');
     return info;
@@ -475,6 +530,7 @@ export class Engine {
       for (const child of node.childFrames ?? []) walk(child, sessionId, frame.id, false);
     };
     const { frameTree } = await this.cdp<any>(tabId, 'Page.getFrameTree');
+    state.topFrameId = frameTree.frame.id;
     walk(frameTree, undefined, undefined, true);
     const done = new Set<string>();
     // Cross-site frames are separate sessions and appear only in their own trees.
@@ -495,8 +551,7 @@ export class Engine {
   }
 
   /** The documents to search, top first, then same-origin frames, then cross-site frames. */
-  async searchOrder(tabId: number): Promise<FrameInfo[]> {
-    const all = await this.frames(tabId);
+  private searchOrder(all: FrameInfo[]): FrameInfo[] {
     const [top, ...rest] = all;
     return [top, ...rest.filter((frame) => !frame.sessionId), ...rest.filter((frame) => frame.sessionId)];
   }
@@ -533,7 +588,12 @@ export class Engine {
     let objectId: string | undefined;
     let sessionId: string | undefined;
     let frame: FrameInfo | undefined;
-    const all = await this.frames(tabId);
+    const find = (spec: TargetSpec, frameId?: string) => this.evaluate<any>(tabId, expression(findElements, [spec]), { frameId, byValue: false })
+      .then((result) => ({ result }), (error: unknown) => ({ result: undefined, error }));
+    // The page's own document is nearly always searched, so ask without waiting for the frames.
+    const [all, topFind] = await Promise.all([this.frames(tabId), parsed.kind === 'spec' ? find(parsed.spec) : undefined]);
+    let check: Actionable | undefined;
+    const checkArgs: [boolean, boolean] = [options.force ?? false, options.dropTarget ?? false];
     if (parsed.kind === 'ref') {
       const entry = state.refs.get(parsed.ref);
       if (!entry) fromTargetError(staleRef(parsed.text));
@@ -549,41 +609,39 @@ export class Engine {
       }
       if (!objectId) fromTargetError(staleRef(parsed.text));
     } else {
-      const found: { frame: FrameInfo; total: number; visible: number; info: MatchInfo[]; objectIds: string[] }[] = [];
-      for (const candidate of await this.searchOrder(tabId)) {
-        const result = await this.evaluate<any>(tabId, expression(findElements, [parsed.spec]), {
-          frameId: candidate.frameId, byValue: false,
-        }).catch((error) => {
-          if (error instanceof ProtocolFailure && /SyntaxError|XPath|not a valid selector|Evaluation|expression|is not a valid/i.test(error.message)) {
-            fail('BAD_REQUEST', `${targetText} is not a valid target: ${error.message}`);
-          }
-          return undefined;
-        });
+      type Matches = { total: number; visibleCount: number; info: MatchInfo[]; check?: Actionable };
+      const found: { frame: FrameInfo; matches: Matches; first: Promise<{ objectId?: string } | undefined> }[] = [];
+      for (const candidate of this.searchOrder(all)) {
+        const { result, error }: { result?: any; error?: unknown } = candidate === all[0] ? topFind! : await find(parsed.spec, candidate.frameId);
+        if (error instanceof ProtocolFailure && /SyntaxError|XPath|not a valid selector|Evaluation|expression|is not a valid/i.test(error.message)) {
+          fail('BAD_REQUEST', `${targetText} is not a valid target: ${error.message}`);
+        }
         if (!result?.objectId) { continue; }
-        const meta = await this.callOn<{ total: number; visibleCount: number; info: MatchInfo[] }>(
-          tabId, result.objectId, 'function(){ return { total: this.total, visibleCount: this.visibleCount, info: this.info }; }', [], candidate.sessionId);
-        if (!meta.total) continue;
-        const props = await this.cdp<any>(tabId, 'Runtime.getProperties', { objectId: result.objectId, ownProperties: true }, candidate.sessionId);
-        const objectIds = (props.result as any[]).filter((item) => /^\d+$/.test(item.name)).sort((a, b) => a.name - b.name)
-          .map((item) => item.value.objectId as string);
-        found.push({ frame: candidate, total: meta.total, visible: meta.visibleCount, info: meta.info, objectIds });
+        const matches = this.callOn<Matches>(tabId, result.objectId, declaration(checkMatches, { actionability, elementState }),
+          [all.length === 1, ...checkArgs], candidate.sessionId);
+        // Visible matches come first, so the first one is the target if there is only one.
+        const first = this.callOn<{ objectId?: string }>(tabId, result.objectId, 'function() { return this[0]; }', [], candidate.sessionId, false)
+          .catch(() => undefined);
+        const answer = await matches;
+        if (answer.total) found.push({ frame: candidate, matches: answer, first });
       }
-      const withVisible = found.filter((item) => item.visible > 0);
+      const withVisible = found.filter(({ matches }) => matches.visibleCount > 0);
       const pool = withVisible.length ? withVisible : found;
-      const total = pool.reduce((sum, item) => sum + (withVisible.length ? item.visible : item.total), 0);
+      const total = pool.reduce((sum, { matches }) => sum + (withVisible.length ? matches.visibleCount : matches.total), 0);
       if (!total) fromTargetError(notFoundTarget(targetText));
       if (total > 1) {
-        const candidates = pool.flatMap((item) => item.info.filter((info) => !withVisible.length || info.visible));
+        const candidates = pool.flatMap(({ matches }) => matches.info.filter((info) => !withVisible.length || info.visible));
         const sized = candidates.length >= total ? candidates : [...candidates, ...Array.from({ length: total - candidates.length }, () => ({ role: 'element', field: false, password: false, containsField: false, visible: true }))];
         fromTargetError(ambiguousTarget(targetText, sized));
       }
-      const hit = pool[0];
-      const index = withVisible.length ? hit.info.findIndex((info) => info.visible) : 0;
-      objectId = hit.objectIds[index];
+      const [hit] = pool;
+      objectId = (await hit.first)?.objectId;
+      if (!objectId) fromTargetError(removedTarget());
+      check = hit.matches.check;
       frame = hit.frame;
       sessionId = hit.frame.sessionId;
     }
-    const check = await this.callOn<Actionable>(tabId, objectId!, declaration(actionability), [options.force ?? false, options.dropTarget ?? false], sessionId)
+    check ??= await this.callOn<Actionable>(tabId, objectId!, declaration(actionability, { elementState }), checkArgs, sessionId)
       .catch((): undefined => undefined);
     if (!check || check.removed) fromTargetError(removedTarget());
     if (check.coveredBy) fromTargetError(coveredTarget(check.coveredBy));
@@ -594,7 +652,7 @@ export class Engine {
     const top = Math.min(...corners.map((corner) => corner.y));
     return {
       point, desc: check.desc, target: targetText, frameId: frame?.frameId,
-      sessionId, objectId, disabled: check.disabled, tag: check.tag, inFrame: check.inFrame || !!frame?.parentId,
+      sessionId, objectId, disabled: check.disabled, tag: check.tag, inFrame: check.inFrame || !!frame?.parentId, toggles: check.toggles,
       box: {
         x: left, y: top,
         width: Math.max(...corners.map((corner) => corner.x)) - left, height: Math.max(...corners.map((corner) => corner.y)) - top,
@@ -603,13 +661,11 @@ export class Engine {
   }
 
   async snapshotText(tabId: number, options: { scope: 'viewport' | 'full_page'; maxLines?: number; root?: string }) {
-    const state = await this.ensureTab(tabId);
-    const all = await this.frames(tabId);
-    const metrics = await this.cdp<any>(tabId, 'Page.getLayoutMetrics');
-    const viewport = metrics.cssVisualViewport ?? metrics.visualViewport;
-    const documents: SnapshotDocument[] = [];
-    const page = await this.pageState(tabId);
+    return (await this.snapshot(tabId, options)).text;
+  }
 
+  async snapshot(tabId: number, options: { scope: 'viewport' | 'full_page'; maxLines?: number; root?: string }) {
+    const state = await this.ensureTab(tabId);
     let rootHandle: string | undefined = options.root;
     const captures = new Map<string, Promise<any>>();
     const capture = (sessionId: string | undefined) => {
@@ -619,10 +675,17 @@ export class Engine {
       }
       return captures.get(key)!;
     };
+    const readAx = (params: JsonObject, sessionId?: string) => this.cdp<any>(tabId, 'Accessibility.getFullAXTree', params, sessionId)
+      .catch(() => ({ nodes: [] }));
+    // Every page has a top document, so ask for it without waiting for the frames.
+    const [all, metrics, page, topAx] = await Promise.all([
+      this.frames(tabId), this.cdp<any>(tabId, 'Page.getLayoutMetrics'), this.pageState(tabId), readAx({}), capture(undefined),
+    ]);
+    const viewport = metrics.cssVisualViewport ?? metrics.visualViewport;
+    const documents: SnapshotDocument[] = [];
     const frameDocs = await Promise.all(all.map(async (frame) => {
       const sessionId = frame.sessionId;
-      const ax = await this.cdp<any>(tabId, 'Accessibility.getFullAXTree', frame.sessionRoot ? {} : { frameId: frame.frameId }, sessionId)
-        .catch(() => ({ nodes: [] }));
+      const ax = frame === all[0] ? topAx : await readAx(frame.sessionRoot ? {} : { frameId: frame.frameId }, sessionId);
       const snap = await capture(sessionId);
       return { frame, ax, snap, sessionId };
     }));
@@ -690,9 +753,10 @@ export class Engine {
     if (rootHandle !== undefined && !/^@\d+$/.test(rootHandle)) {
       rootHandle = await this.rootRef(tabId, state, rootHandle);
     }
-    return buildSnapshot({ url: page.url, title: page.title, documents }, {
+    const text = buildSnapshot({ url: page.url, title: page.title, documents }, {
       scope: options.scope, refs: state.refs, maxLines: options.maxLines, root: rootHandle,
     });
+    return { text, page };
   }
 
   /** Turns a `root` selector into a ref by allocating one for the element. */
@@ -712,8 +776,11 @@ export class Engine {
   }
 
   async inputBatch(tabId: number, steps: InputStep[], label?: string, deadlineMs?: number, record = true) {
+    const state = this.tab(tabId);
+    state.actedAt = performance.now();
     const result = await this.broker.request<{ dispatched: number; kind?: 'pointer' | 'html5' }>('input.batch',
-      { tabId, steps, label, deadlineMs }, (deadlineMs ?? 10_000) + 8_000);
+      { tabId, steps, label, deadlineMs }, (deadlineMs ?? 10_000) + 8_000)
+      .finally(() => { state.actedAt = performance.now(); });
     if (record && result.dispatched > 0) this.recordingHooks?.recordInput(tabId, steps, label);
     return result;
   }
@@ -736,8 +803,34 @@ export class Engine {
     return count;
   }
 
-  requestSummary(state: TabState, since: number) {
-    return summarizeRequests([...state.net.values()], { startedAt: since });
+  /** Resolves with the next browser event, or after `ms`. */
+  private nextEvent(ms: number) {
+    return new Promise<void>((resolve) => {
+      const done = () => { clearTimeout(timer); this.eventWaiters.delete(done); resolve(); };
+      const timer = setTimeout(done, ms);
+      this.eventWaiters.add(done);
+    });
+  }
+
+  /** Waits until no request is in flight, and `alsoWhile` no longer holds. */
+  async requestsDone(state: TabState, limitMs: number, alsoWhile: () => boolean = () => false) {
+    const deadline = performance.now() + limitMs;
+    while ((this.inFlight(state) > 0 || alsoWhile()) && performance.now() < deadline) await this.nextEvent(25);
+  }
+
+  requestedSince(state: TabState, since: number) {
+    return [...state.net.values()].some((record) => record.startedAt >= since);
+  }
+
+  /** When a tool last acted on the page, or its last request started, answered or ended. */
+  lastActivity(state: TabState): number {
+    let last = state.actedAt;
+    for (const { startedAt, respondedAt = 0, finishedAt = 0 } of state.net.values()) last = Math.max(last, startedAt, respondedAt, finishedAt);
+    return last;
+  }
+
+  requestSummary(state: TabState, since: number, until = Infinity) {
+    return summarizeRequests([...state.net.values()].filter((record) => record.startedAt < until), { startedAt: since });
   }
 
   state(tabId: number) { return this.tab(tabId); }
