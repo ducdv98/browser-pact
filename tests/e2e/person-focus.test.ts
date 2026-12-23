@@ -16,10 +16,13 @@ const platform = process.env.E2E_OZONE_PLATFORM;
 // In headless Chrome and on macOS nothing takes the focus from the Person; the Agent's part still runs there.
 const desktop = process.env.E2E_HEADLESS !== '1' && (platform === 'x11' || platform === 'wayland');
 
+const letterCount = (page: { evaluate<T>(expression: string): Promise<T> }) =>
+  page.evaluate<number>('document.querySelector("textarea").value.length');
+
 /** The page of the Person, and what they type in it through the display server. */
 function typist(page: { evaluate<T>(expression: string): Promise<T> }) {
   let sent = 0;
-  const arrived = () => page.evaluate<number>('document.querySelector("textarea").value.length');
+  const arrived = () => letterCount(page);
   const letters = async (count: number) => {
     for (let index = 0; index < count; index++) {
       await typeLetter();
@@ -53,6 +56,55 @@ function typist(page: { evaluate<T>(expression: string): Promise<T> }) {
       await waitFor(arrived, (count) => count >= before + 5, `${when}, all 5 letters should arrive`);
     },
   };
+}
+
+/** The Person's own window of the browser, with the focus in a text field. */
+async function ownWindow(harness: Harness) {
+  const own = await harness.person.open(`${harness.urls.main}/notes.html`);
+  const windowId = await harness.person.extension.evaluate<number>(
+    'chrome.tabs.query({}).then((tabs) => tabs.find(({ url }) => url.endsWith("/notes.html")).windowId)');
+  await own.command('Page.bringToFront');
+  await focusWindow(harness, windowId);
+  await own.evaluate('document.querySelector("textarea").focus()');
+  return { own, windowId };
+}
+
+const hasFocus = (harness: Harness, windowId: number) =>
+  waitFor(() => harness.person.window(windowId), ({ focused }) => focused, 'The Person should have the focus back after a click');
+
+/** An Agent that clicks without a pause, except for what the Person does between two clicks. */
+async function steadyAgent(harness: Harness) {
+  const space = await openPage(harness, 'Steady', `${harness.urls.main}/input.html`);
+  let done = 0, stopped = false;
+  let move: (() => Promise<void>) | undefined;
+  const work = (async () => {
+    while (!stopped) {
+      await move?.();
+      await space.action('click', { target: '#other' });
+      done++;
+    }
+  })();
+  work.catch(() => {});
+  const agent = {
+    async clicks(count: number) {
+      const until = done + count;
+      while (done < until) await Promise.race([work, delay(5)]);
+    },
+    async between(action: () => Promise<void>) {
+      const moved = Promise.withResolvers<void>();
+      move = async () => {
+        move = undefined;
+        await action();
+        moved.resolve();
+      };
+      await Promise.race([moved.promise, work]);
+    },
+    stop() {
+      stopped = true;
+      return work;
+    },
+  };
+  return { agent, space };
 }
 
 /** Everything an Agent does with a pointer or keys, in one Space. Runs `around` with each action. */
@@ -91,12 +143,7 @@ test('a Person who types in another window of the browser gets the focus back af
       await agentWork(harness, (_name, action) => action);
       return;
     }
-    const own = await harness.person.open(`${harness.urls.main}/notes.html`);
-    const windowId = await harness.person.extension.evaluate<number>(
-      'chrome.tabs.query({}).then((tabs) => tabs.find(({ url }) => url.endsWith("/notes.html")).windowId)');
-    await own.command('Page.bringToFront');
-    await focusWindow(harness, windowId);
-    await own.evaluate('document.querySelector("textarea").focus()');
+    const { own, windowId } = await ownWindow(harness);
     const person = typist(own);
     await person.ready();
     await person.allArrive('Before the Agent works');
@@ -114,6 +161,49 @@ test('a Person who types in another window of the browser gets the focus back af
     await space.action('click', { target: '#pointer' });
     await delay(500);
     assert.equal((await harness.person.window(space.windowId)).focused, true);
+  });
+});
+
+test('a Person who goes to the Space while the Agent clicks steadily stays there', async () => {
+  if (!desktop) return;
+  await withHarness({}, async (harness) => {
+    const { windowId } = await ownWindow(harness);
+    const { agent, space } = await steadyAgent(harness);
+    await agent.clicks(3);
+    await agent.between(async () => {
+      await hasFocus(harness, windowId);
+      await focusWindow(harness, space.windowId);
+    });
+    for (let click = 0; click < 8; click++) {
+      await agent.clicks(1);
+      assert.equal((await harness.person.window(space.windowId)).focused, true, 'The Person should still be in the Space');
+    }
+    await agent.stop();
+  });
+});
+
+test('a Person who goes to another program while the Agent clicks steadily types nothing into the window they left', async (t) => {
+  if (!desktop) return;
+  await withHarness({}, async (harness) => {
+    const editor = await otherProgram(t, `${harness.urls.main}/notes.html`);
+    const { own, windowId } = await ownWindow(harness);
+    const person = typist(own);
+    await person.ready();
+    const { agent } = await steadyAgent(harness);
+    await agent.clicks(3);
+    let before = 0;
+    await agent.between(async () => {
+      await hasFocus(harness, windowId);
+      await goToProgram(editor);
+      before = await letterCount(own);
+    });
+    await person.during(agent.clicks(8));
+    await agent.stop();
+    // Keys arrive in order. So once a letter typed in the own window is there, no earlier one is still on its way.
+    await focusWindow(harness, windowId);
+    await own.evaluate('document.querySelector("textarea").focus()');
+    await typeLetter();
+    assert.equal(await waitFor(() => letterCount(own), (count) => count > before, 'A letter in the own window should arrive'), before + 1);
   });
 });
 
@@ -156,4 +246,16 @@ async function otherProgram(t: TestContext, url: string) {
   }, Boolean, 'The other program should have the focus');
   await page.evaluate('document.querySelector("textarea").focus()');
   return page;
+}
+
+/** The Person goes back to a program that is already open. Only a letter that arrives shows that they are there. */
+async function goToProgram(page: Awaited<ReturnType<typeof otherProgram>>) {
+  const before = await letterCount(page);
+  await waitFor(async () => {
+    if (platform === 'wayland') await switchWaylandWindow();
+    else await page.command('Page.bringToFront');
+    await typeLetter();
+    await delay(100);
+    return letterCount(page);
+  }, (count) => count > before, 'The Person should be in the other program');
 }

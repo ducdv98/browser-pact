@@ -4,21 +4,26 @@ const LEASE_MS = 1_000;
 const WAIT_MS = 1_500;
 const MAX_REFUSALS = 2;
 // Chrome on Linux (since 150) gives its window the focus at each press in it, also at an Agent's.
-// How long after a press that can still happen, and how long to try to give the focus back.
-const RAISE_MS = 250;
+// How long after a press that can still happen (measured: mostly 10 to 40 ms), and how long to try to give
+// the focus back. Longer would send a Person who goes to the Space themselves back to the window they left.
+const RAISE_MS = 100;
 const GIVE_BACK_MS = 1_000;
+const POLL_MS = 5;
 // How long a window may take to get the focus for a drag, and the pointer events that follow to arrive.
 const FOCUS_MS = 400;
 const SETTLE_MS = 100;
 
 type Send = (message: ExtensionToBroker) => void;
 
-/** The focus that presses in Space windows can take from a window of the Person. */
+/** The focus that presses in Space windows can take from a window of the Person, each press once. */
 interface Loan {
   to: number;
   /** The Space windows: whether their Agent still has control, and whether it still drags. */
   from: Map<number, { agentControls: () => boolean; drags: () => boolean }>;
-  until: number;
+  /** Until when each press that has not taken the focus yet still can. */
+  presses: number[];
+  /** While the focus is away: until when to ask for it. */
+  returnBy?: number;
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -40,27 +45,39 @@ export function createFocusClient() {
   const waiting = new Map<number, (ok: boolean) => void>();
   let loan: Loan | undefined;
 
+  /** The focus is in a Space window: one press explains that, and it is used up. */
+  function taken(from: Loan) {
+    if (from.returnBy !== undefined) return;
+    from.presses.shift();
+    from.returnBy = performance.now() + GIVE_BACK_MS;
+  }
+
   async function giveBack(mine: Loan) {
-    let taken = false;
-    while (loan === mine && performance.now() < mine.until) {
+    let nowhere = 0;
+    while (loan === mine) {
       if ([...mine.from.values()].some(({ drags }) => drags())) {
-        mine.until = performance.now() + RAISE_MS;
-        await sleep(10);
+        mine.presses = [performance.now() + RAISE_MS];
+        await sleep(POLL_MS);
         continue;
       }
       const focused = await focusedWindow();
       if (loan !== mine) return;
+      // Between two windows no window has the focus for a moment. For longer, the Person is in another program.
+      nowhere = focused === undefined ? nowhere + 1 : 0;
+      if (nowhere > 1) break;
       if (focused === mine.to) {
-        taken = false;
+        mine.returnBy = undefined;
       } else if (focused !== undefined) {
         // Another window, or a Space that the Person has taken over: they moved the focus themselves.
         if (!mine.from.get(focused)?.agentControls()) break;
+        taken(mine);
         // A compositor can refuse at first, so ask until it works.
-        if (!taken) mine.until = performance.now() + GIVE_BACK_MS;
-        taken = true;
         await chrome.windows.update(mine.to, { focused: true }).catch(() => undefined);
       }
-      await sleep(10);
+      const now = performance.now();
+      mine.presses = mine.presses.filter((until) => until > now);
+      if (mine.returnBy === undefined ? !mine.presses.length : mine.returnBy < now) break;
+      await sleep(POLL_MS);
     }
     if (loan === mine) loan = undefined;
   }
@@ -110,13 +127,14 @@ export function createFocusClient() {
         return down || (!!pressed && !begun && performance.now() < started + GIVE_BACK_MS);
       };
       // While the focus is on its way back from an earlier press, it still belongs to the same window.
-      if (loan && (focused === undefined || focused === loan.to || loan.from.has(focused))) {
+      if (loan && focused !== undefined && (focused === loan.to || loan.from.has(focused))) {
+        if (focused !== loan.to) taken(loan);
         loan.from.set(windowId, { agentControls, drags });
-        loan.until = Math.max(loan.until, started + RAISE_MS);
+        loan.presses.push(started + RAISE_MS);
       } else {
         loan = undefined;
         if (focused !== undefined && focused !== windowId) {
-          loan = { to: focused, from: new Map([[windowId, { agentControls, drags }]]), until: started + RAISE_MS };
+          loan = { to: focused, from: new Map([[windowId, { agentControls, drags }]]), presses: [started + RAISE_MS] };
           void giveBack(loan);
         }
       }
