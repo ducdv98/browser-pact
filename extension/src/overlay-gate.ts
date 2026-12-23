@@ -35,10 +35,12 @@ function describe(target: EventTarget | null) {
 }
 
 function deepElementAt(x: number, y: number, skip: Element): Element | null {
-  let element = document.elementsFromPoint(x, y).find((candidate) => candidate !== skip) ?? null;
+  // The overlay is over the page now, and a shadow root names it too.
+  const at = (root: DocumentOrShadowRoot) => root.elementsFromPoint(x, y).find((candidate) => candidate !== skip) ?? null;
+  let element = at(document);
   for (let depth = 0; element && depth < 50; depth += 1) {
     const root = element.shadowRoot;
-    const inner = root?.elementsFromPoint(x, y)[0];
+    const inner = root && at(root);
     if (!inner || inner === element) break;
     element = inner;
   }

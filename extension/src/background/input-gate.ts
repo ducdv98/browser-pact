@@ -242,11 +242,12 @@ export class InputGate {
         if (paint && performance.now() - coveredAt < PAINTED_GAP_MS) return;
         try { await setCovered(true, paint); } catch { return; }
         if (unpainted || frameNavigated || nativeDrag()) return;
-        ignoreFailure(native.want('gap', true));
+        await native.want('gap', true).catch(() => undefined);
         if (paint) await new Promise((resolve) => setTimeout(resolve, MOUSE_EVENT_MS));
         return;
       }
-      ignoreFailure(native.want('gap', true));
+      // Waits, so that the next step does not take the opening back before Chrome has got it.
+      await native.want('gap', true).catch(() => undefined);
     };
     const unwatch = this.channel.watchDock(tabId, () => {
       if (this.channel.pressingBeside(tabId)) ignoreFailure(native.want('gap', false));
@@ -293,7 +294,7 @@ export class InputGate {
       ignoreFailure(native.want('dock', atDock()));
       await native.begin(open);
       // The first permit is still to come, and on a busy machine that takes long enough for a mouse to reach the Dock.
-      void openGap();
+      await openGap();
       const kept = this.held.get(tab);
       if (kept && kept.attachment === attachment) {
         const present = ({ frame }: HeldDestination) => this.channel.frame(tabId, frame.frameId).document === frame.document;

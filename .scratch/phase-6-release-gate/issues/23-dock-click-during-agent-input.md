@@ -99,7 +99,7 @@ Median of 8 actions in ms, now and before this ticket, on the same machine: drag
 
 - Chrome drops every press in the middle of a native drag (measured with a drag kept running). A drag therefore waits up to 1 s before its press for a mouse that has just come to the Dock, but a press that falls into a running one is lost.
 - The Person's mouse of all these tests comes through DevTools. No test used a real mouse.
-- On a page that is busy two thirds of the time while the Agent's pointer moves without a pause, the overlay missed a mouse that came to the Dock and stopped at once in 1 of 27 runs (1 of 18 before the blocker change). It is seen with its next move.
+- On a page that is busy two thirds of the time while the Agent's pointer moves without a pause, the overlay missed a mouse that came to the Dock and stopped at once in 1 of 27 runs (2 of 27 before the blocker change). It is seen with its next move.
 - While the Person's mouse is on the Dock the gate is open during the Agent's steps too. Then only the listeners keep a click beside the Dock off the page, until the overlay has told that the mouse left.
 - Keys in a frame that the page wrote itself: a listener that the page puts on the window in the same moment as `document.open()` comes before the Shield's.
 - That a late `mouse-in-frame` message does not hide a newer place of the mouse has no test of its own.
@@ -113,6 +113,8 @@ Median of 8 actions in ms, now and before this ticket, on the same machine: drag
 ## Notes for other tickets
 
 - **27, same key at the same moment:** while the Person's mouse is on the Dock, the gate is open from the permit on, not only from the step on. Only the first key of a Person can meet this; see `TYPING_MS`. A raw key event without `key` accepts any key.
+- **27, a Person's mouse move cuts the Agent's pointer drag:** this ticket makes it more frequent, because the gate now lets such moves in between the steps. With one short move, 34 of 60 slider drags were cut and reported as done before this ticket, and 51 of 60 now (a range input: 53 and 58).
+- **27, `:hover` shows the page where the Person's mouse is:** less than before, in 33 of 182 samples during a pointer action (158 of 237 before this ticket), because the blocker is up between the steps.
 - **27, the Dock moves under a routed press:** the worker now tells the top document where each pointer step goes (`agent-point`), and the Dock refuses a press there during an action, whoever has the permit. `dock-click` tests an Agent's click on the Dock over a frame, not the move in between.
 - **04:** bursts of keys no longer make the blocker inert (`keys` in `gate-arm`). A test that counts `Input.setIgnoreInputEvents` must expect the changes between steps.
 - **25:** the 25 ms before each key in `browser_type` with `slowly` is no longer needed to let the Person in. Without any pause the gate is still open between steps, but for less of the time, so run `dock-click` after a change. The pauses in `drag-paths.ts` also give the page time to start a native drag.
