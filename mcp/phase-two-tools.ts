@@ -166,7 +166,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     if (options.waitForText) {
       const deadline = performance.now() + (options.waitTimeoutMs ?? 10_000);
       for (;;) {
-        const count = await engine.evaluate<number>(tabId, expression(countText, [options.waitForText]), { deadlineMs: Math.max(1_000, deadline - performance.now()) }).catch(() => 0);
+        const count = await engine.evaluate<number>(tabId, expression(countText, [options.waitForText]), { deadlineMs: Math.max(1_000, Math.ceil(deadline - performance.now())) }).catch(() => 0);
         if (count > before.count) break;
         if (performance.now() > deadline) {
           fail('TIMEOUT', `The action ran, but "${options.waitForText}" did not appear within ${options.waitTimeoutMs ?? 10_000} ms. Do not repeat the action; check the page.`);

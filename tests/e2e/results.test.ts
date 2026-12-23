@@ -13,7 +13,9 @@ test('action receipts show only relevant redacted requests, navigation, modals, 
     const { page, call, reply, action } = await openPage(harness, 'Order receipts', url);
     assert.match(textBlock(await reply('snapshot')), /- cell "Order 42"/);
 
+    const clicked = performance.now();
     const click = await reply('click', { target: '#save', waitForText: 'Order saved', snapshot: true });
+    assert.ok(performance.now() - clicked < 5_000, 'The receipt should come soon after the text');
     const receipt = JSON.parse(textBlock(click));
     assert.match(receipt.clicked, /Save order/);
     assert.deepEqual(receipt.requests.map(({ method, url, status, ms }: {
