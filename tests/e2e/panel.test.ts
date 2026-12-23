@@ -78,6 +78,18 @@ test('shows the live Repro, Network and Console, copies Markdown and saves evide
     assert.match(repro ?? '', /Submit the order[\s\S]*200[\s\S]*Saves the order/);
     assert.match(repro ?? '', /\d+\s*ms/);
     assert.match(repro ?? '', /saved[\s\S]*true/);
+    await panel.command('Emulation.setDeviceMetricsOverride', { width: 360, height: 800, deviceScaleFactor: 1, mobile: false });
+    const broken = await panel.evaluate<string[]>(`[...document.querySelectorAll('#repro-report th')].filter((cell) => {
+      const range = document.createRange();
+      return cell.textContent.split(' ').some((word) => {
+        const start = cell.textContent.indexOf(word);
+        range.setStart(cell.firstChild, start);
+        range.setEnd(cell.firstChild, start + word.length);
+        return range.getClientRects().length > 1;
+      });
+    }).map((cell) => cell.textContent)`);
+    assert.deepEqual(broken, [], 'No word of a table heading should break in the width of a side panel');
+    await panel.command('Emulation.clearDeviceMetricsOverride');
 
     // Stub the clipboard at the browser boundary so the test works without a desktop clipboard.
     await panel.evaluate(`Object.defineProperty(navigator.clipboard, 'writeText', {

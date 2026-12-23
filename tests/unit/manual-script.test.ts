@@ -154,6 +154,58 @@ test('the scene repeats until the Person answers', async (t) => {
   assert.ok(plays >= 3);
 });
 
+test('a scene that plays on its own ends with the answer', async (t) => {
+  let ended = false;
+  const { run } = operator(t, ['y', 'y'], {
+    async run({ check, tested }) {
+      tested({ browserVersion: 'Chrome/150.0.1.2' });
+      await check('Edge light', (answered) => new Promise<void>((resolve) => {
+        answered.addEventListener('abort', () => { ended = true; resolve(); });
+      }));
+      assert.ok(ended);
+      await check('Dock');
+    },
+  });
+  assert.equal(await run(), 'pass');
+});
+
+test('the script shows a state it reads once for each change, and the verdict stays with the Person', async (t) => {
+  // A value that is seen only once is still changing.
+  const values = ['Agent', 'Agent', 'Agent', 'passing', 'You', 'You', 'You'];
+  let enough = () => {};
+  const seen = new Promise<void>((resolve) => { enough = resolve; });
+  const { file, evidence } = operator(t, []);
+  const printed: string[] = [];
+  await runManualScript({
+    ...script,
+    async run({ check, tested }) {
+      tested({ browserVersion: 'Chrome/150.0.1.2' });
+      await check('Edge light', undefined, async () => {
+        if (values.length > 1) return `In control: ${values.shift()}`;
+        enough();
+        return `In control: ${values[0]}`;
+      });
+      await check('Dock');
+    },
+  }, 'example', {
+    directory: join(file, '..'), print: (line) => printed.push(line), stateMs: 1,
+    ask: async () => { await seen; return 'n'; },
+  });
+  assert.deepEqual(printed.filter((line) => line.includes('In control')),
+    ['  The script sees: In control: Agent', '  The script sees: In control: You']);
+  assert.deepEqual(evidence().measurements, { 'Edge light': 'fail', Dock: 'fail' });
+});
+
+test('a state that cannot be read ends the script without evidence', async (t) => {
+  const { file, run } = operator(t, ['y'], {
+    async run({ check }) {
+      await check('Edge light', undefined, async () => { throw new Error('The page is gone'); });
+    },
+  });
+  await assert.rejects(run, /The page is gone/);
+  assert.equal(existsSync(file), false);
+});
+
 test('every manual script belongs to a check of the gate and stays out of the automated suite', async () => {
   const scripts = await loadManualScripts();
   const files = globSync('tests/**/*.manual.ts', { cwd: fileURLToPath(new URL('../../', import.meta.url)) });
