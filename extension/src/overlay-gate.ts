@@ -80,6 +80,13 @@ function startsDrag(target: EventTarget | undefined) {
   return false;
 }
 
+/** Whether the page took this drag event as one that may drop here. */
+function accepted({ defaultPrevented, dataTransfer }: DragEvent) {
+  const { dropEffect = 'none', effectAllowed = 'none' } = dataTransfer ?? {};
+  return defaultPrevented && dropEffect !== 'none'
+    && (effectAllowed === 'all' || effectAllowed === 'uninitialized' || effectAllowed.toLowerCase().includes(dropEffect));
+}
+
 export function createGate(options: {
   host: Element;
   blocker: HTMLElement;
@@ -107,6 +114,8 @@ export function createGate(options: {
   /** The Agent's press on something that can be dragged, until a drag starts. */
   let dragPress: Event | undefined;
   let humanMoved = false;
+  /** The last place of the Agent's native drag here, until its drop. The Person's mouse can move that drag too. */
+  let dragAt: { event: DragEvent; agent: boolean } | undefined;
   let agentButtonDown = false;
   let dragSecret: string | undefined;
   let marked: Element | null = null;
@@ -121,6 +130,10 @@ export function createGate(options: {
   function touches(points: { clientX: number; clientY: number }[], active: Permit) {
     return points.every(({ clientX, clientY }) =>
       (active.touches ?? [{ x: active.x, y: active.y }]).some(({ x, y }) => near(clientX, x) && near(clientY, y)));
+  }
+
+  function atDragPermit(event: DragEvent) {
+    return [...ended, permit].some((step) => step?.kind === 'drag' && near(event.clientX, step.x) && near(event.clientY, step.y));
   }
 
   function matches(event: Event, active: Permit) {
@@ -203,10 +216,11 @@ export function createGate(options: {
       const marked = dragSecret !== undefined && Array.from(event.dataTransfer?.types ?? []).includes(DRAG_MARK);
       if (event.type === 'drop') {
         // Only the Agent's own drop, once, carrying this burst's secret.
-        if (marked && event.dataTransfer?.getData(DRAG_MARK) === dragSecret) { dragSecret = undefined; return true; }
+        if (marked && event.dataTransfer?.getData(DRAG_MARK) === dragSecret) { dragSecret = undefined; dragAt = undefined; return true; }
         return false;
       }
       if (event.type === 'dragstart') return agentButtonDown && pressOrigin !== undefined && near(event.clientX, pressOrigin.x) && near(event.clientY, pressOrigin.y);
+      if (marked && event.type !== 'dragleave') dragAt = { event, agent: atDragPermit(event) };
       return marked;
     }
     if (!permit || !inTime(event, permit)) {
@@ -304,7 +318,7 @@ export function createGate(options: {
     const judged = !!current && (current.kind === 'mouse' && current.press === 'down' ? true : current.kind === 'key');
     return {
       saw, seenSinceArm, refusedLate: refusedLate && !admitted, clicked, pressTarget, releaseTarget, humanButtons, lateOverlay,
-      canDrag, dragSpoiled: humanMoved && canDrag,
+      canDrag, dragSpoiled: humanMoved && canDrag, dropMissing: !!dragAt && (!dragAt.agent || dragAt.event.type === 'dragenter' || accepted(dragAt.event)),
       judged: judged && !!current,
     };
   }
@@ -315,7 +329,7 @@ export function createGate(options: {
         armed = message.inert;
         blocker.style.pointerEvents = message.inert && !message.keys ? 'none' : '';
         blocker.style.visibility = message.inert && !message.keys ? 'hidden' : '';
-        if (!message.inert) { agentButtonDown = false; dragSecret = undefined; endPermit(); humanMoved = false; dragPress = undefined; }
+        if (!message.inert) { agentButtonDown = false; dragSecret = undefined; endPermit(); humanMoved = false; dragPress = undefined; dragAt = undefined; }
         else seenSinceArm = 0;
         if (message.inert && message.paint) void nextPaint().then(() => options.reply(message.id));
         else options.reply(message.id);

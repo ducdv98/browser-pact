@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expectToolError, toolResult, waitFor } from './g1-tools.ts';
-import { center, openBrokerPage, openPage } from './g2-tools.ts';
+import { buildDragPaths } from '../../shared/drag-paths.ts';
+import { brokerError, brokerResult, center, openBrokerPage, openPage } from './g2-tools.ts';
 import { extensionWorker, focusWindow } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 import { dockOn } from './person.ts';
@@ -444,6 +445,57 @@ test("a Person at the Dock during a drag leaves the Agent's drag whole", async (
         assert.ok(await dropped() <= before + 1);
       }
     }
+  });
+});
+
+test('a native drag keeps its gate closed until the drop, and tells when the page did not get the drop', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, tabId, batch } = await openBrokerPage(harness, 'Native drag', `${harness.urls.main}/drag.html`);
+    const worker = await extensionWorker(harness);
+    await focusWindow(harness, await worker.evaluate<number>(`chrome.tabs.get(${tabId}).then(({ windowId }) => windowId)`));
+    const dock = dockOn(page);
+    const button = await dock.center(await dock.button('Pause'));
+    await worker.evaluate(`{
+      globalThis.sent = [];
+      globalThis.loseDrop = false;
+      const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+      chrome.debugger.sendCommand = async (target, method, params) => {
+        if (method === 'Input.setIgnoreInputEvents') sent.push(params.ignore ? 'closed' : 'open');
+        else if (params?.type) sent.push(params.type);
+        return send(target, method, params?.type === 'drop' && loseDrop ? { ...params, type: 'dragCancel' } : params);
+      };
+    }`);
+    const { pointer, native: [enter, over, drop] } = buildDragPaths(await center(page, '#native'), await center(page, '#drop'));
+    const dropped = () => page.evaluate<number>('drags.length');
+    // Chrome gives the page no mouse input during its own drag, so an open gate could only spoil the drag.
+    for (const [index, place] of [away, button].entries()) {
+      await page.approach(place);
+      await delay(1_100);
+      await worker.evaluate('sent.length = 0');
+      const action = batch([...pointer, enter, over, { ...drop, delayMs: 800 }]);
+      await waitFor(() => worker.evaluate<string[]>('sent'), (sent) => sent.includes('dragOver'), 'The drag should be running');
+      await delay(400);
+      assert.equal((await worker.evaluate<string[]>('sent')).at(-1), 'closed');
+      brokerResult(await action);
+      assert.equal(await dropped(), index + 1);
+    }
+
+    await page.moveMouse(away);
+    await delay(300);
+    await worker.evaluate('loseDrop = true');
+    brokerError(await batch([...pointer, enter, over, drop]), 'INPUT_INTERRUPTED');
+    assert.equal(await dropped(), 2);
+    // A target that never takes a drop is no interruption.
+    await worker.evaluate('loseDrop = false');
+    const nowhere = buildDragPaths(await center(page, '#native'), { x: 400, y: 400 });
+    brokerResult(await batch([...nowhere.pointer, ...nowhere.native]));
+    // Nor one that takes only another kind of drop.
+    await page.evaluate(`{
+      document.querySelector('#native').addEventListener('dragstart', (event) => { event.dataTransfer.effectAllowed = 'copy'; });
+      document.querySelector('#drop').addEventListener('dragover', (event) => { event.dataTransfer.dropEffect = 'move'; });
+    }`);
+    brokerResult(await batch([...pointer, enter, over, drop]));
+    assert.equal(await dropped(), 2);
   });
 });
 

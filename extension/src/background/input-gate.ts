@@ -119,7 +119,11 @@ export class InputGate {
     const dialogOpened = Promise.withResolvers<void>();
     const onDebugger = (source: chrome.debugger.DebuggerSession, method: string, params?: object) => {
       if (source.tabId !== tabId) return;
-      if (method === 'Input.dragIntercepted') state.dragData = (params as { data: JsonObject }).data;
+      if (method === 'Input.dragIntercepted') {
+        state.dragData = (params as { data: JsonObject }).data;
+        ignoreFailure(native.want('gap', false));
+        ignoreFailure(native.want('dock', false));
+      }
       // A JavaScript dialog freezes its page, so a step that opens one cannot finish until the dialog is answered.
       if (method === 'Page.javascriptDialogOpening' && !source.sessionId) { dialogOpen = true; dialogOpened.resolve(); }
     };
@@ -160,6 +164,12 @@ export class InputGate {
       }
     };
 
+    const interrupted = (reason: string) => new ProtocolFailure({
+      code: 'INPUT_INTERRUPTED',
+      message: `${reason} Check the page before retrying (${progress.dispatched} step(s) dispatched).`,
+      data: { dispatched: progress.dispatched },
+    });
+
     const requireControl = () => {
       signal.throwIfAborted();
       const decision = this.registry.decision(space, agent);
@@ -198,7 +208,9 @@ export class InputGate {
       open: () => undo('Input.setIgnoreInputEvents', { ignore: false }, signal),
       close: () => undo('Input.setIgnoreInputEvents', { ignore: true }, AbortSignal.timeout(dialogOpen ? 100 : 2_000)),
     });
-    const atDock = () => this.channel.dock(tabId).over;
+    /** Chrome gives the page no mouse input during its own drag, so an open gate would not help the Person then. */
+    const nativeDrag = () => state.dragData !== undefined && !state.dropped;
+    const atDock = () => this.channel.dock(tabId).over && !nativeDrag();
     let dockChanged = Promise.withResolvers<void>();
     const unwatch = this.channel.watchDock(tabId, () => {
       ignoreFailure(native.want('dock', atDock()));
@@ -382,7 +394,7 @@ export class InputGate {
         // that start Chrome's own drag, which any move of theirs prevents.
         movesHeld = state.pressed && !isPress(step) ? movesHeld + 1 : 0;
         dragSpoiled = report?.dragSpoiled ?? dragSpoiled;
-        if (index + 1 < steps.length && !frameNavigated && (!state.pressed || (dragging && (movesHeld > 1 || report?.canDrag === false)))) ignoreFailure(native.want('gap', true));
+        if (index + 1 < steps.length && !frameNavigated && !nativeDrag() && (!state.pressed || (dragging && (movesHeld > 1 || report?.canDrag === false)))) ignoreFailure(native.want('gap', true));
         if (dialogOpen) {
           // What the step started is as far as the input goes; the rest waits for the dialog to be answered.
           progress.total = progress.dispatched;
@@ -402,6 +414,8 @@ export class InputGate {
             await command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...toPoint(step.params), button: 'left', buttons: 0, clickCount: 1 });
             state.pressed = undefined;
           } finally { await native.want('step', false); }
+          ignoreFailure(native.want('dock', atDock()));
+          if (report?.dropMissing) throw interrupted('The page accepted the drop but did not get it, most likely because a Person\'s mouse moved at that moment.');
         }
         if (report && (!step.drag || report.refusedLate)) await this.judge(tab, step, destination, report, progress, ask);
         // The page may have blocked that button, or the click with it, and cannot say so.
@@ -418,11 +432,7 @@ export class InputGate {
         throw failure('ELEMENT_NOT_ACTIONABLE', 'The page started a drag that could not be dropped there.');
       }
       if (dragging && dragSpoiled && !state.dragData) {
-        throw new ProtocolFailure({
-          code: 'INPUT_INTERRUPTED',
-          message: `The page did not start its drag, because a Person's mouse moved at that moment. Check the page before retrying (${progress.dispatched} step(s) dispatched).`,
-          data: { dispatched: progress.dispatched },
-        });
+        throw interrupted('The page did not start its drag, because a Person\'s mouse moved at that moment.');
       }
       if (inputOutcome(progress).ok) progress.receipt = { dispatched: progress.dispatched, kind: state.kind };
     } catch (error) {

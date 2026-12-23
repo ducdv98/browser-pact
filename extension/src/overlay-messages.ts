@@ -44,6 +44,8 @@ export interface PermitReport {
   canDrag: boolean;
   /** The same, and a Person's mouse moved since, which prevents that drag. */
   dragSpoiled: boolean;
+  /** The page has not got the Agent's drop, although it accepted one or a Person's mouse took the drag elsewhere. */
+  dropMissing: boolean;
   /** The document may not report blocked input (injected late). */
   lateOverlay: boolean;
   /** Whether the step is a kind whose delivery the destination can judge. */
