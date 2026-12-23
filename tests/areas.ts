@@ -1,0 +1,166 @@
+/**
+ * The test files of each area that the Technical specification lists under "Unit tests" and "End-to-end tests".
+ * tests/unit/tested-areas.test.ts compares both lists and all test files with this map.
+ *
+ * A file stands under an area only if its tests would fail when what the specification says about that area
+ * stopped being true. It can stand under several. One file per line, so that branches rarely conflict here.
+ */
+export const unitAreas: Record<string, readonly string[]> = {
+  'Control transitions': ['control'],
+  Executor: ['executor'],
+  Broker: ['broker'],
+  'Broker client': ['broker-client'],
+  'CDP policy': [
+    'cdp-protocol-diff',
+    'cdp-scope',
+    'policy-keys-snapshot',
+  ],
+  'Path guard': [
+    'evaluation-file',
+    'path-guard',
+  ],
+  Redaction: ['credential-mask'],
+  Snapshot: ['snapshot'],
+  'Selector errors': ['selector-errors'],
+  Receipts: ['receipt'],
+  Reports: [
+    'report',
+    'report-tool',
+  ],
+  Recorder: ['recorder'],
+  '`browser_run` sandbox': ['run-sandbox'],
+  'Input deadline': ['input-deadline'],
+  'Frame input routing': ['frame-input-routing'],
+  'Drag paths': ['drag-paths'],
+  'Focus checks': ['focus'],
+  'Keys and emulation': [
+    'emulation',
+    'keys',
+  ],
+  'Tab authority': [
+    'background-authority',
+    'phase-three-regressions',
+  ],
+  'Space recovery': [
+    'background-authority',
+    'phase-three-regressions',
+    'recovery-checkpoint',
+    'recovery-expiry',
+    'recovery-reclaim',
+    'space-recovery',
+  ],
+  'Dock, Overview and badge': [
+    'agent-field-math',
+    'badge',
+    'dock',
+    'overview-cards',
+    'phase-three-regressions',
+  ],
+  Updater: [
+    'prepare',
+    'update-download',
+    'update-switch',
+    'update-trust-root',
+    'update-verify',
+    'updater',
+  ],
+  'Tarball reading': ['tar'],
+  Install: ['install'],
+  Doctor: ['install-doctor'],
+  'Identity and isolated profile': [
+    'identity',
+    'isolated-chrome',
+  ],
+  'Focus guard': ['focus-guard'],
+  'Release workflow': ['release-workflow'],
+  'Version equality': ['release-workflow'],
+  'MCP log': ['call-log'],
+  'Tool schemas': ['check-tool-schemas'],
+  'Demo shop': ['demo-shop'],
+  Benchmarks: [
+    'agent-benchmark',
+    'benchmark',
+  ],
+  Documents: [
+    'documents',
+    'tested-areas',
+  ],
+  'Test tools': [
+    'check-g0',
+    'check-g6',
+    'demo-video',
+    'e2e-ci',
+    'e2e-shard',
+    'manual-script',
+  ],
+};
+
+export const e2eAreas: Record<string, readonly string[]> = {
+  Acceptance: ['acceptance'],
+  'Spaces and control': [
+    'close-space',
+    'isolation',
+    'spaces-create',
+    'take-over',
+  ],
+  Input: [
+    'human-input-race',
+    'iframes', // Drags, touches and held buttons.
+    'input-blocked',
+    'input-deadline',
+    'navigate-input',
+    'take-over', // Input that Chrome holds up.
+  ],
+  'Selectors and iframes': [
+    'acceptance', // A ref from an older snapshot.
+    'iframes',
+  ],
+  Results: ['results'],
+  'CDP scope': [
+    'cdp-scope',
+    'isolated-profile',
+  ],
+  Files: [
+    'files',
+    'local-files',
+  ],
+  UI: [
+    'agent-field',
+    'close-space',
+    'dock-persistence',
+    'handoff-notice',
+    'overview',
+    'overview-theme',
+    'panel',
+    'phase-three-regressions',
+  ],
+  'Scripts, traces and debugger': [
+    'run-stop',
+    'trace-debug',
+  ],
+  'Reports and recordings': [
+    'demo-video',
+    'phase-four-connection-loss',
+    'record',
+    'record-start-restart',
+    'report',
+  ],
+  Recovery: ['restore-spaces'],
+  'Emulation and screenshots': [
+    'emulation',
+    'emulation-hidpi',
+    'preview-capture',
+    'screenshot-settle',
+  ],
+  Release: ['release-smoke'],
+  Platform: [
+    'foreign-extension',
+    'spaces-create', // On Wayland a new Space window takes the focus without the focus guard.
+  ],
+  'Test tools': [
+    'agent-benchmark',
+    'benchmark',
+    'claude-session',
+    'harness-smoke',
+  ],
+};
