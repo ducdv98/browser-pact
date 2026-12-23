@@ -17,6 +17,9 @@ const jsonSchema: Schema = {
     { type: 'object', propertyNames: { type: 'string' }, additionalProperties: jsonRef },
   ],
 };
+// Claude Code cuts server instructions, and the description of a tool that loads upfront,
+// after 4,096 characters. This leaves some room.
+const maximumTextLength = 4_000;
 const diagnostics: string[] = [];
 
 function splitFields(text: string) {
@@ -210,6 +213,12 @@ function compare(path: string, setting: string, expected: unknown, actual: unkno
   }
 }
 
+function checkTextLength(label: string, text: string) {
+  if (text.length > maximumTextLength) {
+    diagnostics.push(`${label}: ${text.length} characters, maximum ${maximumTextLength}`);
+  }
+}
+
 function compareSchemas(path: string, expectedRoot: Schema, actualRoot: Schema) {
   function visit(location: string, spec: Schema | boolean, source: Schema | boolean, ancestors: [Schema, Schema][] = []) {
     if (typeof spec === 'boolean' || typeof source === 'boolean') {
@@ -277,7 +286,8 @@ function compareSchemas(path: string, expectedRoot: Schema, actualRoot: Schema) 
 function check(path: string | URL) {
   const { instructions, schemas } = parseSpecification(readFileSync(path, 'utf8'));
   const actualTools = new Set<string>();
-  for (const { name, inputSchema } of tools) {
+  for (const { name, inputSchema, description } of tools) {
+    checkTextLength(`${name}: description`, description);
     if (actualTools.has(name)) diagnostics.push(`${name}: duplicate tool in source`);
     actualTools.add(name);
     const expected = schemas.get(name);
@@ -295,6 +305,8 @@ function check(path: string | URL) {
     if (!actualTools.has(name)) diagnostics.push(`${name}: missing tool in source`);
   }
 
+  // The specification must equal the shipped text, so its length stands for both.
+  if (instructions !== undefined) checkTextLength('Agent instructions', instructions);
   if (instructions !== undefined && instructions !== agentInstructions) {
     let index = 0;
     while (instructions[index] === agentInstructions[index]) index++;
