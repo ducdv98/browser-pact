@@ -1,7 +1,7 @@
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 import type { TabSummary } from '../shared/protocol.ts';
 import { CONTEXT_GONE } from './engine.ts';
-import type { Engine, TabState } from './engine.ts';
+import type { Engine, NavigationCount, TabState } from './engine.ts';
 import { countText, expression, openModal } from './page-scripts.ts';
 import type { Modal } from './page-scripts.ts';
 import { MAX_RECEIPT_REQUESTS } from './receipt.ts';
@@ -123,6 +123,10 @@ async function loadedPage(limitMs: number) {
   return { url: location.href, title: document.title, modal: openModal() };
 }
 
+/** The script that makes the watcher of a document. */
+export const watcherSource = (helpers: Parameters<typeof expression>[2]) =>
+  expression(watchPage, [QUIET_MS, SETTLE_LIMIT_MS, ANIMATION_LIMIT_MS, REACTION_MS], helpers);
+
 function startWatcher(engine: Engine, state: TabState) {
   state.watcher ??= (async () => {
     const { tabId } = state;
@@ -130,7 +134,7 @@ function startWatcher(engine: Engine, state: TabState) {
     const { executionContextId } = await engine.cdp<{ executionContextId: number }>(tabId, 'Page.createIsolatedWorld', { frameId, worldName: 'browser-pact' });
     const { result } = await engine.cdp<{ result: { objectId: string } }>(tabId, 'Runtime.evaluate', {
       contextId: executionContextId,
-      expression: expression(watchPage, [QUIET_MS, SETTLE_LIMIT_MS, ANIMATION_LIMIT_MS, REACTION_MS], { openModal, countText }),
+      expression: watcherSource({ openModal, countText }),
     });
     return result;
   })();
@@ -154,17 +158,29 @@ async function ask<T>(engine: Engine, state: TabState, method: string, args: unk
 
 export const isTimeout = (error: unknown) => error instanceof ProtocolFailure && error.code === 'TIMEOUT';
 
-/** Notes a navigation that no result has told. */
+/** Notes the navigations that no result has told, and says whether another document came. */
 function noteNavigation(state: TabState) {
-  const { lastReceipt } = state;
+  const { lastReceipt, byTool } = state;
   if (!lastReceipt) return false;
-  const navigated = state.navigations > lastReceipt.navigations ? true
-    : state.sameDocument > lastReceipt.sameDocument ? 'same-document' : undefined;
-  if (!navigated) return false;
-  state.late = { ...state.late, navigated: state.late?.navigated === true || navigated };
-  Object.assign(lastReceipt, { navigations: state.navigations, sameDocument: state.sameDocument });
-  return navigated === true;
+  const since = (kind: keyof NavigationCount) => {
+    const tool = byTool[kind] - lastReceipt.byTool[kind];
+    return { tool, page: state[kind] - lastReceipt[kind] - tool };
+  };
+  const document = since('navigations');
+  const route = since('sameDocument');
+  const add = (who: 'page' | 'tool', noted?: true | 'same-document') =>
+    (document[who] || noted === true ? true : route[who] || noted ? 'same-document' : undefined);
+  if (document.page || route.page) state.late = { ...state.late, navigated: add('page', state.late?.navigated), url: state.wentTo };
+  const unclear = add('tool', state.unclear?.navigated);
+  if (unclear) state.unclear = { tool: byTool.name!, navigated: unclear };
+  Object.assign(lastReceipt, countNavigations(state));
+  return document.page + document.tool > 0;
 }
+
+/** What a receipt has told, for the comparison with what comes later. */
+export const countNavigations = ({ navigations, sameDocument, byTool }: TabState) => ({
+  navigations, sameDocument, byTool: { navigations: byTool.navigations, sameDocument: byTool.sameDocument },
+});
 
 /** Collects what the page did after the last receipt and before `askedAt`, so that the next tool result can tell it. */
 export function noteLate(engine: Engine, state: TabState, modal: Modal | null, tabs: TabSummary[] | undefined, askedAt: number) {
@@ -184,24 +200,35 @@ export function noteLate(engine: Engine, state: TabState, modal: Modal | null, t
   }
   if (Object.keys(late).length) state.late = late;
   // A document that the page asked for in time can still come.
-  state.lastReceipt = askedAt - lastReceipt.at >= REACTION_MS && state.navigating === undefined ? undefined : {
+  state.lastReceipt = askedAt - lastReceipt.at >= REACTION_MS && !engine.leaving(state) ? undefined : {
     ...lastReceipt, lookedAt: askedAt, modal: modal !== null, tabs: new Set([...lastReceipt.tabs, ...popups.map(({ tabId }) => tabId)]),
   };
 }
 
-/** What the page did after the last receipt, to be told once. A navigation can also have come while the tool ran. */
-export async function takeLate(engine: Engine, state: TabState) {
+/** What came after the last receipt, to be told once. A navigation can also have come while the tool ran. */
+export async function takeLate(engine: Engine, state: TabState): Promise<string[]> {
   noteNavigation(state);
-  const { late } = state;
+  const { late, unclear } = state;
   state.late = undefined;
-  if (!late?.navigated) return late;
-  const { navigated, ...rest } = late;
-  const page = await loaded(engine, state, 1_000).catch(() => undefined);
-  if (!page) return late;
-  const { url, title } = page;
-  state.lastUrl = url;
-  state.lastTitle = title;
-  return { navigated, url, title, ...rest };
+  state.unclear = undefined;
+  const page = late?.navigated || unclear ? await loaded(engine, state, 1_000).catch(() => undefined) : undefined;
+  const place = page && { url: page.url, title: page.title };
+  if (place) {
+    state.lastUrl = place.url;
+    state.lastTitle = place.title;
+  }
+  const news: string[] = [];
+  if (late) {
+    const { navigated, url, ...rest } = late;
+    // Where the page is now can be the work of a tool.
+    const told = { ...(navigated ? { navigated, url, ...(place?.url === url ? { title: place?.title } : {}) } : {}), ...rest };
+    news.push(`The page did more after the result of your last action: ${JSON.stringify(told)}`);
+  }
+  if (unclear) {
+    const { tool, navigated } = unclear;
+    news.push(`The page navigated after ${tool} began, because of that tool or by itself: ${JSON.stringify({ navigated, ...place })}`);
+  }
+  return news;
 }
 
 export const lookAtPage = (engine: Engine, state: TabState, text?: string) =>

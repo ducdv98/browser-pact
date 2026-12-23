@@ -176,6 +176,16 @@ export class InputGate {
       }
     };
 
+    const known = new Set<Frame['document']>();
+    /** Refuses a document that came after the targets were found. A permit holds for one document, so once for each is enough. */
+    const requireTargets = async ({ document }: Frame) => {
+      if (!args.documents?.length || known.has(document)) return;
+      if (!await this.sessions.hold(tab, args.documents, signal)) {
+        throw failure('PAGE_NAVIGATED', 'The page or frame of the target navigated before the input.');
+      }
+      known.add(document);
+    };
+
     // A frozen page (an open JavaScript dialog) cannot answer; its queued commands run once it is answered.
     const bounded = (promise: Promise<unknown>, ms = 1_500) => Promise.race([
       promise.catch(() => undefined), new Promise((resolve) => setTimeout(resolve, ms)),
@@ -253,9 +263,10 @@ export class InputGate {
         const { under } = destination;
         let report: PermitReport | undefined;
         let unreported = false;
+        let detached: unknown;
         try {
           // An unanswered request may still have installed a permit, so these are revoked too.
-          await ask(frame, { type: 'gate-permit', permit });
+          await Promise.all([ask(frame, { type: 'gate-permit', permit }), requireTargets(frame)]);
           if (under) await ask(under.frame, { type: 'gate-permit', permit: this.permitFor(step, under.points) });
           if (deadline.expired) break;
           if (!permitHasTime(installedAt + permit.lifetimeMs, performance.now())) {
@@ -281,6 +292,10 @@ export class InputGate {
               if (isRelease(step)) state.pressed = undefined;
               if (step.params.type === 'touchEnd' || step.params.type === 'touchCancel') state.touch = undefined;
               if (step.params.type === 'drop') state.dropped = true;
+            }, (error: unknown) => {
+              // Chrome ends the debugger when the page opens another program. The page can still say whether it got the last step.
+              if (errorCode(error) !== 'DEBUGGER_DETACHED' || index < steps.length - 1) throw error;
+              detached = error;
             });
             await Promise.race([sent, dialogOpened.promise]);
             // Chrome passes a wheel on, from an iframe with no room to the page around it, only after it has answered.
@@ -315,6 +330,7 @@ export class InputGate {
             report = other && (other.saw || other.refusedLate) ? { ...other, pressTarget: reported?.pressTarget ?? other.pressTarget } : reported;
           }
         }
+        if (detached && !report?.saw) throw detached;
         if (dialogOpen) {
           // What the step started is as far as the input goes; the rest waits for the dialog to be answered.
           progress.total = progress.dispatched;

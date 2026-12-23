@@ -1,5 +1,5 @@
 import { ProtocolFailure } from '../shared/protocol-error.ts';
-import type { AgentEvent, ErrorCode, InputStep, JsonObject, SpaceSummary } from '../shared/protocol.ts';
+import type { AgentEvent, ErrorCode, InputDocument, InputStep, JsonObject, SpaceSummary } from '../shared/protocol.ts';
 import { maskCredentials } from '../shared/credential-mask.ts';
 import type { BrokerClient } from './broker-client.ts';
 import { actionability, checkMatches, declaration, elementState, expression, findElements } from './page-scripts.ts';
@@ -25,6 +25,12 @@ export const NAVIGATION_START_MS = 100;
 /** Tools that wait for the page, which answers nothing while a JavaScript dialog is open. */
 const PAGE_TOOLS = new Set(['click', 'type', 'press', 'select', 'drag', 'hover', 'scroll', 'upload', 'snapshot', 'screenshot',
   'wait', 'evaluate', 'emulate', 'run'].map((name) => `browser_${name}`));
+/** Tools that run code or commands of the Agent, which can navigate the page as well as the page itself can. */
+const NAVIGATING_TOOLS = new Set(['browser_evaluate', 'browser_cdp', 'browser_debug']);
+/** Chrome hands any other URL, such as a mail address, to another program, and the page stays. */
+const DOCUMENT_URL = /^(?:https?|about|blob|data|file|filesystem|chrome|chrome-\w+|devtools|view-source):/i;
+/** How long a page that asked for another document may show no sign of loading it before that is given up. */
+const NAVIGATION_LIMIT_MS = 1_000;
 /** Tools that leave the page as it is. */
 const READ_TOOLS = new Set(['snapshot', 'screenshot', 'wait', 'console', 'events', 'network', 'frames', 'capabilities', 'report', 'record']
   .map((name) => `browser_${name}`));
@@ -46,10 +52,12 @@ export interface NetRecord extends RequestRecord {
 export interface ConsoleEntry { seq: number; kind: 'console' | 'exception' | 'log'; level: string; text: string; stack?: unknown; url?: string }
 export interface RawEvent { seq: number; tabId: number; sessionId?: string; method: string; params: JsonObject }
 export interface FrameInfo {
-  frameId: string; parentId?: string; url: string; name?: string; sessionId?: string; origin: string;
+  frameId: string; loaderId: string; parentId?: string; url: string; name?: string; sessionId?: string; origin: string;
   /** The frame is the root of its CDP session: the top document or a cross-site iframe. */
   sessionRoot: boolean;
 }
+
+export interface NavigationCount { navigations: number; sameDocument: number }
 
 export interface TabState {
   lastPointer?: { x: number; y: number };
@@ -78,23 +86,39 @@ export interface TabState {
   /** The page-side watcher of the current document (page-watch.ts). */
   watcher?: Promise<{ objectId: string }>;
   topFrameId?: string;
-  /** When the page asked for another document, which has neither come nor been given up. */
-  navigating?: number;
+  /** The page's own document. */
+  topDocument?: InputDocument;
+  /** Another document was asked for, which has neither come nor been given up. `tool`: one that can have asked was at work. */
+  navigating?: { at: number; tool?: string };
+  /** The last tool that can navigate the page itself, how many of them are at work, and when the last one ended. */
+  navigator?: { name: string; running: number; endedAt: number };
+  /** How many of the navigations came while such a tool was at work, and which was the last. */
+  byTool: NavigationCount & { name?: string };
+  /** Where the last of the others led. */
+  wentTo?: string;
   /** When a tool last did something that can make the page change. */
   actedAt: number;
   /** What the last receipt could tell, while the page may still do more because of its action. */
   lastReceipt?: {
     at: number; lookedAt: number; modal: boolean; windowOpens: number; tabs: Set<number>; requests: boolean;
-    navigations: number; sameDocument: number;
-  };
+    byTool: NavigationCount;
+  } & NavigationCount;
   /** What the page did after its receipt, for the next tool result. */
   late?: {
-    navigated?: true | 'same-document'; modal?: Modal; popups?: { tabId: number; url: string }[]; requests?: ReceiptRequest[];
+    navigated?: true | 'same-document'; url?: string; modal?: Modal; popups?: { tabId: number; url: string }[]; requests?: ReceiptRequest[];
   };
+  /** A navigation after the receipt that the page or a tool made. */
+  unclear?: { tool: string; navigated: true | 'same-document' };
 }
 
 export function fail(code: ErrorCode, message: string, data?: JsonObject): never {
   throw new ProtocolFailure({ code, message, ...(data ? { data } : {}) });
+}
+
+/** Whether a command failed because the document or the process of its frame went away. */
+function frameGone({ sessionId }: FrameInfo, error: unknown) {
+  return error instanceof ProtocolFailure && (CONTEXT_GONE.test(error.message)
+    || (sessionId !== undefined && (error.code === 'DEBUGGER_DETACHED' || /session is not attached/.test(error.message))));
 }
 
 export function fromTargetError(error: TargetError): never {
@@ -128,6 +152,8 @@ export interface Resolved {
   desc: string;
   target: string;
   frameId?: string;
+  /** Where the target was found. A point has none. */
+  document?: InputDocument;
   sessionId?: string;
   objectId?: string;
   disabled: boolean;
@@ -177,7 +203,7 @@ export class Engine {
       state = {
         tabId, refs: createSnapshotRefs(), net: new Map(), console: [], events: [], frameSessions: new Map(),
         navigations: 0, sameDocument: 0, popups: [], controlChanged: 0, extra: new Map(), rules: [], ruleCounter: 0, windowOpens: 0,
-        actedAt: 0,
+        actedAt: 0, byTool: { navigations: 0, sameDocument: 0 },
       };
       this.tabs.set(tabId, state);
     }
@@ -207,6 +233,8 @@ export class Engine {
     // A page that is leaving because of the last action is not the one the tool is meant for.
     if (before?.lastReceipt && PAGE_TOOLS.has(name)) await this.leftPage(before);
     const mark = this.seq;
+    const navigates = before !== undefined && NAVIGATING_TOOLS.has(name);
+    if (navigates) before.navigator = { name, running: (before.navigator?.running ?? 0) + 1, endedAt: 0 };
     try {
       return await run();
     } catch (error) {
@@ -219,14 +247,43 @@ export class Engine {
         }
       }
       throw error;
+    } finally {
+      if (navigates && before.navigator) {
+        before.navigator.running -= 1;
+        before.navigator.endedAt = performance.now();
+      }
     }
+  }
+
+  /** Whether a document that was asked for can still come. */
+  leaving(state: TabState) {
+    if (!state.navigating) return false;
+    const loading = [...state.net.values()].some(({ type, finishedAt }) => type === 'Document' && finishedAt === undefined);
+    if (!loading && performance.now() - state.navigating.at >= NAVIGATION_LIMIT_MS) state.navigating = undefined;
+    return state.navigating !== undefined;
+  }
+
+  /** The tool that can have asked for a navigation now. What its code started, such as a step in the history, can begin after it. */
+  private navigator({ navigator }: TabState) {
+    return navigator && (navigator.running > 0 || performance.now() - navigator.endedAt < NAVIGATION_START_MS) ? navigator.name : undefined;
+  }
+
+  private navigated(state: TabState, kind: keyof NavigationCount, url: string) {
+    const tool = kind === 'navigations' && state.navigating ? state.navigating.tool : this.navigator(state);
+    state[kind] += 1;
+    if (!tool) {
+      state.wentTo = url;
+      return;
+    }
+    state.byTool[kind] += 1;
+    state.byTool.name = tool;
   }
 
   /** Waits for the document that the page asked for, up to 1 s from when it asked. */
   async leftPage(state: TabState) {
-    const since = state.navigating;
-    if (since === undefined) return;
-    await this.until(since + 1_000 - performance.now(), () => state.navigating === undefined
+    if (!state.navigating) return;
+    const { at: since } = state.navigating;
+    await this.until(since + NAVIGATION_LIMIT_MS - performance.now(), () => state.navigating === undefined
       || (this.inFlight(state) === 0 && performance.now() - since >= NAVIGATION_START_MS));
   }
 
@@ -239,7 +296,7 @@ export class Engine {
       case 'cdp': this.onCdp(event.tabId, event.sessionId, event.method, event.params); break;
       case 'debugger-attached': {
         const state = this.tabs.get(event.tabId);
-        if (state) { state.enabled = undefined; state.watcher = undefined; state.frameSessions.clear(); void this.reapply(state); }
+        if (state) { state.enabled = undefined; state.watcher = undefined; state.topDocument = undefined; state.frameSessions.clear(); void this.reapply(state); }
         break;
       }
       case 'debugger-detached': {
@@ -247,6 +304,9 @@ export class Engine {
         if (state) {
           state.enabled = undefined;
           state.watcher = undefined;
+          // Nobody tells what becomes of the page until the debugger is back.
+          state.topDocument = undefined;
+          state.navigating = undefined;
           state.frameSessions.clear();
           state.tracing = false;
         }
@@ -393,8 +453,9 @@ export class Engine {
         break;
       case 'Page.frameNavigated':
         if (!p.frame.parentId && sessionId === undefined) {
-          state.refs.clear(); state.navigations += 1;
-          state.topFrameId = p.frame.id;
+          state.refs.clear();
+          this.navigated(state, 'navigations', `${p.frame.url}${p.frame.urlFragment ?? ''}`);
+          this.setTopDocument(state, p.frame);
           state.watcher = undefined;
           state.navigating = undefined;
         }
@@ -403,13 +464,15 @@ export class Engine {
       case 'Page.frameScheduledNavigation':
       case 'Page.frameRequestedNavigation':
       case 'Page.frameStartedNavigating':
-        if (sessionId === undefined && p.frameId === state.topFrameId) state.navigating ??= performance.now();
+        if (sessionId === undefined && p.frameId === state.topFrameId && DOCUMENT_URL.test(p.url)) {
+          state.navigating ??= { at: performance.now(), tool: this.navigator(state) };
+        }
         break;
       case 'Page.frameStoppedLoading':
         if (sessionId === undefined && p.frameId === state.topFrameId) state.navigating = undefined;
         break;
       case 'Page.navigatedWithinDocument':
-        if (sessionId === undefined && p.frameId === (state.topFrameId ?? p.frameId)) state.sameDocument += 1;
+        if (sessionId === undefined && p.frameId === (state.topFrameId ?? p.frameId)) this.navigated(state, 'sameDocument', p.url);
         break;
       case 'Page.javascriptDialogOpening':
         state.dialog = { type: p.type, message: p.message, defaultPrompt: p.defaultPrompt, url: p.url };
@@ -486,6 +549,19 @@ export class Engine {
     }
   }
 
+  private setTopDocument(state: TabState, { id, loaderId }: { id: string; loaderId: string }) {
+    state.topFrameId = id;
+    state.topDocument = { frameId: id, loaderId };
+  }
+
+  /** Asks which documents the tab's own process holds. A document that came while Chrome answered is newer than the answer. */
+  private async frameTree(state: TabState) {
+    const { navigations } = state;
+    const { frameTree } = await this.cdp<any>(state.tabId, 'Page.getFrameTree');
+    if (state.navigations === navigations) this.setTopDocument(state, frameTree.frame);
+    return frameTree;
+  }
+
   private log(state: TabState, entry: Omit<ConsoleEntry, 'seq'>) {
     this.seq += 1;
     state.console.push({ seq: this.seq, ...entry });
@@ -500,7 +576,7 @@ export class Engine {
     const state = this.tab(tabId);
     state.enabled ??= (async () => {
       // Accessibility is switched on with the others so the page layout settles before the first action.
-      await Promise.all(['Page', 'Network', 'Log', 'DOM'].map((domain) => this.cdp(tabId, `${domain}.enable`)));
+      await Promise.all([...['Page', 'Network', 'Log', 'DOM'].map((domain) => this.cdp(tabId, `${domain}.enable`)), this.frameTree(state)]);
       this.requireCurrent(state);
       await this.cdp(tabId, 'Accessibility.getFullAXTree', { depth: 0 }).catch(() => undefined);
       this.requireCurrent(state);
@@ -568,14 +644,12 @@ export class Engine {
     const walk = (node: any, sessionId: string | undefined, parentId: string | undefined, root: boolean) => {
       const frame = node.frame;
       out.push({
-        frameId: frame.id, parentId: parentId ?? frame.parentId, url: frame.url, name: frame.name,
+        frameId: frame.id, loaderId: frame.loaderId, parentId: parentId ?? frame.parentId, url: frame.url, name: frame.name,
         origin: frame.securityOrigin ?? new URL(frame.url, 'about:blank').origin, sessionId, sessionRoot: root,
       });
       for (const child of node.childFrames ?? []) walk(child, sessionId, frame.id, false);
     };
-    const { frameTree } = await this.cdp<any>(tabId, 'Page.getFrameTree');
-    state.topFrameId = frameTree.frame.id;
-    walk(frameTree, undefined, undefined, true);
+    walk(await this.frameTree(state), undefined, undefined, true);
     const done = new Set<string>();
     // Cross-site frames are separate sessions and appear only in their own trees.
     for (let round = 0; round < 10; round += 1) {
@@ -655,6 +729,7 @@ export class Engine {
     } else {
       type Matches = { total: number; visibleCount: number; info: MatchInfo[]; check?: Actionable };
       const found: { frame: FrameInfo; matches: Matches; first: Promise<{ objectId?: string } | undefined> }[] = [];
+      let lostFrame = false;
       for (const candidate of this.searchOrder(all)) {
         const { result, error }: { result?: any; error?: unknown } = candidate === all[0] ? topFind! : await find(parsed.spec, candidate.frameId);
         if (error instanceof ProtocolFailure && /SyntaxError|XPath|not a valid selector|Evaluation|expression|is not a valid/i.test(error.message)) {
@@ -662,18 +737,24 @@ export class Engine {
         }
         // Searching on would end in "no element matched", which nobody knows.
         if (candidate === all[0] && error instanceof ProtocolFailure && CONTEXT_GONE.test(error.message)) throw error;
+        lostFrame ||= frameGone(candidate, error);
         if (!result?.objectId) { continue; }
         const matches = this.callOn<Matches>(tabId, result.objectId, declaration(checkMatches, { actionability, elementState }),
           [all.length === 1, ...checkArgs], candidate.sessionId);
         // Visible matches come first, so the first one is the target if there is only one.
         const first = this.callOn<{ objectId?: string }>(tabId, result.objectId, 'function() { return this[0]; }', [], candidate.sessionId, false)
           .catch(() => undefined);
-        const answer = await matches;
-        if (answer.total) found.push({ frame: candidate, matches: answer, first });
+        const answer = await matches.catch((reason: unknown) => {
+          // What was in a frame that is gone is not there any more. The page around it is.
+          if (candidate === all[0] || !frameGone(candidate, reason)) throw reason;
+          lostFrame = true;
+        });
+        if (answer?.total) found.push({ frame: candidate, matches: answer, first });
       }
       const withVisible = found.filter(({ matches }) => matches.visibleCount > 0);
       const pool = withVisible.length ? withVisible : found;
       const total = pool.reduce((sum, { matches }) => sum + (withVisible.length ? matches.visibleCount : matches.total), 0);
+      if (!total && lostFrame) fail('PAGE_NAVIGATED', `A frame of the page navigated during the search for ${targetText}, which is nowhere else. Nothing was done; retry is safe.`);
       if (!total) fromTargetError(notFoundTarget(targetText));
       if (total > 1) {
         const candidates = pool.flatMap(({ matches }) => matches.info.filter((info) => !withVisible.length || info.visible));
@@ -698,6 +779,7 @@ export class Engine {
     const top = Math.min(...corners.map((corner) => corner.y));
     return {
       point, desc: check.desc, target: targetText, frameId: frame?.frameId,
+      ...(frame ? { document: { frameId: frame.frameId, loaderId: frame.loaderId, ...(frame.sessionId ? { sessionId: frame.sessionId } : {}) } } : {}),
       sessionId, objectId, disabled: check.disabled, tag: check.tag, inFrame: check.inFrame || !!frame?.parentId,
       toggles: check.toggles, aria: check.aria, hidden: check.hidden, password: check.password,
       box: {
@@ -822,11 +904,16 @@ export class Engine {
     return `@${state.refs.allocate(resolved.sessionId ?? '', backendNodeId, described.node.nodeName?.toLowerCase() ?? 'element', '')}`;
   }
 
-  async inputBatch(tabId: number, steps: InputStep[], label?: string, deadlineMs?: number, record = true) {
+  /** `documents`: where the targets were found. Chrome's queue can hold the input until another page has come. */
+  async inputBatch(tabId: number, steps: InputStep[], { label, deadlineMs, record = true, documents = [] }: {
+    label?: string; deadlineMs?: number; record?: boolean; documents?: (InputDocument | undefined)[];
+  } = {}) {
     const state = this.tab(tabId);
+    const known = documents.filter((document, index) => document !== undefined
+      && documents.findIndex((other) => other?.loaderId === document.loaderId) === index);
     state.actedAt = performance.now();
     const result = await this.broker.request<{ dispatched: number; kind?: 'pointer' | 'html5' }>('input.batch',
-      { tabId, steps, label, deadlineMs }, (deadlineMs ?? 10_000) + 8_000)
+      { tabId, steps, label, deadlineMs, ...(known.length ? { documents: known } : {}) }, (deadlineMs ?? 10_000) + 8_000)
       .finally(() => { state.actedAt = performance.now(); });
     if (record && result.dispatched > 0) this.recordingHooks?.recordInput(tabId, steps, label);
     return result;
