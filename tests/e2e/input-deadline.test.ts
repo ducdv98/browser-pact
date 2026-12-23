@@ -167,8 +167,9 @@ test('a permit whose acknowledgement got lost is revoked before the button is le
         };
       });
     }`);
-    await page.evaluate('location.reload()').catch(() => undefined);
-    await waitFor(() => page.evaluate("document.readyState === 'complete' && !!document.querySelector('#agent')"), Boolean, 'The page should load again');
+    // The old page still answers for a moment after the call.
+    await page.evaluate('globalThis.old = true; location.reload()').catch(() => undefined);
+    await waitFor(() => page.evaluate("!globalThis.old && document.readyState === 'complete' && !!document.querySelector('#agent')"), Boolean, 'The page should load again');
     brokerResult(await batch([{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: 1, y: 1 } }]));
     const at = await center(page, '#agent');
     await worker.evaluate('void (order.length = 0)');
