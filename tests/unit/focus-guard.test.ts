@@ -31,9 +31,11 @@ async function fixture(t: TestContext, runtime: {
   mkdirSync(join(home, 'run'), { mode: 0o700 });
   const settings = { current: runtime.initial ?? 'smart' };
   const commands: string[][] = [];
-  const create = () => createFocusGuard({
-    home, platform: runtime.platform ?? 'linux', enabled: runtime.enabled ?? true, now: Date.now,
-    env: { XDG_SESSION_TYPE: runtime.session ?? 'wayland', XDG_CURRENT_DESKTOP: runtime.desktop ?? 'GNOME' },
+  /** A set of this value fails, before or after the setting changed. */
+  const fault: { value?: string; applied?: boolean } = {};
+  const create = (changes: typeof runtime = {}) => createFocusGuard({
+    home, platform: runtime.platform ?? 'linux', enabled: changes.enabled ?? runtime.enabled ?? true, now: Date.now,
+    env: { XDG_SESSION_TYPE: changes.session ?? runtime.session ?? 'wayland', XDG_CURRENT_DESKTOP: runtime.desktop ?? 'GNOME' },
     async run(command, args) {
       commands.push([command, ...args]);
       assert.equal(command, 'gsettings');
@@ -47,13 +49,15 @@ async function fixture(t: TestContext, runtime: {
         assert.equal(statSync(record).mode & 0o777, 0o600);
         assert.equal(JSON.parse(readFileSync(record, 'utf8')).original, 'smart');
       }
-      settings.current = args[3];
+      const failed = fault.value === args[3];
+      if (!failed || fault.applied) settings.current = args[3];
+      if (failed) throw new Error('gsettings failed');
       return '';
     },
   });
   const guard = create();
   return {
-    guard, create, settings, record, commands,
+    guard, create, settings, record, commands, fault,
     async advance(ms: number) {
       t.mock.timers.tick(ms);
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -120,6 +124,54 @@ test('restores an interrupted lease on Broker restart, and restores promptly on 
   assert.equal(settings.current, 'smart');
   assert.equal(existsSync(record), false);
   await guard.close();
+});
+
+for (const [name, changes] of [['turned off', { enabled: false }], ['in an X11 session', { session: 'x11' }]] as const) {
+  test(`a guard that is ${name} still undoes the change of a crashed Broker, and nothing else`, async (t) => {
+    const { guard, create, settings, record, commands } = await fixture(t);
+    await guard.quiet({ id: 1, ms: 1_000 });
+    const restarted = create(changes);
+    await restarted.repair();
+    assert.equal(settings.current, 'smart');
+    assert.equal(existsSync(record), false);
+    commands.length = 0;
+    await restarted.repair();
+    assert.deepEqual(commands, []);
+  });
+}
+
+test('a repair that fails is tried again at the next Broker start', async (t) => {
+  const { guard, create, settings, record, fault } = await fixture(t);
+  await guard.quiet({ id: 1, ms: 1_000 });
+  fault.value = 'smart';
+  await create().repair();
+  assert.equal(settings.current, 'strict');
+  assert.equal(existsSync(record), true);
+  delete fault.value;
+  await create().repair();
+  assert.equal(settings.current, 'smart');
+  assert.equal(existsSync(record), false);
+});
+
+test('a restore that fails is made good by the next lease', async (t) => {
+  const { guard, settings, record, fault } = await fixture(t);
+  await guard.quiet({ id: 1, ms: 1_000 });
+  fault.value = 'smart';
+  await guard.release(1);
+  assert.equal(settings.current, 'strict');
+  delete fault.value;
+  assert.equal(await guard.quiet({ id: 2, ms: 1_000 }), true);
+  await guard.release(2);
+  assert.equal(settings.current, 'smart');
+  assert.equal(existsSync(record), false);
+});
+
+test('a change that takes effect but reports an error is undone', async (t) => {
+  const { guard, settings, record, fault } = await fixture(t);
+  Object.assign(fault, { value: 'strict', applied: true });
+  assert.equal(await guard.quiet({ id: 1, ms: 1_000 }), false);
+  assert.equal(settings.current, 'smart');
+  assert.equal(existsSync(record), false);
 });
 
 test('leaves an already strict setting alone', async (t) => {
