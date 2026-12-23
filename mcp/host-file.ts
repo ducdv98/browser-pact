@@ -2,7 +2,7 @@ import {
   closeSync, constants, createWriteStream, fchmodSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync,
   realpathSync, statSync, unlinkSync,
 } from 'node:fs';
-import type { Stats } from 'node:fs';
+import type { BigIntStats } from 'node:fs';
 import { lstat, mkdir, open, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -89,13 +89,13 @@ export async function openHostFolder(path: string) {
 }
 
 /** Opens a file to write it from the start. A file that is `source` itself keeps its content, and gives no descriptor. */
-function openPrivateFile(path: string, overwrite: boolean, source?: Stats) {
+function openPrivateFile(path: string, overwrite: boolean, source?: BigIntStats) {
   const { O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK } = constants;
   const fd = openSync(path, O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK | (overwrite ? 0 : O_EXCL), 0o600);
   try {
-    const info = fstatSync(fd);
+    const info = fstatSync(fd, { bigint: true });
     // A hard link can give a protected file a name outside every protected folder.
-    if (!info.isFile() || info.nlink !== 1) fail('BAD_REQUEST', 'Only a regular file with a single hard link can be replaced.');
+    if (!info.isFile() || info.nlink !== 1n) fail('BAD_REQUEST', 'Only a regular file with a single hard link can be replaced.');
     fchmodSync(fd, 0o600);
     if (source && info.dev === source.dev && info.ino === source.ino) {
       closeSync(fd);
@@ -115,7 +115,7 @@ export async function saveHostFile(path: string, source: string | Buffer | { fil
   const original = typeof source === 'object' && 'file' in source ? await open(source.file) : undefined;
   let folder: ReturnType<typeof openFolder> | undefined;
   try {
-    const identity = await original?.stat();
+    const identity = await original?.stat({ bigint: true });
     folder = await openHostFolder(dirname(target));
     const name = basename(target);
     // The folder that was opened decides, not the one that was there at the first check.

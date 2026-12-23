@@ -228,7 +228,7 @@ test('a folder or file that is swapped for a link during a save does not lead it
   })();
   let saved = 0;
   try {
-    for (let round = 0; round < 100 || saved < 5; round++) {
+    for (let round = 0; (round < 100 || saved < 5) && !t.signal.aborted; round++) {
       const results = await Promise.allSettled([
         saveHostFile(join(parent, `new-${round}`), 'planted'),
         saveHostFile(join(parent, `folder-${round}/new`), 'planted'),

@@ -95,14 +95,14 @@ async function claimProfile(plan: Plan) {
   }
 }
 
-/** Live processes, each with its start time, because a process ID can be given out again. */
+/** Live processes, or nothing when ps fails; each with its start time, because a process ID can be given out again. */
 async function liveProcesses() {
   const { stdout } = await promisify(execFile)('/bin/ps', ['-A', '-o', 'pid=,ppid=,stat=,lstart='],
     { env: { LC_ALL: 'C' }, maxBuffer: 16 * 1024 * 1024 }).catch(() => ({ stdout: '' }));
+  if (!stdout) return;
   return stdout.trim().split('\n').flatMap((line) => {
     const [pid, parent, state, ...started] = line.trim().split(/\s+/);
-    // A failed ps gives no lines, and the browser is ended all the same.
-    return !state || state.startsWith('Z') ? [] : [{ pid: Number(pid), parent: Number(parent), started: started.join(' ') }];
+    return state.startsWith('Z') ? [] : [{ pid: Number(pid), parent: Number(parent), started: started.join(' ') }];
   });
 }
 
@@ -111,26 +111,27 @@ function watchHelpers(root: number | undefined) {
   const helpers = new Map<string, number>();
   const key = ({ pid, started }: { pid: number; started: string }) => `${pid} ${started}`;
   async function look() {
-    const live = await liveProcesses();
+    const live = await liveProcesses() ?? [];
     const own = live.filter(({ pid }) => pid === root);
     for (const { pid } of own) own.push(...live.filter(({ parent }) => parent === pid));
     for (const entry of own.slice(1)) helpers.set(key(entry), entry.pid);
-    return new Set(live.map(key));
   }
   return {
+    look,
     async watch(signal: AbortSignal) {
       while (!signal.aborted) {
         await look();
         await delay(500, undefined, { signal }).catch(() => undefined);
       }
     },
-    /** Gives the helpers a second to end by themselves, as the Broker does, and then kills them. */
+    /** After the browser: gives the helpers a second to end by themselves, as the Broker does, and then kills them. */
     async end() {
       for (let attempt = 0; attempt < 60; attempt++) {
-        const live = await look();
-        const left = [...helpers].filter(([name]) => live.has(name));
+        const live = await liveProcesses();
+        const names = live && new Set(live.map(key));
+        const left = [...helpers].filter(([name]) => !names || names.has(name));
         if (!left.length) return;
-        if (attempt >= 20) {
+        if (names && attempt >= 20) {
           for (const [, pid] of left) {
             try { process.kill(pid, 'SIGKILL'); } catch { /* It ended in the meantime. */ }
           }
@@ -144,6 +145,7 @@ function watchHelpers(root: number | undefined) {
 /** Ends the browser, then the processes it started that do not end with it, such as a Broker that hangs. */
 async function endBrowser(child: ChildProcess, exited: Promise<unknown>, close: () => void, helpers: ReturnType<typeof watchHelpers>) {
   const closed = (ms: number) => Promise.race([exited.then(() => true), delay(ms, false, { ref: false })]);
+  await helpers.look();
   const ending = new AbortController();
   const watching = helpers.watch(ending.signal);
   // Asked through the pipe, the browser also removes its temporary folder. SIGTERM leaves that behind.
