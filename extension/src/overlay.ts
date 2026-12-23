@@ -88,9 +88,12 @@ function filterInput(event: Event) {
     dock?.revealRecording();
   }
   const overDock = targetsDock(event);
-  // Only the Agent's keys arrive while the gate is armed, sometimes after their permit has ended.
+  // While the gate is armed a key on the Dock can be the Agent's, even after its permit has ended.
   const keyInput = event instanceof KeyboardEvent || (event instanceof MouseEvent && event.type === 'click' && event.detail === 0);
-  if (event.type === 'pointerdown') agentPressedDock = overDock && gate.isAgentInput(event);
+  if (event instanceof PointerEvent && event.type === 'pointerdown') {
+    // A touch permit does not know the place of the touch.
+    agentPressedDock = overDock && (gate.isAgentInput(event) || (gate.touching && event.pointerType === 'touch'));
+  }
   // The Dock refuses the Agent's press, and the release that Chrome gets afterwards has no permit.
   const agentClick = agentPressedDock && !keyInput;
   if (overDock && (gate.isAgentInput(event) || agentClick || (gate.armed && keyInput))) {

@@ -28,7 +28,7 @@ To add a script, write `tests/e2e/NAME.manual.ts` with a default export `{ item:
 Tests are in `dock-persistence`.
 
 - While the Agent drove, the Person could not reach the Dock with Tab, and Enter or Space on a Dock button did nothing. The PRD says that the Dock works by keyboard.
-- An Agent's click on a point that the Dock covers pressed the Dock button, also when a frame lies under the Dock. The Dock refused the press, but Chrome's clean-up release had no permit and completed the click.
+- An Agent's click on a point that the Dock covers pressed the Dock button, also when a frame lies under the Dock. The Dock refused the press, but Chrome's clean-up release had no permit and completed the click. A touch sent with `browser_cdp` pressed it too, because a touch permit does not know its place.
 
 ## Changes in the overlay (for the ticket on Dock mouse input)
 
@@ -47,6 +47,8 @@ Tests are in `dock-persistence`.
 ## Left as it is
 
 - An Agent's click on the Dock gives `INPUT_BLOCKED`, whose text guesses at an open Chrome dialog. It is refused, but the reason is wrong.
+- A Person's key on a Dock button is dropped while an Agent's action runs, because Chrome blocks all their input then. The hotkey works.
+- A touch from `browser_cdp` gets a permit for the place 0,0, so a page may never see it.
 - Card pictures in the Overview are cropped a little at the sides, because a window is wider than 16:10.
 
 ## Left for the owner

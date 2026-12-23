@@ -249,6 +249,7 @@ export function createGate(options: {
   return {
     admits, handle, isAgentInput,
     get armed() { return armed; },
+    get touching() { return permit?.kind === 'touch'; },
     lateOverlay,
     release() { armed = false; permit = undefined; agentButtonDown = false; dragSecret = undefined; },
   };

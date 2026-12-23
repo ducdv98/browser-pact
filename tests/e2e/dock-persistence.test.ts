@@ -140,6 +140,10 @@ test("the Agent's keys and clicks never press a Dock button", async () => {
     await waitFor(() => page.evaluate(`document.elementsFromPoint(${x}, ${y}).some(({ localName }) => localName === 'iframe')`),
       Boolean, 'The frame should lie under the Dock');
     await clickDock();
+    for (const params of [{ type: 'touchStart', touchPoints: [{ x, y }] }, { type: 'touchEnd', touchPoints: [] }]) {
+      await call('cdp', { method: 'Input.dispatchTouchEvent', params });
+    }
+    assert.equal(await control(), 'AGENT_CONTROL', "The Agent's tap should not press Take over");
     // The Person's own click still does.
     await dock.click('Take over');
     await dock.button('Give back');
