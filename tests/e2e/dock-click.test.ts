@@ -88,6 +88,7 @@ for (const [name, path, tool, args] of [
   ['clicks like a hand', 'input.html', 'click', (round: number) => ({ target: round % 2 ? '#agent' : '#editor', humanlike: true })],
   ['drags', 'drag.html', 'drag', () => ({ from: '#pointer', to: '#drop' })],
   ['drags natively', 'drag.html', 'drag', () => ({ from: '#native', to: '#drop' })],
+  ['drags in a frame', 'drag.html?child=1', 'drag', () => ({ from: '#same-pointer', to: '#same-drop' })],
   ['scrolls', 'input.html', 'scroll', (round: number) => ({ dy: round % 2 ? -400 : 400 })],
 ] as const) {
   test(`one click works on the Dock while the Agent ${name}`, async () => {
@@ -127,6 +128,29 @@ test('one click works on the Dock when the page is slow', async () => {
       await waitFor(control, (value) => value === 'AGENT_CONTROL', 'Resume');
       await page.moveMouse(away);
     }
+  });
+});
+
+test('one click works on a Dock over a modal dialog, and only the mouse on it holds the gate open', async () => {
+  await withHarness({}, async (harness) => {
+    const opened = await openDockPage(harness);
+    const { page, call, point, control } = opened;
+    await page.evaluate(`{
+      const dialog = document.createElement('dialog');
+      dialog.style = 'width: 90vw; height: 90vh; max-width: none; max-height: none; transform: translate(4px, 4px)';
+      document.querySelector('#editor').replaceWith(dialog);
+      dialog.innerHTML = '<input id="editor">';
+      dialog.showModal();
+    }`);
+    const closings = await countClosings(harness);
+    assert.equal(toolResult<{ value: string }>(await call('type', slowly('abcdefghij'))).value, 'abcdefghij');
+    assert.ok(await closings() >= 20);
+    await page.evaluate('observed.keys.length = 0');
+    const action = call('type', slowly(text.repeat(2)));
+    await typing(opened);
+    await page.clickOnce(await point('Pause'));
+    assert.equal(await control(), 'AGENT_PAUSED');
+    expectToolError(await action, 'USER_IN_CONTROL');
   });
 });
 

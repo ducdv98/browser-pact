@@ -30,6 +30,7 @@ export const unitAreas: Record<string, readonly string[]> = {
   Recorder: ['recorder'],
   '`browser_run` sandbox': ['run-sandbox'],
   'Input deadline': ['input-deadline'],
+  'Native input gate': ['native-gate'],
   'Frame input routing': ['frame-input-routing'],
   'Drag paths': ['drag-paths'],
   'Focus checks': ['focus'],
@@ -104,6 +105,7 @@ export const e2eAreas: Record<string, readonly string[]> = {
     'take-over',
   ],
   Input: [
+    'dock-click',
     'human-input-race',
     'iframes', // Drags, touches and held buttons.
     'input-blocked',

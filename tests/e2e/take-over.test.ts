@@ -198,16 +198,8 @@ test('a click on the Dock while the Agent types gives USER_IN_CONTROL', async ()
     }`);
     const button = await dockOn(page).center(await dockOn(page).button('Take over'));
     const typing = call('type', { target: '#editor', text: 'abcdefghijklmnopqrstuvwxyz'.repeat(8), slowly: true });
-    let done = false;
-    const settled = () => { done = true; };
-    void typing.then(settled, settled);
     await waitFor(() => page.evaluate<number>('observed.keys.length'), (count) => count > 6, 'The Agent should be typing');
-    // Chrome drops the Person's input between two steps, so press until one press and its release get through.
-    for (let attempt = 0; attempt < 100 && !done; attempt++) {
-      await page.pressMouse(button);
-      await delay(40);
-      await page.releaseMouse(button);
-    }
+    await page.clickOnce(button);
     expectToolError(await typing, 'USER_IN_CONTROL');
     assert.equal(await page.evaluate('window.dockFocused'), false, 'The Dock should not take the focus');
   });

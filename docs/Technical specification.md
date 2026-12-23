@@ -639,20 +639,31 @@ While the Space is in `AGENT_CONTROL` or `AGENT_PAUSED`, the overlay in every fr
 
 - covers the page with a hit-test blocker element in its closed shadow root in the top layer (iframes included);
 - registers capture-phase listeners on `window` (injected at `document_start`, so they run before the page’s) that cancel trusted pointer, mouse, keyboard, wheel, touch, clipboard and `beforeinput` events;
-- exempts the dock, so Take over is always clickable;
+- exempts the dock, so Take over is always clickable (during an agent action too: see “The person’s click on the Dock”);
 - removes itself within 2 s if the extension runtime dies (heartbeat): fail open.
 
 ### Layer 2: the native gate (during an agent burst)
 
 The engine sends an `input.batch`. The service worker, at the head of the Space’s queue:
 
-1. Closes Chrome’s native gate (`Input.setIgnoreInputEvents(true)`) and has the top document acknowledge making its blocker inert. With iframes on the page, the overlay waits for one paint (at most 500 ms) before acknowledging, because Chrome routes input to cross-site frames by the last painted hit-test data.
+1. Closes Chrome’s native gate (`Input.setIgnoreInputEvents(true)`) and has the top document acknowledge making its blocker inert. A burst of keys and text alone leaves the blocker up, because keys go to the focus. With iframes on the page, the overlay waits for one paint (at most 500 ms) before acknowledging, because Chrome routes input to cross-site frames by the last painted hit-test data.
 2. For each step:
    1. **Find the destination document.** Pointer: the content script hit-tests its document (shadow roots included) and translates viewport coordinates through each iframe’s content box (2D transforms supported). Keyboard and text: follow focus through the frame tree. An ongoing touch stays with its original document, also across raw one-step bursts. While a button is held over another document than the one it went down in, both get the permit, because Chrome itself chooses which of the two gets the input.
    2. **Identify the frame.** The content script posts a one-time nonce into the `<iframe>`, and the document that gets it claims it; an unused claim expires after 5 s. Requests are bound to that document: one that has replaced it gets no permit and no keys, and the step fails with `PAGE_NAVIGATED` (`INPUT_INTERRUPTED` once input went out).
-   3. **Permit.** Only the destination document (both of them for a held button, as above) installs a short-lived permit for the step’s event types, button and local coordinates or key, and acknowledges. A press permit admits no release and the other way round, and each press or release only once. All other documents keep filtering.
-   4. **Dispatch.** Re-check Space control; open the native gate, send the step, close it; revoke the permit. After a touch move, the permit stays until the document has drawn, because Chrome can answer the move before the page gets it. After a wheel, the permit is revoked first and the native gate stays open until each document on the way has drawn (at most 0.5 s if Chrome is not drawing it, 0.9 s if it does not answer): Chrome passes the unused scroll of an iframe up to the page only after it answered, and drops it if the gate is closed.
+   3. **Permit.** Close the native gate if it is open since the last step. Only the destination document (both of them for a held button, as above) installs a short-lived permit for the step’s event types, button and local coordinates or key, and acknowledges. A press permit admits no release and the other way round, and each press or release only once. All other documents keep filtering.
+   4. **Dispatch.** Re-check Space control; open the native gate, send the step, close it; revoke the permit. After a touch move, the permit stays until the document has drawn, because Chrome can answer the move before the page gets it. After a wheel, the permit first ends for input that Chrome takes from then on, because a busy page can still have the agent’s wheel to handle, and the native gate stays open until each document on the way has drawn (at most 0.5 s if Chrome is not drawing it, 0.9 s if it does not answer): Chrome passes the unused scroll of an iframe up to the page only after it answered, and drops it if the gate is closed.
+   5. **Between two steps** no permit is installed, and the native gate is open: the shield’s listeners refuse all input, as between two actions, and the overlay sees the person’s mouse come to the Dock. It stays closed between the press and release of a click, and in a drag until the page has had the two moves after the press.
 3. At the end restore the top blocker and reopen native input to the shield’s control. The next burst on the tab starts only after this, also when Take over ended the action.
+
+### The person’s click on the Dock
+
+Chrome drops a press while the native gate is closed, and nothing can bring it back. So the overlay follows the person’s mouse. As soon as a trusted mouse event that is not the agent’s is over the Dock, it tells the worker, and the native gate stays open until the mouse leaves, also while a permit is installed. The agent goes on meanwhile. Its mouse input then goes to the Dock, and the shield’s listeners alone keep the rest of the person’s input off the page.
+
+- **Hold.** While the person holds a Dock button pressed, no step starts, so that their release and click come first. A press during the agent’s own click waits for its release instead. Chrome takes no mouse input at all during a native drag, so a drag also waits, before its press, for a mouse that has just come to the Dock. A hold ends 1 s after the press or the arrival, and one action holds for 1 s at most in all. It counts against the action’s deadline. A mouse that rests on the Dock, moves over it or never lets go cannot stall the agent beyond that.
+- **Click.** A press and a release on the same Dock button use it even if Chrome makes no click of them, because the agent pressed elsewhere in between or the page captured the mouse.
+- **Not a reason to open or hold:** events that a script made; a locked pointer; an element of the page above the Dock; the agent’s pointer. The worker tells the top document where each pointer step goes, so the Dock also knows and refuses the agent’s mouse if another document has the permit.
+- **Dock grip.** The person cannot drag the Dock while an action runs, and a new action ends such a drag, because the mouse leaves the Dock on the way. The tucked tab works like the buttons.
+- **Limits.** The overlay must see the mouse move over the Dock before the press. A touch or pen that comes down without a move, and a mouse that has rested there since before the document loaded, may need a second press. A press in the middle of a native drag is lost.
 
 **Timing rules.**
 
@@ -705,6 +716,7 @@ Chrome drops all input to a tab while one of its own tab-modal dialogs covers it
 - The permit admits `dragstart` at the press origin. If a held-button move crosses into another document, the press document gets a separate `dragstart`-only permit. Both are revoked after dispatch.
 - Native drag events reach the page even while Chrome ignores input, so agent drag events carry an extra `application/x-browser-pact-drag` item holding a fresh secret per burst. The shield admits a `drop` in any frame only while the agent’s drop is dispatched, once, carrying that secret. A human drop during the burst is cancelled.
 - Chrome scrolls a page while a drag is within 20 px of its edge. `browser_drag` first scrolls a drop target that close to the top or bottom edge to the middle, so that it does not move away.
+- A person’s mouse move between the agent’s press and the start of a native drag makes Chrome forget the button, and the page starts no drag. If something draggable was pressed, the person’s mouse moved and no drag started, the agent gets `INPUT_INTERRUPTED`.
 - An aborted drag sends `dragCancel` (page gets `dragend`, no drop). A cancelled native drag counts as ended only once Chrome confirmed the cancel. The drag path is frozen after a short wait for a late native drag; a native drag intercepted later is cancelled.
 - Drag events cannot reach a cross-site (out-of-process) iframe. The extension hit-tests the press origin before the press and the drop point before each native drag event (with the shield inert): a frame element there means a cross-site iframe, and the drag is cancelled with `ELEMENT_NOT_ACTIONABLE`.
 
@@ -1153,6 +1165,7 @@ One file per module, pure where possible. `tests/areas.ts` names the test files 
 - **Recorder:** Frames, timeline and limits.
 - **`browser_run` sandbox:** No file, network or child process; hard stops; limits.
 - **Input deadline:** What was dispatched when the time ran out.
+- **Native input gate:** Open while a step, the time between two steps or the person’s mouse on the Dock needs it; one command at a time.
 - **Frame input routing:** The frame that receives a point.
 - **Drag paths:** The points between the start and the end.
 - **Focus checks:** Which element takes the text.
@@ -1185,7 +1198,7 @@ The harness launches the installed Chrome with a temporary profile (never the pe
 | --- | --- |
 | Acceptance | Create a Space, snapshot, click, type, navigate, take over, give back, pause, stop, hand-off; 10,000+ human clicks during a typing burst land nowhere while all agent keys land |
 | Spaces and control | Two Agents stay in their own Spaces, new windows stay in the background, take over, give back and stop, badge and shortcut, close Space |
-| Input | Navigation during input, human input racing agent clicks, blocked input, input deadlines, drags |
+| Input | Navigation during input, human input racing agent clicks, blocked input, one click on the Dock during each kind of agent input, input deadlines, drags |
 | Selectors and iframes | Search order, refs across snapshots, cross-site frames, shadow roots, `text=` rules |
 | Results | Receipts: requests, modals, same-document navigation, url/title only when changed, waitForText |
 | CDP scope | Deny-list and site scope with real Chrome; isolated profile shares nothing |
