@@ -36,6 +36,7 @@ export function createFocusGuard(options: FocusGuardOptions) {
   let ending: Promise<void> | undefined;
   let acquiring = false;
   const waiters = new Set<() => void>();
+  const wakeAll = () => { for (const wake of [...waiters]) wake(); };
 
   /** The value that a change which was never undone replaced. */
   function recorded() {
@@ -61,7 +62,7 @@ export function createFocusGuard(options: FocusGuardOptions) {
     lease = undefined;
     ending = restore(current.original).catch(() => {}).finally(() => {
       ending = undefined;
-      for (const wake of [...waiters]) wake();
+      wakeAll();
     });
     return ending;
   }
@@ -90,13 +91,15 @@ export function createFocusGuard(options: FocusGuardOptions) {
       if (!available) return false;
       if (request.expires !== undefined && request.expires <= options.now()) return false;
       if (!(request.ms > 0)) return false;
-      if (lease || ending || acquiring) {
+      const deadline = options.now() + WAIT_MS;
+      // Several requests can wait, and only one of them gets the next turn.
+      while (lease || ending || acquiring) {
         const woke = await new Promise<boolean>((resolve) => {
-          const timer = setTimeout(() => { waiters.delete(wake); resolve(false); }, WAIT_MS);
+          const timer = setTimeout(() => { waiters.delete(wake); resolve(false); }, deadline - options.now());
           const wake = () => { clearTimeout(timer); waiters.delete(wake); resolve(true); };
           waiters.add(wake);
         });
-        if (!woke || lease || acquiring) return false;
+        if (!woke) return false;
       }
       acquiring = true;
       try {
@@ -105,6 +108,7 @@ export function createFocusGuard(options: FocusGuardOptions) {
         return false;
       } finally {
         acquiring = false;
+        if (!lease) wakeAll();
       }
     },
     async release(id: number) {

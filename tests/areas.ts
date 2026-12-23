@@ -71,7 +71,10 @@ export const unitAreas: Record<string, readonly string[]> = {
     'identity',
     'isolated-chrome',
   ],
-  'Focus guard': ['focus-guard'],
+  'Focus guard': [
+    'focus-guard',
+    'gnome-setting', // The script for the Person's real session.
+  ],
   'Release workflow': ['release-workflow'],
   'Version equality': ['release-workflow'],
   'MCP log': ['call-log'],
@@ -156,6 +159,7 @@ export const e2eAreas: Record<string, readonly string[]> = {
   Release: ['release-smoke'],
   Platform: [
     'foreign-extension',
+    'gnome-session',
     'spaces-create', // On Wayland a new Space window takes the focus without the focus guard.
   ],
   'Product site': ['site'],

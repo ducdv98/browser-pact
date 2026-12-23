@@ -128,6 +128,33 @@ test('an earlier pass is gone before the build, so a stop during the build leave
   assert.equal(left, false);
 });
 
+test('a verdict that the script measures is shown and recorded, and one failure fails the evidence', async (t) => {
+  const { printed, run, evidence } = operator(t, ['', 'y'], {
+    async run({ check, measured, proceed, tested }) {
+      tested({ browserVersion: 'Chrome/150.0.1.2' });
+      await proceed();
+      await check('Edge light');
+      measured('Dock', false, 'it stayed where it was');
+    },
+  });
+  assert.equal(await run(), 'fail');
+  assert.ok(printed.some((line) => line.includes('it stayed where it was') && line.includes(script.points.Dock)));
+  assert.deepEqual(evidence().measurements, { 'Edge light': 'pass', Dock: 'fail' });
+});
+
+test('a Person who does not go on after a warning stops the script', async (t) => {
+  for (const answer of ['q', undefined]) {
+    const { file, run } = operator(t, [answer], {
+      async run({ proceed }) {
+        await proceed();
+        assert.fail('The script should not go on');
+      },
+    });
+    assert.equal(await run(), 'stopped');
+    assert.equal(existsSync(file), false);
+  }
+});
+
 test('a script that tests a release records the commit of the release', async (t) => {
   const { run, evidence } = operator(t, ['y', 'y'], {
     async run(run) {
@@ -168,7 +195,9 @@ test('every manual script belongs to a check of the gate and stays out of the au
   const items = [...scripts.values()].map((found) => found.item);
   assert.equal(new Set(items).size, items.length);
   for (const [name, found] of scripts) {
-    assert.ok(evidenceChecks.has(found.item) && found.item === `manual-${name}`, name);
+    // The GNOME session is a check of its own, besides the manual scripts for macOS.
+    const item = name === 'gnome-session' ? name : `manual-${name}`;
+    assert.ok(evidenceChecks.has(found.item) && found.item === item, name);
     assert.ok(Object.keys(found.points).length > 0, name);
   }
   const suite = fileURLToPath(new URL('../../scripts/e2e-ci.mjs', import.meta.url));

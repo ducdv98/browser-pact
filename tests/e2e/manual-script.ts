@@ -3,7 +3,7 @@
  * each point. Start one with `npm run manual -- NAME`.
  *
  * To add one, write tests/e2e/NAME.manual.ts that exports a ManualScript as its default. Its item is
- * manual-NAME, a check in scripts/g6-checks.ts. Use withManualHarness() for a browser with the extension.
+ * manual-NAME, or NAME for gnome-session, a check in scripts/g6-checks.ts. Use withManualHarness() for a browser with the extension.
  */
 import { execFileSync } from 'node:child_process';
 import { globSync, rmSync } from 'node:fs';
@@ -13,7 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { codeChanged, currentPlatform, recordEvidence } from '../../scripts/evidence.ts';
-import { evidenceChecks } from '../../scripts/g6-checks.ts';
+import { evidenceChecks, fromSystem } from '../../scripts/g6-checks.ts';
 import { withHarness } from './harness.ts';
 
 export interface Operator {
@@ -25,6 +25,10 @@ export interface Operator {
    */
   tested(subject: { browserVersion?: string; commit?: string }): void;
   print(line: string): void;
+  /** Records a verdict that needs no Person, and shows what the script saw. */
+  measured(point: string, passed: boolean, seen: string): void;
+  /** Waits until the Person wants to go on, for example after a warning. */
+  proceed(): Promise<void>;
 }
 
 export interface ManualScript {
@@ -33,6 +37,8 @@ export interface ManualScript {
   title: string;
   /** What the Person should see or feel, by the name of each point. Every point needs a verdict. */
   points: Record<string, string>;
+  /** Why the script cannot run here. Asked before anything else happens. */
+  problem?(): string | undefined;
   run(operator: Operator): Promise<void>;
 }
 
@@ -101,10 +107,22 @@ export async function runManualScript(script: ManualScript, name: string, {
     }
   }
 
+  function measured(point: string, passed: boolean, seen: string) {
+    if (stop?.aborted) throw new Stopped();
+    if (!script.points[point]) throw new Error(`${name} has no point ${point}`);
+    print(`\n${names.indexOf(point) + 1}/${names.length} ${point}\n  ${script.points[point]}\n  ${passed ? 'Yes' : 'NO'}: ${seen}`);
+    verdicts[point] = passed ? 'pass' : 'fail';
+  }
+
+  async function proceed() {
+    const text = await ask('\nPress Enter to go on, or q and Enter to stop: ', new AbortController().signal);
+    if (text === undefined || /^q(uit)?$/i.test(text.trim())) throw new Stopped();
+  }
+
   print(`${script.title}: ${names.length} points`);
   try {
     await script.run({
-      check, print,
+      check, measured, print, proceed,
       tested(subject) {
         browserVersion = subject.browserVersion ?? browserVersion;
         commit = subject.commit ?? commit;
@@ -169,11 +187,16 @@ async function main() {
     console.error('A manual script needs a Person at a terminal.');
     return 2;
   }
+  const problem = script.problem?.();
+  if (problem) {
+    console.error(problem);
+    return 2;
+  }
   // The harness and its helpers read this. A Person cannot judge a headless browser.
   process.env.E2E_HEADLESS = '0';
   const { os } = currentPlatform();
   const wanted = evidenceChecks.get(script.item)?.os;
-  if (wanted && !os.startsWith(wanted)) console.log(`Note: the gate accepts this only from ${wanted}, not ${os}.`);
+  if (!fromSystem(os, wanted)) console.log(`Note: the gate accepts this only from ${wanted}, not ${os}.`);
   if (codeChanged('HEAD')) console.log('Note: the code differs from the last commit, so the gate will not accept this.');
 
   const terminal = createInterface({ input: process.stdin, output: process.stdout });
