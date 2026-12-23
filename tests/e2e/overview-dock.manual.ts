@@ -1,9 +1,10 @@
 import { createSpace, toolResult, waitFor } from './g1-tools.ts';
 import { openPage } from './g2-tools.ts';
-import { clickAt, focusWindow, hook, openOverview, overviewUrl, windows } from './g3-tools.ts';
+import { focusWindow, hook, openOverview } from './g3-tools.ts';
 import type { PersonPage } from './g3-tools.ts';
 import { withManualHarness } from './manual-script.ts';
 import type { ManualScript } from './manual-script.ts';
+import { letAgentDrive, showOverview } from './manual-tools.ts';
 import { dockOn } from './person.ts';
 
 const setTheme = (page: PersonPage, theme: 'light' | 'dark') => page.command('Emulation.setEmulatedMedia', {
@@ -37,7 +38,7 @@ export default {
     await withManualHarness(operator, {}, async (harness) => {
       const overview = await openOverview(harness);
       const url = `${harness.urls.main}/visuals.html`;
-      const { page, windowId, spaceId, readSpace } = await openPage(harness, 'Garden order', url);
+      const { page, windowId, spaceId } = await openPage(harness, 'Garden order', url);
       const review = await createSpace(harness, 0, 'Checkout review', `${harness.urls.main}/input.html`);
       const paused = await createSpace(harness, 0, 'Price comparison', `${harness.urls.main}/waits.html`);
       const failed = await createSpace(harness, 0, 'Stock check', `${harness.urls.main}/no-webgl.html`);
@@ -49,14 +50,8 @@ export default {
       await status('space_mark_error', failed.spaceId, { message: 'The shop shows no stock' });
       await dockOn(await harness.person.connectTab(paused.tabId)).click('Pause');
 
-      const showOverview = async () => {
-        const window = (await windows(harness)).find(({ tabs }) => tabs?.some((tab) => tab.url === overviewUrl(harness)));
-        if (window?.id === undefined) throw new Error('The Overview is closed');
-        await overview.command('Page.bringToFront');
-        await focusWindow(harness, window.id);
-      };
       await setTheme(overview, 'light');
-      await showOverview();
+      await showOverview(harness, overview);
       // The Person judges a picture that never comes.
       await waitFor(() => overview.evaluate<number>(`[...document.querySelectorAll(${JSON.stringify(hook('space-preview'))})]
         .filter((image) => image.checkVisibility()).length`), (count) => count === 4, 'Every card should show its page')
@@ -64,22 +59,15 @@ export default {
       await operator.check('Overview, light theme');
       await setTheme(overview, 'dark');
       await operator.check('Overview, dark theme');
-      await showOverview();
+      await showOverview(harness, overview);
       await operator.check('Overview focus by keyboard');
-      await showOverview();
+      await showOverview(harness, overview);
       await operator.check('Overview actions by keyboard');
-      await showOverview();
+      await showOverview(harness, overview);
       await operator.check('Card menu by keyboard');
 
-      // The Person may have left the Space paused, taken over or stopped, or the Dock tucked. The card works in every case.
-      const agentDrives = async () => {
-        const part = (name: string) => `${hook('space-card')}[data-space-id="${spaceId}"] ${hook(name)}`;
-        await clickAt(overview, hook('filter-all'));
-        const space = await readSpace();
-        if (space?.control === 'AGENT_PAUSED' || space?.userReason === 'takeover') await clickAt(overview, part('space-primary'));
-        else if (space?.control !== 'AGENT_CONTROL') await status('space_claim', spaceId, {});
-        await waitFor(readSpace, (value) => value?.control === 'AGENT_CONTROL', 'The Agent should drive');
-      };
+      // The Person may have left the Space paused, taken over or stopped.
+      const agentDrives = () => letAgentDrive(harness, { spaceId, windowId });
       await agentDrives();
       await setTheme(page, 'light');
       await focusWindow(harness, windowId);

@@ -4,7 +4,7 @@
 // network-row, network-detail, panel-pause, panel-resume, panel-take-over, panel-give-back,
 // panel-stop, recording-elapsed and stop-recording.
 import assert from 'node:assert/strict';
-import { globSync } from 'node:fs';
+import { globSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -78,6 +78,18 @@ test('shows the live Repro, Network and Console, copies Markdown and saves evide
     assert.match(repro ?? '', /Submit the order[\s\S]*200[\s\S]*Saves the order/);
     assert.match(repro ?? '', /\d+\s*ms/);
     assert.match(repro ?? '', /saved[\s\S]*true/);
+    await panel.command('Emulation.setDeviceMetricsOverride', { width: 360, height: 800, deviceScaleFactor: 1, mobile: false });
+    const broken = await panel.evaluate<string[]>(`[...document.querySelectorAll('#repro-report th')].filter((cell) => {
+      const range = document.createRange();
+      return cell.textContent.split(' ').some((word) => {
+        const start = cell.textContent.indexOf(word);
+        range.setStart(cell.firstChild, start);
+        range.setEnd(cell.firstChild, start + word.length);
+        return range.getClientRects().length > 1;
+      });
+    }).map((cell) => cell.textContent)`);
+    assert.deepEqual(broken, [], 'No word of a table heading should break in the width of a side panel');
+    await panel.command('Emulation.clearDeviceMetricsOverride');
 
     // Stub the clipboard at the browser boundary so the test works without a desktop clipboard.
     await panel.evaluate(`Object.defineProperty(navigator.clipboard, 'writeText', {
@@ -88,7 +100,8 @@ test('shows the live Repro, Network and Console, copies Markdown and saves evide
     await waitFor(() => panel.evaluate('globalThis.copiedReport ?? null'), (value) => value === markdown, 'Copy the full Markdown draft');
     await click('save-as-evidence');
     const reports = join(stateFolder(harness), 'reports');
-    const bundles = async () => globSync('*/report.md', { cwd: reports });
+    // An export creates the file first and then writes its text.
+    const bundles = async () => globSync('*/report.md', { cwd: reports }).filter((file) => statSync(join(reports, file)).size > 0);
     const [bundle] = await waitFor(bundles, (files) => files.length === 1, 'Save as evidence exports the report');
     assert.match(await readFile(join(reports, bundle), 'utf8'), /Panel checkout report/);
 

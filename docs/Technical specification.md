@@ -123,7 +123,7 @@ Performance work uses `Tracing` instead of `Profiler`. `browser_capabilities` re
 | `extension/` | `manifest.json`; `src/background/` (service worker and its modules: debugger, CDP policy, known methods, input permits and deadlines, frame input, panel hub, hand-off notice, recovery); `src/content/` (overlay, effects, frame input); `src/overview/`, `src/panel/` |
 | `scripts/` | build, release build, install, doctor, isolated Chrome, release verify and smoke, CDP protocol diff, CI helpers |
 | `test-site/`, `demo/shop/` | Local pages for tests; a demo shop with planted bugs |
-| `tests/unit/`, `tests/e2e/`, `tests/fixtures/` | Unit and end-to-end tests and their fixtures; 7 `*.manual.ts` scripts (demo video, visual check, Claude Code session, site) run by hand on macOS before releases |
+| `tests/unit/`, `tests/e2e/`, `tests/fixtures/` | Unit and end-to-end tests and their fixtures; 7 `*.manual.ts` scripts (demo video, visual check, Claude Code session, site) run by hand on macOS before releases, and `gnome-session.manual.ts`, run in a real GNOME Wayland session |
 | `bench/` | Benchmark: the quiz site, a scripted run (`bench/run.ts`) and a real-agent run (`bench/agent.ts`) |
 | `site/` | The product site |
 | `evidence/` | Results that `check:g6` reads, one JSON file per check |
@@ -816,7 +816,7 @@ The cURL keeps method, URL, body and only `content-type`, `accept`, `accept-lang
 
 | Action | Behaviour |
 | --- | --- |
-| `start` | `live` (default true) keeps the real agent cursor and labels in frames; `live: false` hides the cursor too and export draws a cursor and click rings from the timeline. While recording the dock, dot field and edge light are hidden (the shield still works); moving the mouse over the page shows the dock briefly with a REC mark; the toolbar icon shows REC. On hand-off the dock shows as usual. Auto-stop after `maxMinutes` (default 5, max 15) or 400 MB |
+| `start` | Hides the overlay, waits until the page has painted without it, starts the screencast, and returns once the first frame is there (at most 2 s): a recording begins with the page and never with the overlay. `live` (default true) keeps the real agent cursor and labels in frames; `live: false` hides the cursor too and export draws a cursor and click rings from the timeline. While recording the dock, dot field and edge light are hidden (the shield still works); moving the mouse over the page shows the dock briefly with a REC mark (a mouse at rest does not, also when the page changes under it); the toolbar icon shows REC. On hand-off the dock shows as usual. Auto-stop after `maxMinutes` (default 5, max 15) or 400 MB |
 | `stop` | Returns the recording id |
 | `status` | Frames and size so far |
 | `export` | `html` (default): `recording.html`, a player with the steps beside the video, a scrubber with step marks, speeds, a “skip idle time” switch (waits longer than `maxIdleMs`, default on), and a button that saves a WebM. Frames up to 60 MB are embedded (one file); above that the page reads `frames/` next to it. `mp4`/`gif`: frames rendered by the same player in a headless Chrome with a temporary profile, piped to ffmpeg. Without ffmpeg on PATH → `FFMPEG_MISSING` (never install it without asking the person) |
@@ -967,7 +967,7 @@ A closed Shadow DOM host shown as a popover in the top layer (re-raised when pag
 - **Agent label** from the raw agent name: contains “claude” → “Claude Code” (with “code”) or “Claude”, mark “C”; “codex”, “openai” or “gpt” → “Codex”, mark “Cx”; “gemini” → “Gemini”, mark “G”; otherwise the name without a trailing number, title-cased, with a sparkle mark. Neutral monograms only, no third-party logos.
 - Drag the grip on the left edge to move it; the position persists (validated dock preferences saved through a background message, never direct storage access). Dragged against the left or right edge it tucks into a small tab there; click the tab to bring it back. Never tucked while the agent waits for the person.
 - Buttons act only on trusted clicks. A press on the Dock does not move the focus, so the agent’s next key still goes to its field. While the agent drives or is paused, the person’s Tab and Shift+Tab lead into the Dock and through its buttons, then back to the page; the agent’s next key also returns the focus to its field. The agent’s keys never reach the Dock, and its own Tab passes the Dock by. The page does not see keys pressed in the Dock. A state change plays a short swap animation.
-- While recording: hidden; mouse over the page shows it briefly with a REC mark.
+- While recording: hidden; moving the mouse over the page shows it briefly with a REC mark. Only a new place on the screen counts: Chrome also sends `pointerover` to a mouse at rest.
 
 ### Spaces overview (`overview.html`)
 
@@ -1091,7 +1091,7 @@ Starts a separate browser process with its own profile under `~/.browser-pact/is
 
 ### GNOME focus guard (Linux Wayland)
 
-On GNOME’s mutter with its default `focus-new-windows 'smart'`, every new window takes the focus and Chrome cannot open one in the background. Before opening an unfocused Space window the extension sends `quiet` (1000 ms lease, expires after 1.5 s of waiting); the broker runs exactly `gsettings set org.gnome.desktop.wm.preferences focus-new-windows strict` for at most 3 s, then restores the person’s value (only if it is still `strict`). The value to restore is written first to `run/focus-guard.json` (0600) and repaired at the next broker start. Nothing in the request reaches the command line; agents cannot send `quiet`. If the value already is `strict`, nothing changes. Off with `{"gnomeFocusGuard": false}` in `settings.json`. On X11, Chrome itself activates the window on every press it delivers, so Spaces come forward on clicks; browser-pact activates the window just before each press there (otherwise the window manager can report the real pointer mid-press), and on Wayland it stops asking after two refusals.
+On GNOME’s mutter with its default `focus-new-windows 'smart'`, every new window takes the focus and Chrome cannot open one in the background. Before opening an unfocused Space window, new or restored, the extension sends `quiet` (1000 ms lease, expires after 1.5 s of waiting); the broker runs exactly `gsettings set org.gnome.desktop.wm.preferences focus-new-windows strict` for at most 3 s, then restores the person’s value (only if it is still `strict`). The value to restore is written first to `run/focus-guard.json` (0600) and repaired at the next broker start, also when the guard is off by then; if a restore fails, the next lease or broker start tries again. Nothing in the request reaches the command line; agents cannot send `quiet`. If the value already is `strict`, nothing changes. Off with `{"gnomeFocusGuard": false}` in `settings.json`. On X11, Chrome itself activates the window on every press it delivers, so Spaces come forward on clicks; browser-pact activates the window just before each press there (otherwise the window manager can report the real pointer mid-press), and on Wayland it stops asking after two refusals. The leases go on then; they stop only after two refused in a row.
 
 ### Auto-update
 
@@ -1129,7 +1129,7 @@ Tarball `manifest.json`: `{"name": "browser-pact", "version": "X.Y.Z", "protocol
 | `npm run typecheck` | `tsc` over everything |
 | `npm test` | Unit tests, `node --test tests/unit/*.test.ts`, under a minute |
 | `npm run test:e2e` | End-to-end tests, one at a time, in real Chrome |
-| `npm run manual -- NAME` | One manual script, `tests/e2e/NAME.manual.ts`, for a person at a terminal: sets up each scene, asks for a verdict on each point and writes `evidence/manual-NAME.json`. `demo-video` also writes `demo.mp4`, `demo.jpg` and `demo.vtt` in `site/` and needs ffmpeg; `claude-session` needs a Claude login and may cost money |
+| `npm run manual -- NAME` | One manual script, `tests/e2e/NAME.manual.ts`, for a person at a terminal: sets up each scene, asks for a verdict on each point and writes `evidence/manual-NAME.json`. `gnome-session` tries the focus guard, writes `evidence/gnome-session.json`, and runs only in a real GNOME Wayland session; it always gives the person’s setting back. `demo-video` also writes `demo.mp4`, `demo.jpg` and `demo.vtt` in `site/` and needs ffmpeg; `claude-session` needs a Claude login and may cost money |
 | `npm run install:host`, `npm run doctor`, `npm run mcp` | Install, diagnose, run the MCP server from the checkout |
 | `npm run test-site`, `npm run demo-shop` | Local test pages (127.0.0.1:8765) and demo shop (127.0.0.1:8790) |
 | `npm run benchmark` | The scripted benchmark; writes `evidence/benchmark-scripted.json` and fails when a target is missed by more than 20%. `-- --out DIR` writes elsewhere; `--short` with `--out` takes few samples, to try the command |
@@ -1169,7 +1169,7 @@ One file per module, pure where possible. `tests/areas.ts` names the test files 
 - **Install:** Layout and refusals.
 - **Doctor:** A next step for each failed check.
 - **Identity and isolated profile:** Extension ID, state folder, the plan for a second browser, and the end of one that does not become ready.
-- **Focus guard:** The GNOME setting is lent for a short time and given back.
+- **Focus guard:** The GNOME setting is lent for a short time and given back, also when a command fails, the Broker crashes, or the script for a real session is killed.
 - **Release workflow:** Reproducible build, licence notices, steps of the tag workflow.
 - **Version equality:** One version everywhere in a release.
 - **MCP log:** One line per call, without arguments or results.
@@ -1201,7 +1201,7 @@ The harness launches the installed Chrome with a temporary profile (never the pe
 | Recovery | Spaces restored after service worker restart, extension reload and Chrome restart; reclaim proofs |
 | Emulation and screenshots | Device emulation lift and re-apply, HiDPI capture scale, screenshot settle, preview capture |
 | Release | A built release installs, starts and reports ready; a stand-in for Claude Code works through it, and the person's own files stay the same however the session script ends |
-| Platform | GNOME focus guard (needs a Wayland session), other extensions’ frames removed |
+| Platform | GNOME focus guard (needs a Wayland session): new and restored Spaces, a killed Broker, the guard turned off; other extensions’ frames removed |
 | Product site | Phone and desktop width, both themes, contrast, keyboard, reduced motion, the sample Dock, the video; no request to another host |
 | Test tools | The harness, both benchmark runners |
 

@@ -12,7 +12,9 @@ export function createFocusClient() {
   let send: Send | undefined;
   let guard = false;
   let display: 'x11' | 'wayland' | 'other' = 'other';
-  let refusals = 0;
+  // Counted apart: a compositor that refuses the focus says nothing about the leases.
+  let refusedLeases = 0;
+  let refusedActivations = 0;
   let nextId = 0;
   const waiting = new Map<number, (ok: boolean) => void>();
 
@@ -21,7 +23,8 @@ export function createFocusClient() {
       guard = features.focusGuard;
       display = features.display ?? 'other';
       send = link;
-      refusals = 0;
+      refusedLeases = 0;
+      refusedActivations = 0;
     },
     quietDone(id: number, ok: boolean) {
       waiting.get(id)?.(ok);
@@ -32,7 +35,7 @@ export function createFocusClient() {
     },
     /** Resolves when the window may open; a refused or slow lease only means focus may be taken. */
     async quietBeforeWindow() {
-      if (!guard || !send || refusals >= MAX_REFUSALS) return;
+      if (!guard || !send || refusedLeases >= MAX_REFUSALS) return;
       const id = ++nextId;
       const ok = await new Promise<boolean>((resolve) => {
         const timer = setTimeout(() => resolve(false), WAIT_MS + 500);
@@ -40,12 +43,14 @@ export function createFocusClient() {
         send!({ t: 'quiet', id, ms: LEASE_MS, expires: Date.now() + WAIT_MS });
       });
       waiting.delete(id);
-      if (!ok) refusals += 1;
+      if (ok) refusedLeases = 0;
+      // Windows that open together wait for one another. That is no reason to stop asking.
+      else if (!waiting.size) refusedLeases += 1;
     },
     async activateBeforePress(windowId: number) {
-      if (display === 'other' || (display === 'wayland' && refusals >= MAX_REFUSALS)) return;
+      if (display === 'other' || (display === 'wayland' && refusedActivations >= MAX_REFUSALS)) return;
       const active = await chrome.windows.update(windowId, { focused: true }).catch(() => undefined);
-      if (display === 'wayland' && !active?.focused) refusals += 1;
+      if (display === 'wayland' && !active?.focused) refusedActivations += 1;
     },
   };
 }

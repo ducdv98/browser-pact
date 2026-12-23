@@ -27,8 +27,8 @@ const unquote = (output: string) => output.trim().replace(/^'(.*)'$/, '$1');
 // ever run is gsettings with fixed arguments; nothing from a request reaches the command line.
 export function createFocusGuard(options: FocusGuardOptions) {
   const record = join(options.home, 'run/focus-guard.json');
-  const available = options.enabled && options.platform === 'linux' &&
-    options.env.XDG_SESSION_TYPE === 'wayland' && /GNOME/i.test(options.env.XDG_CURRENT_DESKTOP ?? '');
+  const onGnome = options.platform === 'linux' && /GNOME/i.test(options.env.XDG_CURRENT_DESKTOP ?? '');
+  const available = options.enabled && onGnome && options.env.XDG_SESSION_TYPE === 'wayland';
   const read = async () => unquote(await options.run('gsettings', ['get', SCHEMA, KEY]));
   const write = (value: string) => options.run('gsettings', ['set', SCHEMA, KEY, value]);
 
@@ -36,10 +36,21 @@ export function createFocusGuard(options: FocusGuardOptions) {
   let ending: Promise<void> | undefined;
   let acquiring = false;
   const waiters = new Set<() => void>();
+  const wakeAll = () => { for (const wake of [...waiters]) wake(); };
+
+  /** The value that a change which was never undone replaced. */
+  function recorded() {
+    try {
+      const { original } = JSON.parse(readFileSync(record, 'utf8')) as { original?: unknown };
+      return typeof original === 'string' ? original : undefined;
+    } catch {
+      return undefined;
+    }
+  }
 
   // Restores the Person's value only while the setting is still `strict`.
   async function restore(original: string | undefined) {
-    // The record stays when the write fails, so the next Broker start repairs it.
+    // The record stays when the write fails, so the next lease or Broker start repairs it.
     if (original !== undefined && await read() === 'strict') await write(original);
     rmSync(record, { force: true });
   }
@@ -51,20 +62,26 @@ export function createFocusGuard(options: FocusGuardOptions) {
     lease = undefined;
     ending = restore(current.original).catch(() => {}).finally(() => {
       ending = undefined;
-      for (const wake of [...waiters]) wake();
+      wakeAll();
     });
     return ending;
   }
 
   async function acquire(id: number, ms: number) {
-    const original = await read();
-    let changed: string | undefined;
-    if (original !== 'strict') {
+    let original: string | undefined = await read();
+    if (original === 'strict') {
+      original = recorded();
+    } else {
       writeFileSync(record, JSON.stringify({ original }), { mode: 0o600 });
-      await write('strict');
-      changed = original;
+      try {
+        await write('strict');
+      } catch (error) {
+        // The command can fail after the setting has changed.
+        await restore(original);
+        throw error;
+      }
     }
-    lease = { id, original: changed, timer: setTimeout(() => void end(), Math.min(ms, MAX_LEASE_MS)) };
+    lease = { id, original, timer: setTimeout(() => void end(), Math.min(ms, MAX_LEASE_MS)) };
     return true;
   }
 
@@ -74,13 +91,15 @@ export function createFocusGuard(options: FocusGuardOptions) {
       if (!available) return false;
       if (request.expires !== undefined && request.expires <= options.now()) return false;
       if (!(request.ms > 0)) return false;
-      if (lease || ending || acquiring) {
+      const deadline = options.now() + WAIT_MS;
+      // Several requests can wait, and only one of them gets the next turn.
+      while (lease || ending || acquiring) {
         const woke = await new Promise<boolean>((resolve) => {
-          const timer = setTimeout(() => { waiters.delete(wake); resolve(false); }, WAIT_MS);
+          const timer = setTimeout(() => { waiters.delete(wake); resolve(false); }, deadline - options.now());
           const wake = () => { clearTimeout(timer); waiters.delete(wake); resolve(true); };
           waiters.add(wake);
         });
-        if (!woke || lease || acquiring) return false;
+        if (!woke) return false;
       }
       acquiring = true;
       try {
@@ -89,20 +108,15 @@ export function createFocusGuard(options: FocusGuardOptions) {
         return false;
       } finally {
         acquiring = false;
+        if (!lease) wakeAll();
       }
     },
     async release(id: number) {
       if (lease?.id === id) await end();
     },
-    // Undoes a change a crashed Broker left behind.
+    // Undoes a change a crashed Broker left behind, also when the guard has been turned off since then.
     async repair() {
-      if (!available) return;
-      try {
-        const { original } = JSON.parse(readFileSync(record, 'utf8')) as { original?: unknown };
-        await restore(typeof original === 'string' ? original : undefined);
-      } catch {
-        rmSync(record, { force: true });
-      }
+      if (onGnome) await restore(recorded()).catch(() => {});
     },
     async close() {
       const finished = end();
