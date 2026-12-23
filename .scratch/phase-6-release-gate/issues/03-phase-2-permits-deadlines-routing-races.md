@@ -28,6 +28,14 @@
 
 The unused claim map was only removed, so it has no test. Two small fixes from review have none either, because they need an answer between the worker and the page to get lost: a permit whose acknowledgement never came is revoked, and a silent document of the press is noticed also when the other document reports.
 
+**Three tests that failed on the way, and why:**
+
+- `take-over` "cleanup after Take over does not open the input gate of the next action" failed on this branch and on the commit before it. The drawing of the agent field without WebGL (ticket 24) was the cause: a move took 167 to 203 ms, and 24 to 33 ms with the drawing off, so 40 moves did not fit in the 5 s of the test. The gate opened and closed in the right order each time. With the drawing on it passed 1 of 5 runs, with it off 5 of 5.
+- `input-deadline` "a late step that the deadline leaves no time to send again still counts as dispatched": the step alone takes 1.6 s of the 2 s that the test waits for a reply, and the debugger was attached in the same 2 s. The debugger is now attached before.
+- `input-deadline` "an action that ends right after its native drop does not leave the button held" had two causes. With the drawing on, the drag could miss its 1.5 s deadline, so the card did not drop. With it off, the test still failed 3 of 5 times: it read the page's `:active`, which Chrome clears at the end of a drag and may not set again. The test now looks at what was sent to Chrome. The button was released in all 6 runs that were traced.
+
+After ticket 24 was merged, each of the three passed 12 of 12 runs, three files at a time, at a load of 6 to 10.
+
 **The defects left by ticket 01:**
 
 - A mouse press that Chrome never answers now gives `INPUT_INTERRUPTED` with the dispatched count. The queue still ends the action 3 s after its deadline. The MCP server also gave up on a batch that waited in the queue, or behind a Pause, and said `TIMEOUT` while the input could still go out later. It now waits for the queue as it does for other commands.
