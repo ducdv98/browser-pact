@@ -1,12 +1,11 @@
-import { chmod, mkdir, open as openFile, stat } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, resolve as resolvePath } from 'node:path';
+import { lstat } from 'node:fs/promises';
+import { isAbsolute, resolve as resolvePath } from 'node:path';
 import type { z } from 'zod';
-import { resolveStateFolder } from '../shared/identity.ts';
 import type { JsonObject } from '../shared/protocol.ts';
 import { fail } from './engine.ts';
 import type { Engine } from './engine.ts';
 import { checkHostPath } from './evaluation-file.ts';
+import { saveCapture, saveHostFile } from './host-file.ts';
 import { tools } from './tool-schemas.ts';
 
 type Register = <Schema extends z.ZodType>(
@@ -20,12 +19,6 @@ function definition<Name extends (typeof tools)[number]['name']>(name: Name) {
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const DEFAULT_CATEGORIES = 'devtools.timeline,v8.execute,blink.user_timing,loading';
 
-async function writePrivate(path: string, data: string | Buffer, overwrite: boolean) {
-  await mkdir(dirname(path), { recursive: true });
-  const handle = await openFile(path, overwrite ? 'w' : 'wx', 0o600);
-  try { await handle.chmod(0o600); await handle.writeFile(data); } finally { await handle.close(); }
-}
-
 export function registerAdvanced(handle: Register, engine: Engine) {
   handle(definition('browser_trace'), async ({ tabId, action, categories, path, overwrite }) => {
     const state = await engine.ensureTab(tabId);
@@ -37,15 +30,13 @@ export function registerAdvanced(handle: Register, engine: Engine) {
       return { tracing: true, categories: categories ?? DEFAULT_CATEGORIES };
     }
     if (!state.tracing) fail('BAD_REQUEST', 'No trace is running on this tab.');
-    const captures = join(resolveStateFolder(homedir(), process.env), 'captures');
-    const stamp = `${Date.now()}`;
-    let target = join(captures, `trace-${stamp}.json`);
+    let target: string | undefined;
     if (path !== undefined) {
       if (!isAbsolute(path)) fail('BAD_REQUEST', 'Pass an absolute path.');
       target = resolvePath(path);
-      await checkHostPath(target, 'write');
+      const place = await checkHostPath(target, 'write');
       // An existing file is refused before the trace ends, so the trace keeps running for a retry.
-      if (!overwrite && await stat(target).then(() => true, () => false)) {
+      if (!overwrite && await lstat(place).then(() => true, () => false)) {
         fail('BAD_REQUEST', `${target} already exists. Pass overwrite: true or another path; the trace is still running.`);
       }
     }
@@ -73,17 +64,20 @@ export function registerAdvanced(handle: Register, engine: Engine) {
       longest: [...byName].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([name, micros]) => ({ name, ms: Math.round(micros / 100) / 10 })),
       metrics: Object.fromEntries(metrics.metrics.map(({ name, value }) => [name, value])),
     };
-    let savedTo = target;
+    const capture = () => saveCapture(`trace-${Date.now()}.json`, json);
+    let savedTo: string;
     let warning: string | undefined;
-    try {
-      await writePrivate(target, json, overwrite ?? false);
-    } catch {
-      savedTo = join(captures, `trace-${stamp}.json`);
-      warning = `Could not save to ${target}; the trace was saved in the captures folder instead.`;
-      await mkdir(captures, { recursive: true, mode: 0o700 });
-      await writePrivate(savedTo, json, true);
+    if (target === undefined) {
+      savedTo = await capture();
+    } else {
+      try {
+        await saveHostFile(target, json, overwrite);
+        savedTo = target;
+      } catch {
+        savedTo = await capture();
+        warning = `Could not save to ${target}; the trace was saved in the captures folder instead.`;
+      }
     }
-    await chmod(savedTo, 0o600).catch(() => undefined);
     return { savedTo, bytes: Buffer.byteLength(json), summary: summary as unknown as JsonObject, ...(warning ? { warning } : {}) };
   });
 

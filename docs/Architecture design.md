@@ -24,7 +24,7 @@ Read the diagram top down for an agent command and bottom up for an action by th
 | Script runner | `mcp/run.ts`, `mcp/run-worker.ts` | `browser_run`: child Node process under the permission model, JSON lines over stdout, hard-stop kill |
 | Reports | `mcp/report.ts` | Report steps, request grouping, notes, Markdown/JSON/PNG export, cURL |
 | Recordings | `mcp/recorder.ts`, `mcp/recording-player.html` | Screencast frames, retention, HTML player export, ffmpeg MP4/GIF via headless Chrome |
-| Guards | `mcp/path-guard.ts`, `mcp/redact.ts`, `shared/local-url.ts` | Host file rules, credential masking, local-URL detection |
+| Guards | `mcp/path-guard.ts`, `mcp/host-file.ts`, `mcp/redact.ts`, `shared/local-url.ts` | Host file rules, saves within them, credential masking, local-URL detection |
 | Helpers | `mcp/keys.ts`, `mcp/snapshot.ts`, `mcp/input-error.ts`, `mcp/navigation-error.ts`, `mcp/update-notice.ts` | Key chords, snapshot formatting, error wording |
 | Broker client | `mcp/broker-client.ts` | Socket connect, hello with token, agent key, reconnect secret, request ids, events, reconnect |
 | Broker | `broker/broker.ts`, `native-io.ts`, `paths.ts`, `browser.ts` | Native messaging host: length-prefixed stdio to the extension, token-authenticated unix socket to MCP servers, agent-key stamping, proofs |

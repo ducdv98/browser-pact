@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { checkHostPath } from '../../mcp/evaluation-file.ts';
+import { saveHostFile } from '../../mcp/host-file.ts';
 import { releaseDirectory } from './g5-fixtures.ts';
 
 function setEnv(t: TestContext, name: string, value: string | undefined) {
@@ -108,6 +109,132 @@ test('a symlink gets the rules of the place it leads to', async (t) => {
   // The system follows a link before it applies "..".
   writeFileSync(join(home, '.netrc'), 'fixture');
   await refused(`${outside}/folder/../.netrc`, 'read');
+});
+
+test('a link is followed to a place that does not exist yet', async (t) => {
+  const { home, outside } = fixture(t, ['.ssh', 'work/.git', 'Documents']);
+  const links = {
+    file: join(home, '.ssh/planted'),
+    chain: join(outside, 'file'),
+    relative: '../home/.ssh/planted',
+    dotted: join(home, 'Documents/../.ssh/planted'),
+    'missing-folder': join(home, '.config/app'),
+    repository: join(home, 'work/.git'),
+    environment: join(home, 'work/.envrc'),
+    state: join(home, '.browser-pact/token'),
+  };
+  for (const [name, target] of Object.entries(links)) symlinkSync(target, join(outside, name));
+  for (const name of ['file', 'chain', 'relative', 'dotted', 'missing-folder', 'state']) {
+    for (const mode of ['read', 'write'] as const) await refused(join(outside, name), mode);
+  }
+  for (const path of ['missing-folder/new', 'missing-folder/a/b/new', 'repository/hooks/new/file', 'environment']) {
+    await refused(join(outside, path), 'write');
+  }
+  // A link in a parent folder, and one that is only reached through a missing name.
+  await refused(`${outside}/missing-folder/../other`, 'write');
+  symlinkSync(outside, join(home, 'Documents/elsewhere'));
+  await refused(join(home, 'Documents/elsewhere/file'), 'write');
+  // An ordinary place is still allowed, and the answer names it without the link.
+  symlinkSync(join(home, 'Documents/new'), join(outside, 'ordinary'));
+  assert.equal(await checkHostPath(join(outside, 'ordinary/cart.txt'), 'write'), join(home, 'Documents/new/cart.txt'));
+  // Links that lead to each other lead nowhere.
+  symlinkSync(join(outside, 'loop-b'), join(outside, 'loop-a'));
+  symlinkSync(join(outside, 'loop-a'), join(outside, 'loop-b'));
+  await refused(join(outside, 'loop-a/file'), 'write');
+});
+
+test('a folder that contains the home or the state folder cannot be read as a whole', async (t) => {
+  const { home, outside } = fixture(t, ['Documents', '.config/app']);
+  symlinkSync(home, join(outside, 'home'));
+  symlinkSync(dirname(home), join(outside, 'parent'));
+  process.env.BROWSER_PACT_HOME = join(outside, 'work/state');
+  mkdirSync(process.env.BROWSER_PACT_HOME, { recursive: true });
+  mkdirSync(join(outside, 'plain'));
+  for (const allowPaths of [undefined, home]) {
+    if (allowPaths) process.env.BROWSER_PACT_ALLOW_PATHS = allowPaths;
+    for (const path of [home, `${home}/`, dirname(home), '/', outside, join(outside, 'work'), join(outside, 'home'), join(outside, 'parent')]) {
+      await refused(path, 'read');
+    }
+  }
+  await allowed(join(home, 'Documents'), 'read');
+  await allowed(join(outside, 'plain'), 'read');
+  // Saving a report into the home folder writes only its own files.
+  await allowed(home, 'write');
+});
+
+test('a save makes missing folders and private files, and replaces a file only when asked', async (t) => {
+  const { home, outside } = fixture(t, ['Documents']);
+  symlinkSync(join(home, 'Documents/new'), join(outside, 'link'));
+  await saveHostFile(join(outside, 'link/a/cart.txt'), 'first');
+  const saved = join(home, 'Documents/new/a/cart.txt');
+  assert.equal(readFileSync(saved, 'utf8'), 'first');
+  assert.equal(statSync(saved).mode & 0o777, 0o600);
+  assert.equal(statSync(dirname(saved)).mode & 0o777, 0o700);
+  await assert.rejects(saveHostFile(saved, 'second'), { code: 'EEXIST' });
+  assert.equal(readFileSync(saved, 'utf8'), 'first');
+  writeFileSync(join(outside, 'source'), 'copy');
+  await saveHostFile(saved, { file: join(outside, 'source') }, true);
+  assert.equal(readFileSync(saved, 'utf8'), 'copy');
+  await assert.rejects(saveHostFile(join(outside, 'not-made'), { file: join(outside, 'no-source') }), { code: 'ENOENT' });
+  assert.equal(existsSync(join(outside, 'not-made')), false);
+});
+
+test('a save never writes through a link or a second name to a protected file', async (t) => {
+  const { home, outside } = fixture(t, ['.ssh']);
+  symlinkSync(join(home, '.ssh/planted'), join(outside, 'dangling'));
+  symlinkSync(join(home, '.ssh'), join(outside, 'folder'));
+  for (const path of ['dangling', 'folder/new', 'folder/missing/new']) {
+    await assert.rejects(saveHostFile(join(outside, path), 'planted', true), { code: 'BAD_REQUEST' });
+  }
+  assert.deepEqual(readdirSync(join(home, '.ssh')), []);
+  writeFileSync(join(home, '.ssh/key'), 'fixture');
+  linkSync(join(home, '.ssh/key'), join(outside, 'second-name'));
+  await assert.rejects(saveHostFile(join(outside, 'second-name'), 'planted', true), { code: 'BAD_REQUEST' });
+  assert.equal(readFileSync(join(home, '.ssh/key'), 'utf8'), 'fixture');
+});
+
+test('a folder or file that is swapped for a link during a save does not lead it into a protected folder', async (t) => {
+  const { home, outside } = fixture(t, ['.ssh']);
+  const parent = join(outside, 'parent');
+  const spare = join(outside, 'spare');
+  const file = join(outside, 'file');
+  let saving = true;
+  let swaps = 0;
+  // A save can make the folder again between two steps, so a step may find its name taken.
+  const attempt = (step: () => void) => {
+    try { step(); } catch (error) { assert.match(String((error as NodeJS.ErrnoException).code), /^(EEXIST|ENOENT|ELOOP)$/); }
+  };
+  const swapping = (async () => {
+    while (saving) {
+      attempt(() => mkdirSync(parent));
+      attempt(() => writeFileSync(file, 'plain', { flag: 'wx' }));
+      await new Promise(setImmediate);
+      swaps++;
+      attempt(() => renameSync(parent, `${spare}-${swaps}`));
+      attempt(() => symlinkSync(join(home, '.ssh'), parent));
+      attempt(() => renameSync(file, `${file}-${swaps}`));
+      attempt(() => symlinkSync(join(home, '.ssh/planted'), file));
+      await new Promise(setImmediate);
+      attempt(() => renameSync(parent, `${spare}-link-${swaps}`));
+      attempt(() => renameSync(file, `${file}-link-${swaps}`));
+    }
+  })();
+  let saved = 0;
+  try {
+    for (let round = 0; round < 100; round++) {
+      const results = await Promise.allSettled([
+        saveHostFile(join(parent, `new-${round}`), 'planted'),
+        saveHostFile(join(parent, `folder-${round}/new`), 'planted'),
+        saveHostFile(file, 'planted', true),
+      ]);
+      saved += results.filter(({ status }) => status === 'fulfilled').length;
+    }
+  } finally {
+    saving = false;
+    await swapping;
+  }
+  assert.ok(swaps > 10 && saved > 0, `${swaps} swaps, ${saved} saves`);
+  assert.deepEqual(readdirSync(join(home, '.ssh')), []);
 });
 
 test('a protected folder is known by its identity when its path says nothing', async (t) => {
