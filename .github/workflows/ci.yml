@@ -132,7 +132,13 @@ jobs:
               | sudo tee /etc/apt/sources.list.d/brave-browser-release.list >/dev/null
             packages+=(brave-browser)
           fi
-          sudo apt-get update
+          # A runner's nearest mirror can be so slow that the download takes most of the job's time limit.
+          for attempt in 1 2 3; do
+            if sudo timeout 90 apt-get update \
+              && sudo timeout 90 apt-get install -y --download-only --no-install-recommends "${packages[@]}"; then break; fi
+            echo "::notice::The package download failed or took over 90 s (attempt $attempt)"
+            sudo grep -rl azure.archive.ubuntu.com /etc/apt | sudo xargs -r sed -i 's/azure\.archive\.ubuntu\.com/archive.ubuntu.com/g' || true
+          done
           sudo apt-get install -y --no-install-recommends "${packages[@]}"
       - name: Install ffmpeg on macOS
         if: runner.os == 'macOS'

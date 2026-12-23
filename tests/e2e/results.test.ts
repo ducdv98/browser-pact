@@ -269,3 +269,74 @@ test('console and raw event logs preserve order, exception stacks and sequence f
     assert.doesNotMatch(JSON.stringify(await call('network')), /missing-console-resource/);
   });
 });
+
+test('network results, events and raw browser commands mask credentials in every body encoding', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, action } = await openPage(harness, 'Masked bodies', `${harness.urls.main}/results.html`);
+    await action('network');
+    const binary = [0x89, 0x50, 0x4e, 0x47, 0, 1, 2, 0xff];
+    await page.evaluate(`(async () => {
+      const send = async (name, type, body, headers = {}) => {
+        const response = await fetch('/echo?' + new URLSearchParams({ name, type }), { method: 'POST', body, headers });
+        await response.arrayBuffer();
+      };
+      const json = JSON.stringify({ item: 'kettle', password: 'leak-json' });
+      const form = new FormData();
+      form.set('item', 'kettle');
+      form.set('password', 'leak-multipart');
+      form.set('details', JSON.stringify({ apiKey: 'leak-nested' }));
+      form.set('photo', new File([new Uint8Array(${JSON.stringify(binary)})], 'photo.png', { type: 'image/png' }));
+      form.set('token', 'leak-after-file');
+      await send('multipart', 'application/octet-stream', form);
+      await send('json', 'application/octet-stream', json);
+      await send('form', 'application/octet-stream', new URLSearchParams({ item: 'kettle', password: 'leak-form' }));
+      await send('latin1', 'application/octet-stream', Uint8Array.from('{"item":"kettle caf\\xe9","password":"leak-latin"}', (c) => c.charCodeAt(0)));
+      await send('utf16', 'application/octet-stream', new Uint8Array(Uint16Array.from('\\ufeff{"item":"kettle","password":"leak-utf16"}', (c) => c.charCodeAt(0)).buffer));
+      await send('lines', 'application/x-ndjson', json + '\\n' + json + '\\n');
+      await send('cut', 'application/json', json.slice(0, -4));
+      await send('binary', 'application/octet-stream', new Uint8Array(${JSON.stringify(binary)}));
+      await new Promise((resolve) => {
+        const socket = new WebSocket('ws://' + location.host + '/socket?token=leak-socket');
+        socket.onclose = resolve;
+      });
+    })()`);
+
+    // Everything the Agent could read: the text itself, and each base64 string decoded.
+    const readable = (value: unknown) => {
+      const text = JSON.stringify(value) ?? '';
+      const decoded = [...text.matchAll(/"([A-Za-z0-9+/]{8,}={0,2})"/g)].map(([, data]) => Buffer.from(data, 'base64'));
+      return [text, ...decoded.flatMap((data) => [data.toString('latin1'), data.toString('utf16le')])].join('\n');
+    };
+    type Body = { body: string; base64Encoded: boolean };
+    const { requests } = await action<{ requests: { requestId: string; url: string }[] }>('network', { urlIncludes: '/echo' });
+    assert.equal(requests.length, 8);
+    const problems: string[] = [];
+    for (const { requestId, url } of requests) {
+      const name = new URL(url).searchParams.get('name')!;
+      const detail = await action<{ postData?: string; body: Body }>('network', { action: 'get', requestId });
+      const raw = await action<Body>('cdp', { method: 'Network.getResponseBody', params: { requestId } });
+      const post = await action<{ postData: string }>('cdp', { method: 'Network.getRequestPostData', params: { requestId } });
+      if (name === 'binary') {
+        for (const { body, base64Encoded } of [detail.body, raw]) {
+          assert.equal(base64Encoded, true);
+          assert.deepEqual([...Buffer.from(body, 'base64')], binary);
+        }
+        continue;
+      }
+      if (name === 'multipart') {
+        assert.equal(detail.body.base64Encoded, true);
+        assert.ok(Buffer.from(detail.body.body, 'base64').includes(Buffer.from(binary)), 'The file in the form stays intact');
+      }
+      for (const [source, value] of Object.entries({ postData: detail.postData, body: detail.body, raw, post })) {
+        if (/leak-/.test(readable(value))) problems.push(`${name} ${source}`);
+      }
+      assert.match(readable(detail.body), /kettle/, name);
+    }
+    const { events } = await action<{ events: { method: string }[] }>('events', { methodPrefix: 'Network.', limit: 500 });
+    assert.ok(events.some(({ method }) => method === 'Network.webSocketCreated'));
+    for (const event of events) {
+      for (const [leak] of readable(event).matchAll(/leak-\w+/g)) problems.push(`${event.method} ${leak}`);
+    }
+    assert.deepEqual(problems, []);
+  });
+});

@@ -77,6 +77,9 @@ function fixture() {
       if (op === 'cdp') {
         const { method } = args as OperationArgs['cdp'];
         if (method === 'Browser.getVersion') return { product: 'Chrome/158.0' };
+        if (method === 'Network.getRequestPostData') {
+          return { postData: Buffer.from('{"city":"Orl\xe9ans","token":"body-secret"}', 'latin1').toString('base64'), base64Encoded: true };
+        }
         if (method === 'Network.getResponseBody') {
           responseAttempts++;
           if (failBodyRead) throw new Error('Body still unavailable');
@@ -101,6 +104,19 @@ function fixture() {
     copyClick: () => events.emit('event', { type: 'panel-report-copy', tabId: 1, requestId: 'test' }),
   };
 }
+
+test('a request body that Chrome gives as base64 is left out of the report', async () => {
+  const { handle, cdp } = fixture();
+  await handle({ action: 'start', title: 'Save address' });
+  await handle({ action: 'step', step: 'Save' });
+  cdp('Network.requestWillBeSent', { requestId: 'save', type: 'Fetch', request: { method: 'POST', url: 'https://shop.test/save', hasPostData: true } });
+  cdp('Network.responseReceived', { requestId: 'save', type: 'Fetch', response: { status: 200, headers: {}, mimeType: 'application/json' } });
+  cdp('Network.loadingFinished', { requestId: 'save' });
+  await handle({ action: 'note', requestId: 'save', note: 'Saves the address' });
+  const { report } = await handle({ action: 'get' }) as ReturnType<ReturnType<typeof createReport>['render']>;
+  assert.match(report.steps[0].keyRequests[0].responseBody!, /saved/);
+  assert.equal(report.steps[0].keyRequests[0].postData, undefined);
+});
 
 test('request completion republishes a closed step and later notes retry a failed body read', async () => {
   const { handle, cdp, panel, failBody, responseAttempts, recordingTimeline } = fixture();

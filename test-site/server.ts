@@ -66,6 +66,10 @@ export async function startTestSite(env = process.env) {
       const resource = resources.get(path);
       if (page) {
         response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(page);
+      } else if (path === '/echo') {
+        const type = new URL(request.url!, 'http://fixture').searchParams.get('type');
+        response.writeHead(200, type ? { 'Content-Type': type } : {});
+        request.pipe(response);
       } else if (path === '/auth-challenge') {
         response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Input lab"' }).end('Authentication required');
       } else if (resource) {

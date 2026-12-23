@@ -30,6 +30,8 @@ Run `npm run install:host -- --browser <chrome|brave|edge|chromium>` using the P
 
 The browser cannot load the extension for you. Tell the Person to open `chrome://extensions`, turn on Developer mode, choose Load unpacked, and pick the extension folder the installer printed. Wait for them to say it is done.
 
+Tell them too that Developer mode must stay on. The browser can disable an extension loaded this way when Developer mode is off, also after an update.
+
 ## 5. Register the MCP server
 
 The installer wrote `.mcp.json` in this folder. To use browser-pact from any folder, run the `claude mcp add --scope user browser-pact -- ...` command the installer printed (ask the Person first, since it changes their user configuration).
@@ -44,4 +46,4 @@ Ask the Person to restart their agent client so the new MCP server loads. Setup 
 
 ## Removing it
 
-`npm run install:host -- --uninstall --browser <browser>` removes what the installer made and the native host registration. It keeps logs, reports, recordings, captures and settings, and never touches the browser profile.
+`npm run install:host -- --uninstall --browser <browser>` removes what the installer made and the native host registration. It keeps logs, reports, recordings, captures, settings and isolated profiles, and never touches the browser profile.

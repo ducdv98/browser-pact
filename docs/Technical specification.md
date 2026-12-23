@@ -126,6 +126,7 @@ Performance work uses `Tracing` instead of `Profiler`. `browser_capabilities` re
 | `tests/unit/`, `tests/e2e/`, `tests/fixtures/` | Unit and end-to-end tests and their fixtures; 7 `*.manual.ts` scripts (demo video, visual check, Claude Code session, site) run by hand on macOS before releases |
 | `bench/` | Benchmark: the quiz site, a scripted run (`bench/run.ts`) and a real-agent run (`bench/agent.ts`) |
 | `site/` | The product site |
+| `evidence/` | Results that `check:g6` reads, one JSON file per check |
 
 ## Wire protocols
 
@@ -1110,7 +1111,7 @@ A release is published by pushing tag `vX.Y.Z` equal to the version in `package.
 | verify | `contents: read` | `verify-release.mjs` checks both exactly as the updater will; `smoke-release.mjs` unpacks, registers its broker for a throwaway profile, loads its extension in headless Chrome and waits until the extension reports ready |
 | publish | `contents: write` | `gh release create` with both files |
 
-Tarball `manifest.json`: `{"name": "browser-pact", "version": "X.Y.Z", "protocol": {"min": N, "max": N}, "files": {"<path>": "<sha256 hex>", ...}}`, listing every other file. Required: `broker.mjs`, `mcp/server.mjs`, `mcp/run-worker.mjs`, `extension/manifest.json` (same version).
+Tarball `manifest.json`: `{"name": "browser-pact", "version": "X.Y.Z", "protocol": {"min": N, "max": N}, "files": {"<path>": "<sha256 hex>", ...}}`, listing every other file. Required: `broker.mjs`, `mcp/server.mjs`, `mcp/run-worker.mjs`, `extension/manifest.json` (same version). The tarball also holds the `LICENSE` file and `THIRD-PARTY-NOTICES.txt`: the licence texts of every library whose code the bundler put into a bundle. The build fails if such a library has no licence text or a licence that is not on the allowed list in `scripts/licence-notices.ts`.
 
 ## Build, testing and acceptance
 
@@ -1125,6 +1126,7 @@ Tarball `manifest.json`: `{"name": "browser-pact", "version": "X.Y.Z", "protocol
 | `npm run test:e2e` | End-to-end tests, one at a time, in real Chrome |
 | `npm run install:host`, `npm run doctor`, `npm run mcp` | Install, diagnose, run the MCP server from the checkout |
 | `npm run test-site`, `npm run demo-shop` | Local test pages (127.0.0.1:8765) and demo shop (127.0.0.1:8790) |
+| `npm run benchmark` | The scripted benchmark; writes `evidence/benchmark-scripted.json` and fails when a target is missed by more than 20%. `-- --out DIR` writes elsewhere; `--short` with `--out` takes few samples, to try the command |
 | `scripts/cdp-protocol-diff.mjs --history` | Regenerates the known CDP methods list from the protocol files of every Chrome version from 125 to the pinned one |
 
 `package.json`: `"type": "module"`, `"private": true`, licence MIT, `engines.node` `^24.15.0 || >=26`. Runtime dependencies: `@modelcontextprotocol/sdk`, `zod`, `@sigstore/verify`, `@sigstore/bundle`, `@sigstore/protobuf-specs`. Dev: `typescript`, `esbuild`, `@types/chrome`, `@types/node`.

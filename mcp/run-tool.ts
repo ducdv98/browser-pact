@@ -134,9 +134,9 @@ export function createRunHandler(engine: Engine, invoke: Invoke, hooks: RunToolO
         : await pageSnapshot(tabId, space.spaceId, snapshotScope);
       if (result.error && isRunStop(result.error.code)) {
         const { code, message } = result.error;
-        return new Blocks([text(`${code}: ${message}`), text(page)], true);
+        return new Blocks([text(`${code}: ${message}`), text(page)], true, code);
       }
-      return new Blocks([json(result), text(page)]);
+      return new Blocks([json(result), text(page)], false, result.error?.code);
     } finally {
       watch.dispose();
     }

@@ -45,8 +45,8 @@ interface RunContext {
 
 export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
   private readonly run = new AsyncLocalStorage<RunContext>();
-  private readonly home = resolveStateFolder(homedir(), process.env);
-  private readonly agentName = process.env.BROWSER_PACT_AGENT_NAME ?? `claude-code-${process.pid}`;
+  readonly home = resolveStateFolder(homedir(), process.env);
+  readonly agentName = process.env.BROWSER_PACT_AGENT_NAME ?? `claude-code-${process.pid}`;
   private connection?: Connection;
   private nextId = 0;
 

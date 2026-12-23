@@ -307,7 +307,7 @@ async function uninstall(options: Options, context: InstallContext): Promise<Com
       // A file that is not ours to parse is left alone.
     }
   }
-  const kept = ['logs', 'reports', 'recordings', 'captures', 'settings.json'].filter((name) => existsSync(join(home, name)));
+  const kept = ['logs', 'reports', 'recordings', 'captures', 'isolated', 'settings.json'].filter((name) => existsSync(join(home, name)));
   return {
     exitCode: 0,
     stdout: [`Removed ${removed.length} item${removed.length === 1 ? '' : 's'} made by the installer.`,
