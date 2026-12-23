@@ -354,7 +354,7 @@ export function createReportTool(engine: Engine, onTimelineChange?: (tabId: numb
       tabId, method, params: { requestId: id }, sessionId: record.sessionId, deadlineMs: 2_000,
     }, 3_000).catch(() => undefined);
     const post = record.hasPostData && record.postData === undefined
-      ? request<{ postData: string }>('Network.getRequestPostData') : undefined;
+      ? request<{ postData: string; base64Encoded?: boolean }>('Network.getRequestPostData') : undefined;
     if (waitForFinish) {
       const deadline = performance.now() + 500;
       while (record.finishedAt === undefined && performance.now() < deadline) {
@@ -365,7 +365,7 @@ export function createReportTool(engine: Engine, onTimelineChange?: (tabId: numb
       ? request<{ body: string; base64Encoded: boolean }>('Network.getResponseBody') : undefined;
     const [postData, body] = await Promise.all([post, response]);
     return {
-      ...(postData && { postData: postData.postData }),
+      ...(postData && !postData.base64Encoded && { postData: postData.postData }),
       ...(body && !body.base64Encoded && { responseBody: body.body }),
     };
   }
