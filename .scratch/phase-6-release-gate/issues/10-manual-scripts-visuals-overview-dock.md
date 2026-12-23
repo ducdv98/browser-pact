@@ -21,7 +21,7 @@ To add a script, write `tests/e2e/NAME.manual.ts` with a default export `{ item:
 ## Proof
 
 - Runner: the unit tests cover a pass, a failed point, a stop at a question, during the build and after the last answer, a broken scene, a point without a verdict, and the gate's reading of the evidence (macOS passes, Ubuntu does not).
-- Scenes: both scripts ran to the end on Linux arm64 (Chromium 161, Xvfb and openbox, a real pseudo-terminal, a temporary evidence folder). Each of the 21 scenes was looked at in screenshots, in light and dark; the paused and reduced-motion dot fields had no changed pixel in a sampled area over about a second. The Overview and Dock points were also worked with key and mouse events of the X server. This is not gate evidence.
+- Scenes: both scripts ran to the end on Linux arm64 (Chromium 161, Xvfb and openbox, a real pseudo-terminal, a temporary evidence folder). Each of the 21 scenes was looked at in screenshots, in light and dark; the paused and reduced-motion dot fields had no changed pixel in a sampled area over about a second. The Overview and Dock points were also worked with key and mouse events of the X server, except the card menu and its dialog, and a tuck at the right edge. This is not gate evidence.
 
 ## Defects found and fixed
 
@@ -49,6 +49,7 @@ Tests are in `dock-persistence`.
 - An Agent's click on the Dock gives `INPUT_BLOCKED`, whose text guesses at an open Chrome dialog. It is refused, but the reason is wrong.
 - A Person's key on a Dock button is dropped while an Agent's action runs, because Chrome blocks all their input then. The hotkey works.
 - A touch from `browser_cdp` gets a permit for the place 0,0, so a page may never see it.
+- On a busy machine a card can show Preview unavailable for a while. It happened in one run next to the full browser suite, and in none of four runs after it.
 - Card pictures in the Overview are cropped a little at the sides, because a window is wider than 16:10.
 
 ## Left for the owner

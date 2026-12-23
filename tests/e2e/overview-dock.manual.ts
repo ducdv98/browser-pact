@@ -30,7 +30,7 @@ export default {
     'Drag the Dock': 'Drag the dots on the left side of the Dock. The Dock follows the mouse without a jump, stays where you let go, '
       + 'and never leaves the page.',
     'Tuck the Dock': 'Drag the Dock against the left edge, then the right edge. It becomes a small Controls tab at that edge. '
-      + 'A click on the tab brings the Dock back, and so do Tab and Enter.',
+      + 'A click on the tab brings the Dock back. Enter does too: press Tab until the Controls tab has a focus ring, if it has none yet.',
     'Dock during a hand-off': 'The Dock says Your turn and Review the order. Dragged against an edge it stays whole, with Give back in reach.',
   },
   async run(operator) {
