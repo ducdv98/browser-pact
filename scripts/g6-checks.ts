@@ -226,19 +226,32 @@ export function parseEvidence(name: string, value: unknown, privateWords: readon
   return { evidence: parsed.data };
 }
 
-function judgeEvidence(id: string, text: string, sameCode: ReadonlySet<string>, privateWords: readonly string[]): CheckResult {
-  const file = `evidence/${id}.json`;
+/** Like parseEvidence(), for the text of an evidence file. */
+export function readEvidence(name: string, text: string, privateWords: readonly string[]): ReturnType<typeof parseEvidence> {
   let value: unknown;
   try {
     value = JSON.parse(text);
   } catch {
-    return { id, verdict: 'fail', evidence: file, detail: 'is malformed: not JSON' };
+    return { refused: 'is malformed: not JSON' };
   }
-  // A repeated field would hide its first value from the checks below.
+  // A repeated field would hide its first value from the checks of parseEvidence().
   if (text.replace(/\s/g, '') !== JSON.stringify(value).replace(/\s/g, '')) {
-    return { id, verdict: 'fail', evidence: file, detail: 'is malformed: repeated fields, or not as recordEvidence() writes it' };
+    return { refused: 'is malformed: repeated fields, or not as recordEvidence() writes it' };
   }
-  const { evidence, refused } = parseEvidence(id, value, privateWords);
+  return parseEvidence(name, value, privateWords);
+}
+
+/** Why a benchmark result does not count: it comes from another machine or browser. */
+export function benchmarkFailures({ platform, browserVersion }: Evidence) {
+  const failures: string[] = [];
+  if (platform.machine !== benchmarkMachine) failures.push(`machine is ${platform.machine}, not ${benchmarkMachine}`);
+  if (!browserVersion.includes(PINNED_CHROME_VERSION)) failures.push(`browser is not the pinned Chrome ${PINNED_CHROME_VERSION}`);
+  return failures;
+}
+
+function judgeEvidence(id: string, text: string, sameCode: ReadonlySet<string>, privateWords: readonly string[]): CheckResult {
+  const file = `evidence/${id}.json`;
+  const { evidence, refused } = readEvidence(id, text, privateWords);
   if (!evidence) return { id, verdict: 'fail', evidence: file, detail: refused };
   const { commit, platform, measurements, source } = evidence;
   const result = { id, evidence: `${file} (${source})` };
@@ -247,8 +260,7 @@ function judgeEvidence(id: string, text: string, sameCode: ReadonlySet<string>, 
   const { os, benchmark } = evidenceChecks.get(id)!;
   const failures = requirementFailures(id, measurements);
   if (evidence.verdict === 'fail') failures.unshift('recorded as failed');
-  if (benchmark && platform.machine !== benchmarkMachine) failures.push(`machine is ${platform.machine}, not ${benchmarkMachine}`);
-  if (benchmark && !evidence.browserVersion.includes(PINNED_CHROME_VERSION)) failures.push(`browser is not the pinned Chrome ${PINNED_CHROME_VERSION}`);
+  if (benchmark) failures.push(...benchmarkFailures(evidence));
   const rightOs = os === 'Linux' ? !/^(?:macOS|win32)/.test(platform.os) : platform.os.startsWith(os ?? '');
   if (!rightOs) failures.push(`platform is ${platform.os}, not ${os}`);
   return { ...result, ...outcome(failures, [], `${evidence.date.slice(0, 10)}, ${platform.os}, ${evidence.browserVersion}`) };

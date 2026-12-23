@@ -1,8 +1,17 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { compareRuns } from '../../bench/compare-runs.ts';
 import { createCheckpointRecord, quizQuestions, startQuizSite } from '../../bench/quiz-site.ts';
 import { summarize } from '../../bench/statistics.ts';
+import { benchmarkMachine, evidenceChecks } from '../../scripts/g6-checks.ts';
+import type { Evidence } from '../../scripts/g6-checks.ts';
+import { PINNED_CHROME_VERSION } from '../../shared/chrome-version.ts';
 
 const answers = ['a', 'b', 'c'];
 
@@ -109,4 +118,149 @@ test('every run has its own record, and other addresses do not exist', async (t)
   const { origin } = new URL(run.url);
   for (const path of ['/', '/9/', '/1/round/0', '/1/round/11', '/1/record']) assert.equal((await fetch(origin + path)).status, 404, path);
   assert.equal((await fetch(`${origin}/practice`)).status, 200);
+});
+
+const { targets } = evidenceChecks.get('benchmark-scripted')!;
+const measures = Object.keys(targets!);
+
+/** Evidence of three hosted runs in which every median is 100 ms. */
+function threeRuns(): Evidence[] {
+  return [1, 2, 3].map((id) => ({
+    item: 'benchmark-scripted', verdict: 'fail', commit: 'a'.repeat(40), date: '2026-12-23T10:00:00.000Z',
+    platform: { os: 'Ubuntu 24.04.3 LTS', arch: 'x64', node: 'v24.15.0', machine: benchmarkMachine },
+    browserVersion: `Chrome/${PINNED_CHROME_VERSION}`,
+    measurements: Object.fromEntries(measures.map((name) => [name, { median: 100, spread: 50, samples: 50 }])),
+    source: `https://github.com/example/browser-pact/actions/runs/${id}`,
+  }));
+}
+const setMedians = (runs: Evidence[], name: string, medians: number[]) => {
+  for (const [index, median] of medians.entries()) runs[index].measurements[name] = { median, spread: 50, samples: 50 };
+};
+
+test('medians of three runs agree up to 10% above the smallest, in any order', () => {
+  const runs = threeRuns();
+  assert.deepEqual(compareRuns(runs).map(({ name, percent, steady }) => [name, percent, steady]), measures.map((name) => [name, 0, true]));
+  const click = () => compareRuns(runs).find(({ name }) => name === 'clickMs')!;
+  for (const medians of [[100, 110, 105], [110, 105, 100], [0.1, 0.11, 0.1], [0.57, 0.627, 0.6]]) {
+    setMedians(runs, 'clickMs', medians);
+    assert.equal(click().steady, true, medians.join());
+  }
+  for (const medians of [[100, 110.001, 105], [105, 100, 110.001], [0.57, 0.628, 0.6], [100, 91, 90], [1, 1.05, 1.1004]]) {
+    setMedians(runs, 'clickMs', medians);
+    assert.equal(click().steady, false, medians.join());
+    assert.equal(compareRuns(runs).filter(({ steady }) => !steady).length, 1);
+  }
+  setMedians(runs, 'clickMs', [100, 125, 110]);
+  assert.deepEqual(click(), { name: 'clickMs', medians: [100, 125, 110], percent: 25, steady: false });
+});
+
+test('only three different runs of one commit on the benchmark machine can be compared', () => {
+  assert.throws(() => compareRuns(threeRuns().slice(1)), /three runs/);
+  assert.throws(() => compareRuns([...threeRuns(), threeRuns()[0]]), /three runs/);
+  const refused = (change: (run: Evidence) => void, reason: RegExp) => {
+    const runs = threeRuns();
+    change(runs[2]);
+    assert.throws(() => compareRuns(runs), reason);
+  };
+  refused((run) => { run.source = 'https://github.com/example/browser-pact/actions/runs/1'; }, /same run/);
+  refused((run) => { run.commit = 'b'.repeat(40); }, /different commits/);
+  refused((run) => { run.platform.machine = 'other'; }, /machine is other/);
+  refused((run) => { run.browserVersion = 'Chrome/1.2.3.4'; }, /pinned Chrome/);
+  refused((run) => { delete run.measurements.waitMs; }, /waitMs/);
+  refused((run) => { run.measurements.waitMs = 5; }, /waitMs/);
+  refused((run) => { run.item = 'benchmark-agent'; }, /benchmark-scripted/);
+  const dirty = threeRuns();
+  for (const run of dirty) run.commit += '-dirty';
+  assert.throws(() => compareRuns(dirty), /uncommitted/);
+});
+
+test('the compare command reads the downloaded folders and exits by the difference', (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'compare-runs-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const script = fileURLToPath(new URL('../../bench/compare-runs.ts', import.meta.url));
+  const compare = (runs: object[]) => {
+    const folders = runs.map((run, index) => {
+      const folder = join(directory, String(index + 1));
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, 'benchmark-scripted.json'), JSON.stringify(run));
+      return folder;
+    });
+    const { status, stdout, stderr } = spawnSync(process.execPath, [script, ...folders], { encoding: 'utf8' });
+    return { status, output: stdout + stderr };
+  };
+  const runs = threeRuns();
+  const steady = compare(runs);
+  assert.equal(steady.status, 0, steady.output);
+  assert.match(steady.output, /Steady/);
+  assert.match(steady.output, /runs\/2 missed: .*clickMs is 100, over its limit of 30/);
+  setMedians(runs, 'taskMs', [100, 100, 111]);
+  const unsteady = compare(runs);
+  assert.equal(unsteady.status, 1, unsteady.output);
+  assert.match(unsteady.output, /taskMs.*11%/);
+  assert.equal(compare(runs.slice(1)).status, 2);
+  assert.equal(compare([runs[0], runs[1], { ...runs[2], note: 'extra' }]).status, 2);
+  compare(threeRuns());
+  const repeated = join(directory, '3', 'benchmark-scripted.json');
+  writeFileSync(repeated, readFileSync(repeated, 'utf8').replace('{', '{"verdict":"pass",'));
+  const refused = spawnSync(process.execPath, [script, ...['1', '2', '3'].map((name) => join(directory, name))], { encoding: 'utf8' });
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, /repeated fields/);
+});
+
+const workflow = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
+
+/** Runs the workflow's own planning step and returns the ids of its e2e jobs. */
+function plannedJobs(t: TestContext, env: NodeJS.ProcessEnv) {
+  const directory = mkdtempSync(join(tmpdir(), 'ci-plan-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const script = /<<'NODE'\n([^]*?)\n {10}NODE\n/.exec(workflow)![1];
+  const output = join(directory, 'output');
+  const { status, stderr } = spawnSync(process.execPath, ['--input-type=module', '-'], {
+    input: script, encoding: 'utf8',
+    env: { FULL_CI: 'false', NIGHTLY_CI: 'false', BENCHMARK: 'false', ...env, RUNNER_TEMP: directory, GITHUB_OUTPUT: output },
+  });
+  assert.equal(status, 0, stderr);
+  return JSON.parse(/^matrix=(.+)$/m.exec(readFileSync(output, 'utf8'))![1]).include as Record<string, unknown>[];
+}
+
+test('a benchmark dispatch plans one headless job with the pinned Chrome on the benchmark machine', (t) => {
+  assert.deepEqual(plannedJobs(t, { FULL_CI: 'true', BENCHMARK: 'true' }), [
+    { id: 'benchmark', os: 'ubuntu-24.04', display: 'headless', browser: 'pinned', index: 1, count: 1 },
+  ]);
+});
+
+test('a pull request, a nightly run and an ordinary dispatch plan no benchmark', (t) => {
+  for (const env of [{}, { FULL_CI: 'true' }, { FULL_CI: 'true', NIGHTLY_CI: 'true' }]) {
+    const jobs = plannedJobs(t, env);
+    assert.ok(jobs.length > 1);
+    assert.deepEqual(jobs.filter(({ id }) => id === 'benchmark'), []);
+  }
+});
+
+test('only the benchmark choice of a manual dispatch starts the benchmark, and it runs no tests', () => {
+  // Events without inputs leave inputs.run empty, and a dispatch without a choice is ordinary CI.
+  assert.match(workflow, /^ {2}workflow_dispatch:\n {4}inputs:\n {6}run:\n(?: {8}.+\n)* {8}type: choice\n {8}options: \[ci, benchmark\]\n {8}default: ci\n/m);
+  assert.match(workflow, /^ {10}BENCHMARK: \$\{\{ inputs\.run == 'benchmark' \}\}$/m);
+  assert.match(workflow, /^run-name: \$\{\{ inputs\.run == 'benchmark' && 'Scripted benchmark' \|\| '' \}\}$/m);
+  // Runs in one concurrency group could cancel each other.
+  assert.doesNotMatch(workflow, /concurrency:/);
+  const check = /^ {2}check:\n {4}if: (.+)$/m.exec(workflow)![1];
+  assert.match(check, /^inputs\.run != 'benchmark' && \(.+\)$/);
+
+  const step = (name: string) => workflow.split(/^ {6}- /m).find((text) => text.startsWith(`name: ${name}\n`)) ?? assert.fail(name);
+  assert.match(step('Run e2e files'), /^ {8}if: matrix\.id != 'benchmark'$/m);
+  // These run only after the e2e step, which a benchmark skips.
+  for (const name of ['Check G1 with e2e retries', 'Check G5 with G1 to G4 and e2e retries']) {
+    assert.match(step(name), /if: .*steps\.run\.outcome != 'skipped'/);
+  }
+  const benchmark = step('Run the scripted benchmark');
+  assert.match(benchmark, /^ {8}if: matrix\.id == 'benchmark'$/m);
+  assert.match(benchmark, /e2e-display\.sh "\$E2E_DISPLAY_MODE" npm run benchmark -- --out "\$RUNNER_TEMP\/benchmark"$/m);
+  assert.doesNotMatch(benchmark, /continue-on-error|\|\| true|--short/);
+  // A missed target fails the step before, and its evidence is still needed. The file comes from outside the
+  // checkout, so that a benchmark that crashed never uploads evidence committed earlier.
+  const upload = step('Upload benchmark evidence');
+  assert.match(upload, /^ {8}if: \$\{\{ !cancelled\(\) && matrix\.id == 'benchmark' \}\}$/m);
+  assert.match(step('Upload failed e2e attempts'), /if: .*\(steps\.run\.outcome != 'skipped' \|\| matrix\.id == 'benchmark'\)/);
+  assert.match(upload, /path: \$\{\{ runner\.temp \}\}\/benchmark\/benchmark-scripted\.json\n {10}if-no-files-found: error/);
 });

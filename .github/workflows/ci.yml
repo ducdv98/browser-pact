@@ -1,4 +1,6 @@
 name: CI
+# check:g6 knows a benchmark run by this name. Without a name GitHub uses its own.
+run-name: ${{ inputs.run == 'benchmark' && 'Scripted benchmark' || '' }}
 
 on:
   pull_request:
@@ -6,6 +8,12 @@ on:
   schedule:
     - cron: '43 3 * * *'
   workflow_dispatch:
+    inputs:
+      run:
+        description: Full CI, or only the scripted benchmark
+        type: choice
+        options: [ci, benchmark]
+        default: ci
 
 permissions:
   contents: read
@@ -15,7 +23,7 @@ env:
 
 jobs:
   check:
-    if: github.event.action != 'labeled' || github.event.label.name == 'full-ci'
+    if: inputs.run != 'benchmark' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
     name: ${{ matrix.name }} (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -58,6 +66,7 @@ jobs:
         env:
           FULL_CI: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
           NIGHTLY_CI: ${{ github.event_name == 'schedule' }}
+          BENCHMARK: ${{ inputs.run == 'benchmark' }}
         run: |
           node --input-type=module <<'NODE'
           import { appendFileSync, existsSync, readFileSync } from 'node:fs';
@@ -70,18 +79,23 @@ jobs:
             }
           }
 
-          add('linux-x64-headless', 'ubuntu-24.04', 'headless', 'pinned', 3);
-          add('linux-x64-openbox', 'ubuntu-24.04', 'openbox', 'pinned', 3);
-          add('linux-x64-wayland', 'ubuntu-24.04', 'wayland', 'pinned', 3);
-          add('macos', 'macos-15', 'native');
-          if (process.env.FULL_CI === 'true') {
-            add('linux-arm64-headless', 'ubuntu-24.04-arm', 'headless', 'pinned', 2);
-            add('linux-x64-xvfb', 'ubuntu-24.04', 'xvfb', 'pinned', 3);
-            add('linux-brave', 'ubuntu-24.04', 'headless', 'brave');
-            add('macos-brave', 'macos-15', 'native', 'brave');
-          }
-          if (process.env.NIGHTLY_CI === 'true') {
-            add('linux-chrome-stable', 'ubuntu-24.04', 'headless', 'stable');
+          // The benchmark is one more platform here, so that it shares the browser setup below.
+          if (process.env.BENCHMARK === 'true') {
+            add('benchmark', 'ubuntu-24.04', 'headless');
+          } else {
+            add('linux-x64-headless', 'ubuntu-24.04', 'headless', 'pinned', 3);
+            add('linux-x64-openbox', 'ubuntu-24.04', 'openbox', 'pinned', 3);
+            add('linux-x64-wayland', 'ubuntu-24.04', 'wayland', 'pinned', 3);
+            add('macos', 'macos-15', 'native');
+            if (process.env.FULL_CI === 'true') {
+              add('linux-arm64-headless', 'ubuntu-24.04-arm', 'headless', 'pinned', 2);
+              add('linux-x64-xvfb', 'ubuntu-24.04', 'xvfb', 'pinned', 3);
+              add('linux-brave', 'ubuntu-24.04', 'headless', 'brave');
+              add('macos-brave', 'macos-15', 'native', 'brave');
+            }
+            if (process.env.NIGHTLY_CI === 'true') {
+              add('linux-chrome-stable', 'ubuntu-24.04', 'headless', 'stable');
+            }
           }
           const file = join(process.env.RUNNER_TEMP, 'e2e-timings.json');
           const timings = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
@@ -185,8 +199,23 @@ jobs:
           fi
           "$binary" --version
           echo "E2E_CHROME_BIN=$binary" >> "$GITHUB_ENV"
+      - name: Run the scripted benchmark
+        if: matrix.id == 'benchmark'
+        shell: bash
+        env:
+          E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
+          E2E_CHROME_NO_SANDBOX: '1'
+        run: bash scripts/e2e-display.sh "$E2E_DISPLAY_MODE" npm run benchmark -- --out "$RUNNER_TEMP/benchmark"
+      - name: Upload benchmark evidence
+        if: ${{ !cancelled() && matrix.id == 'benchmark' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/benchmark/benchmark-scripted.json
+          if-no-files-found: error
       - name: Run e2e files
         id: run
+        if: matrix.id != 'benchmark'
         shell: bash
         env:
           E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
@@ -218,7 +247,7 @@ jobs:
           path: ${{ runner.temp }}/e2e-timings.json
           key: e2e-timings-v1-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Upload failed e2e attempts
-        if: ${{ !cancelled() && steps.run.outcome != 'skipped' }}
+        if: ${{ !cancelled() && (steps.run.outcome != 'skipped' || matrix.id == 'benchmark') }}
         uses: actions/upload-artifact@v7
         with:
           name: e2e-${{ matrix.id }}-${{ matrix.index }}-logs-${{ github.run_attempt }}

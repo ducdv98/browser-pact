@@ -7,7 +7,10 @@ import { codeChanged, privateWords } from './evidence.ts';
 import { judge } from './g6-checks.ts';
 import type { HostedRun } from './g6-checks.ts';
 
-type ListedRun = { databaseId: number; headSha: string; status: string; event: string };
+type ListedRun = { databaseId: number; headSha: string; status: string; event: string; displayTitle: string };
+
+/** The run-name in ci.yml of a dispatch that measures and runs no test. */
+const benchmarkTitle = 'Scripted benchmark';
 
 const viewedRun = z.object({
   url: z.url(),
@@ -16,6 +19,7 @@ const viewedRun = z.object({
   conclusion: z.string(),
   event: z.string(),
   workflowName: z.string(),
+  displayTitle: z.string(),
   jobs: z.array(z.object({ name: z.string(), conclusion: z.string() })),
 });
 
@@ -26,9 +30,10 @@ function gh(...args: string[]) {
 /** The newest finished full run for this code, else the newest finished full run. */
 function chooseRun() {
   const listed: ListedRun[] = JSON.parse(gh('run', 'list', '--workflow', 'ci.yml', '--limit', '100',
-    '--json', 'databaseId,headSha,status,event'));
+    '--json', 'databaseId,headSha,status,event,displayTitle'));
   // A pull request run tests a merge commit and not the commit it names.
-  const finished = listed.filter(({ status, event }) => status === 'completed' && event !== 'pull_request');
+  const finished = listed.filter(({ status, event, displayTitle }) =>
+    status === 'completed' && event !== 'pull_request' && displayTitle !== benchmarkTitle);
   return (finished.find(({ headSha }) => !codeChanged(headSha)) ?? finished[0])?.databaseId.toString();
 }
 
@@ -37,7 +42,7 @@ function readRun(named: string | undefined): HostedRun | { unreadable: string } 
     const id = named ?? chooseRun();
     if (!id) return { unreadable: 'no finished full CI run' };
     const run = viewedRun.parse(JSON.parse(gh('run', 'view', id, '--json', Object.keys(viewedRun.shape).join(','))));
-    if (run.workflowName !== 'CI' || run.event === 'pull_request') return { unreadable: `run ${id} is not a full CI run` };
+    if (run.workflowName !== 'CI' || run.event === 'pull_request' || run.displayTitle === benchmarkTitle) return { unreadable: `run ${id} is not a full CI run` };
     if (run.status !== 'completed') return { unreadable: `run ${id} has not finished` };
     let log: string | undefined;
     try {
