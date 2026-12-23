@@ -4,7 +4,7 @@
 // network-row, network-detail, panel-pause, panel-resume, panel-take-over, panel-give-back,
 // panel-stop, recording-elapsed and stop-recording.
 import assert from 'node:assert/strict';
-import { globSync } from 'node:fs';
+import { globSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -100,7 +100,8 @@ test('shows the live Repro, Network and Console, copies Markdown and saves evide
     await waitFor(() => panel.evaluate('globalThis.copiedReport ?? null'), (value) => value === markdown, 'Copy the full Markdown draft');
     await click('save-as-evidence');
     const reports = join(stateFolder(harness), 'reports');
-    const bundles = async () => globSync('*/report.md', { cwd: reports });
+    // An export creates the file first and then writes its text.
+    const bundles = async () => globSync('*/report.md', { cwd: reports }).filter((file) => statSync(join(reports, file)).size > 0);
     const [bundle] = await waitFor(bundles, (files) => files.length === 1, 'Save as evidence exports the report');
     assert.match(await readFile(join(reports, bundle), 'utf8'), /Panel checkout report/);
 
