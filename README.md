@@ -180,4 +180,4 @@ The [full list](docs/Technical%20specification.md#known-limitations-by-design-in
 
 ## Licence
 
-[MIT](LICENSE)
+[MIT](LICENSE). A release also contains code of other libraries. Their licences are in `THIRD-PARTY-NOTICES.txt` in the release file, and after installation in `~/.browser-pact/current/`.

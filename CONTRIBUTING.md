@@ -79,3 +79,5 @@ The [Roadmap](docs/Roadmap.md#phased-plan) divides the work into phases. Each en
 ## Licence
 
 browser-pact has the [MIT licence](LICENSE). By contributing, you agree that your contribution is under the same licence.
+
+`npm run build:release` collects the licence texts of all bundled libraries in `THIRD-PARTY-NOTICES.txt` inside the release file. It fails if a library has no licence text, or a licence that is not on the list in `scripts/licence-notices.ts`.
