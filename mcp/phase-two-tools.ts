@@ -1,13 +1,13 @@
 import type { z } from 'zod';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
-import type { InputStep, JsonObject, SpaceSummary } from '../shared/protocol.ts';
+import type { InputStep, JsonObject } from '../shared/protocol.ts';
 import type { BrokerClient } from './broker-client.ts';
 import { Blocks, json, text } from './blocks.ts';
 import { Engine, fail } from './engine.ts';
 import type { Resolved, TabState } from './engine.ts';
 import { chordSteps, keyDescriptor } from './keys.ts';
 import { countText, declaration, elementState, expression, fieldValue, focusDeps, focusReport, placeAfterFrames, readScroll, trackScroll, type ScrollReport, type Toggles } from './page-scripts.ts';
-import { lookAtPage, newPage, pageReaction, REACTION_MS, settlePage, type Reaction } from './page-watch.ts';
+import { lookAtPage, newPage, noteLate, pageReaction, REACTION_MS, settlePage, type Reaction } from './page-watch.ts';
 import { tools } from './tool-schemas.ts';
 import { mergeEmulation } from './emulation.ts';
 import type { Emulation } from './emulation.ts';
@@ -54,10 +54,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     }
   }
 
-  async function spaceOfTab(tabId: number) {
-    const { spaces } = await broker.request<{ spaces: SpaceSummary[] }>('spaces.list', {});
-    return spaces.find((space) => space.tabs.some((tab) => tab.tabId === tabId));
-  }
+  const spaceOfTab = (tabId: number) => engine.spaceOfTab(tabId);
 
   async function snapshotBlock(tabId: number, scope: 'viewport' | 'full_page', state: TabState) {
     const space = await spaceOfTab(tabId);
@@ -102,11 +99,17 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       lookAtPage(engine, state, options.waitForText)
         .catch(() => ({ url: state.lastUrl ?? '', title: state.lastTitle ?? '', modal: null, count: 0 })),
       spaceOfTab(tabId),
-    ]);
+    ]).then((found) => {
+      noteLate(engine, state, found[0].modal, found[1]?.tabs, startedAt);
+      return found;
+    });
     void prepared.catch(() => undefined);
     if (!early) await prepared;
     const reaction: ActionReaction = { unseen: true };
-    const result = await perform(state, reaction, prepared);
+    const result = await perform(state, reaction, prepared).catch(async (error) => {
+      await prepared.catch(() => undefined);
+      throw error;
+    });
     const [before, spaceBefore] = await prepared;
     state.lastUrl ??= before.url;
     state.lastTitle ??= before.title;
@@ -119,7 +122,10 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       ? await unlessDialog(tabId, engine.callOn<string | undefined>(tabId, objectId, declaration(fieldValue)).catch(() => undefined)) : undefined;
 
     // A JavaScript dialog freezes the page: report it and touch nothing else until it is answered.
+    const askedAt = performance.now();
     let [page, spaceAfter] = await Promise.all([state.navigating ? undefined : react(how), spaceOfTab(tabId)]);
+    // A tab can join the Space while the page is still reacting.
+    if (performance.now() - askedAt > 30) spaceAfter = await spaceOfTab(tabId);
     const openDialog = state.dialog as TabState['dialog'];
     if (openDialog) {
       openDialog.told = true;
@@ -128,8 +134,8 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       return receipt;
     }
     // Wait up to one second for the requests the action started to finish, and for a page it asked for to begin loading.
-    const askedAt = performance.now();
-    await engine.requestsDone(state, 1_000, () => state.navigating === true && performance.now() - askedAt < REACTION_MS);
+    const waitingSince = performance.now();
+    await engine.requestsDone(state, 1_000, () => state.navigating === true && performance.now() - waitingSince < REACTION_MS);
 
     if (options.waitForText) {
       const deadline = performance.now() + (options.waitTimeoutMs ?? 10_000);
@@ -145,9 +151,8 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     const moved = state.navigations > navigations;
     if (!page || moved || options.waitForText || engine.requestedSince(state, startedAt)) {
       const first = page;
-      [page, spaceAfter] = await Promise.all([
-        moved ? unlessDialog(tabId, newPage(engine, state).catch(() => undefined)) : react({ ...how, unseen: true }), spaceOfTab(tabId),
-      ]);
+      page = await (moved ? unlessDialog(tabId, newPage(engine, state).catch(() => undefined)) : react({ ...how, unseen: true }));
+      spaceAfter = await spaceOfTab(tabId);
       if (page && first) page = { ...page, state: page.state ?? first.state, value: first.value };
     }
     const { state: toggles, value = leaving } = page ?? {};
@@ -179,7 +184,11 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       state.lastUrl = page.url;
       state.lastTitle = page.title;
     }
-    state.lastReceipt = { at: performance.now(), modal: !!page?.modal };
+    const now = performance.now();
+    state.lastReceipt = {
+      at: now, lookedAt: now, modal: !!page?.modal, windowOpens: state.windowOpens, requests: options.requests !== false,
+      tabs: new Set(spaceAfter?.tabs.map((tab) => tab.tabId)),
+    };
     if (options.snapshot) {
       const snapshot = await snapshotBlock(tabId, options.snapshotScope ?? 'viewport', state);
       return new Blocks([json(receipt), text(omitUnchanged(snapshot, { url: 'url' in receipt, title: 'title' in receipt }))]);

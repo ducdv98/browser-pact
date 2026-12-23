@@ -4,7 +4,7 @@ import { maskCredentials } from '../shared/credential-mask.ts';
 import type { BrokerClient } from './broker-client.ts';
 import { actionability, checkMatches, declaration, elementState, expression, findElements } from './page-scripts.ts';
 import type { Actionable, MatchInfo, Modal, TargetSpec, Toggles } from './page-scripts.ts';
-import type { RequestRecord } from './receipt.ts';
+import type { ReceiptRequest, RequestRecord } from './receipt.ts';
 import { summarizeRequests } from './receipt.ts';
 import type { Point } from '../shared/drag-paths.ts';
 import { ambiguousTarget, checkSelectorSyntax, coveredTarget, notFoundTarget, removedTarget, staleRef } from './selector-errors.ts';
@@ -78,10 +78,10 @@ export interface TabState {
   navigating?: boolean;
   /** When a tool last did something that can make the page change. */
   actedAt: number;
-  /** The last action whose late modal is still looked for: when it returned and whether a modal was open then. */
-  lastReceipt?: { at: number; modal: boolean };
-  /** A modal that opened after the receipt of the action before it, for the next tool result. */
-  lateModal?: Modal;
+  /** What the last receipt could tell, while the page may still do more because of its action. */
+  lastReceipt?: { at: number; lookedAt: number; modal: boolean; windowOpens: number; tabs: Set<number>; requests: boolean };
+  /** What the page did after its receipt, for the next tool result. */
+  late?: { modal?: Modal; popups?: { tabId: number; url: string }[]; requests?: ReceiptRequest[] };
 }
 
 export function fail(code: ErrorCode, message: string, data?: JsonObject): never {
@@ -508,6 +508,11 @@ export class Engine {
 
   get eventMark() { return this.seq; }
 
+  async spaceOfTab(tabId: number) {
+    const { spaces } = await this.broker.request<{ spaces: SpaceSummary[] }>('spaces.list', {});
+    return spaces.find((space) => space.tabs.some((tab) => tab.tabId === tabId));
+  }
+
   async pageState(tabId: number) {
     const info = await this.evaluate<{ url: string; title: string }>(tabId, '({url: location.href, title: document.title})');
     return info;
@@ -824,8 +829,8 @@ export class Engine {
     return last;
   }
 
-  requestSummary(state: TabState, since: number) {
-    return summarizeRequests([...state.net.values()], { startedAt: since });
+  requestSummary(state: TabState, since: number, until = Infinity) {
+    return summarizeRequests([...state.net.values()].filter((record) => record.startedAt < until), { startedAt: since });
   }
 
   state(tabId: number) { return this.tab(tabId); }

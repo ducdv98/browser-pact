@@ -11,7 +11,7 @@ import { BrokerClient } from './broker-client.ts';
 import { Blocks } from './blocks.ts';
 import { createCallLog } from './call-log.ts';
 import { Engine } from './engine.ts';
-import { lookForLateModal } from './page-watch.ts';
+import { lookForMore } from './page-watch.ts';
 import { registerPhaseOne } from './phase-one-tools.ts';
 import { registerAdvanced } from './advanced-tools.ts';
 import { registerPhaseTwo } from './phase-two-tools.ts';
@@ -95,13 +95,13 @@ async function callTool(params: CallToolRequest['params']): Promise<{ reply: Cal
   const tabId = params.arguments?.tabId;
   const state = typeof tabId === 'number' ? engine.knownTab(tabId) : undefined;
   // An action looks for itself, right before its input.
-  const looked = state && !looksItself(params.name) ? lookForLateModal(engine, state).catch(() => undefined) : undefined;
+  const looked = state && !looksItself(params.name) ? lookForMore(engine, state).catch(() => undefined) : undefined;
   const result = await runTool(definition, params);
   // A paused or busy page must not hold back the result; the next one looks again.
   if (looked && state?.lastReceipt) await Promise.race([looked, new Promise((resolve) => { setTimeout(resolve, 250).unref(); })]);
-  if (state?.lateModal) {
-    result.reply.content.push({ type: 'text', text: `An HTML modal opened after the result of your last action: ${JSON.stringify(state.lateModal)}` });
-    state.lateModal = undefined;
+  if (state?.late) {
+    result.reply.content.push({ type: 'text', text: `The page did more after the result of your last action: ${JSON.stringify(state.late)}` });
+    state.late = undefined;
   }
   return result;
 }

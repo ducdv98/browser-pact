@@ -602,10 +602,12 @@ Every input action returns JSON built in this order:
 3. `requests`: up to 10 requests started since the action began, oldest first, as `{method, url, status, ms}`. Images, fonts, styles, scripts, media, manifests, pings, CSP reports, EventSource and WebSocket are not listed; `data:` URLs never. Waits up to 1 s for listed requests to finish. URLs are shown without credentials, fragment or query values (names stay as `name=…`), cut to 200 chars. Status is the code, `failed: <reason>` or `pending`.
 4. `telemetry`: count of requests to analytics hosts (Google Analytics and Tag Manager, DoubleClick, Sentry ingest, Segment, Mixpanel, Amplitude, Hotjar, Clarity, Datadog browser intake, `play.google.com/log`, GA4 `/g/collect`).
 5. `navigated`: true, or `"same-document"` for a route change via the History API, also when it happens during the waits after the input.
-6. `modal`: `{name, buttons}` of an HTML dialog or ARIA modal the action opened: right away, or within 100 ms if the page showed a reaction (see Page reaction). One that opens later is reported with the next tool result on that tab, once, as a text block of its own: `An HTML modal opened after the result of your last action: {name, buttons}`. Only `browser_navigate`, which leaves the page, does not report it.
+6. `modal`: `{name, buttons}` of an HTML dialog or ARIA modal the action opened: right away, or within 100 ms if the page showed a reaction (see Page reaction). What comes later: see below.
 7. `popups`: tabs the action opened (they join the Space). `dialog`: a JavaScript dialog now open.
 8. `state`: checked / pressed / expanded / selected of the clicked control afterwards.
 9. `url`, `title`: only when changed since the agent last saw them.
+
+**What the page does after the receipt** is told with the next tool result on that tab, once, as a text block of its own: `The page did more after the result of your last action: {modal?, popups?, requests?}`. It holds a modal that has opened since, tabs that the page has opened since, and requests that began within 100 ms after the receipt (not with `requests: false`). Only `browser_navigate`, which leaves the page, does not tell it.
 
 With `snapshot: true` a snapshot follows as a second text block, or `snapshot skipped: <reason>` when a JavaScript dialog is open, the page is still loading, the agent was paused, or control changed.
 

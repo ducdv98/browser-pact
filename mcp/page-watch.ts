@@ -1,7 +1,9 @@
 import { ProtocolFailure } from '../shared/protocol-error.ts';
+import type { TabSummary } from '../shared/protocol.ts';
 import type { Engine, TabState } from './engine.ts';
 import { countText, elementState, expression, fieldValue, openModal } from './page-scripts.ts';
 import type { Modal, Toggles } from './page-scripts.ts';
+import { MAX_RECEIPT_REQUESTS } from './receipt.ts';
 
 /** How long after an action a modal still counts as opened by it, when something shows that the page reacts. */
 export const REACTION_MS = 100;
@@ -51,10 +53,10 @@ function watchPage(quietMs: number, settleLimitMs: number, reactionMs: number, t
     wake = () => { clearTimeout(timer); resolve(); };
   });
   const place = () => ({ url: location.href, title: document.title, modal: openModal() });
-  // The observer sees neither shadow roots nor what a custom element does inside its own.
+  // The observer does not see into shadow roots, and a custom element does not say whether it has a closed one.
   const hidden = (element: Element) => {
-    if (element.getRootNode() !== document) return true;
-    for (let node: Element | null = element; node; node = node.parentElement) if (node.localName.includes('-')) return true;
+    if (element.getRootNode() !== document || element.localName.includes('-')) return true;
+    for (let node: Element | null = element; node; node = node.parentElement) if (node.shadowRoot) return true;
     return false;
   };
 
@@ -121,7 +123,7 @@ function startWatcher(engine: Engine, state: TabState) {
 }
 
 /** Asks the watcher of the tab's document, and starts one in a document that has none. */
-async function ask<T>(engine: Engine, state: TabState, method: string, args: unknown[], objectId?: string): Promise<T> {
+async function ask<T>(engine: Engine, state: TabState, method: string, args: unknown[], objectId?: string, deadlineMs?: number): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
     const watcher = startWatcher(engine, state);
     try {
@@ -129,7 +131,7 @@ async function ask<T>(engine: Engine, state: TabState, method: string, args: unk
         objectId: (await watcher).objectId, functionDeclaration: `function(...args) { return this.${method}(...args); }`,
         arguments: [...args.map((value) => ({ value: value as never })), ...(objectId ? [{ objectId }] : [])],
         returnByValue: true, awaitPromise: true,
-      });
+      }, undefined, deadlineMs);
       if (reply.exceptionDetails) throw new Error(String(reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text));
       return reply.result?.value as T;
     } catch (error) {
@@ -139,28 +141,39 @@ async function ask<T>(engine: Engine, state: TabState, method: string, args: unk
   }
 }
 
-/** Remembers a modal that opened since the last receipt, so that the next tool result can report it. */
-function noteLateModal(state: TabState, modal: Modal | null, askedAt: number) {
+/** Collects what the page did after the last receipt and before `askedAt`, so that the next tool result can tell it. */
+export function noteLate(engine: Engine, state: TabState, modal: Modal | null, tabs: TabSummary[] | undefined, askedAt: number) {
   const { lastReceipt } = state;
   if (!lastReceipt) return;
-  if (modal && !lastReceipt.modal) state.lateModal = modal;
-  if (state.lateModal || askedAt - lastReceipt.at >= REACTION_MS) state.lastReceipt = undefined;
-  else lastReceipt.modal = modal !== null;
+  const late = { ...state.late };
+  if (modal && !lastReceipt.modal) late.modal = modal;
+  const popups = state.windowOpens > lastReceipt.windowOpens
+    ? tabs?.filter(({ tabId }) => !lastReceipt.tabs.has(tabId)) ?? [] : [];
+  if (popups.length) late.popups = [...late.popups ?? [], ...popups.map(({ tabId, url = '' }) => ({ tabId, url }))];
+  if (lastReceipt.requests) {
+    const until = Math.min(askedAt, lastReceipt.at + REACTION_MS);
+    const { requests } = engine.requestSummary(state, lastReceipt.lookedAt, until);
+    if (requests.length) late.requests = [...late.requests ?? [], ...requests].slice(0, MAX_RECEIPT_REQUESTS);
+  }
+  if (Object.keys(late).length) state.late = late;
+  state.lastReceipt = askedAt - lastReceipt.at >= REACTION_MS ? undefined : {
+    ...lastReceipt, lookedAt: askedAt, modal: modal !== null, tabs: new Set([...lastReceipt.tabs, ...popups.map(({ tabId }) => tabId)]),
+  };
 }
 
-/** Notes how the page is before an action. */
-export async function lookAtPage(engine: Engine, state: TabState, text?: string) {
-  const askedAt = performance.now();
-  const page = await ask<PageLook>(engine, state, 'look', [text ?? null]);
-  noteLateModal(state, page.modal, askedAt);
-  return page;
-}
+export const lookAtPage = (engine: Engine, state: TabState, text?: string) =>
+  ask<PageLook>(engine, state, 'look', [text ?? null]);
 
-/** For tools that are no actions: looks for a modal that opened after the last receipt, if none has looked late enough. */
-export async function lookForLateModal(engine: Engine, state: TabState) {
+/** For tools that are no actions: looks for what the page did after the last receipt, if none has looked late enough. */
+export async function lookForMore(engine: Engine, state: TabState) {
   if (!state.lastReceipt || state.dialog) return;
   const askedAt = performance.now();
-  noteLateModal(state, await ask<Modal | null>(engine, state, 'modal', []), askedAt);
+  const [modal, space] = await Promise.all([
+    // A page that hangs must not hold back the tool, which may be about to close it.
+    ask<Modal | null>(engine, state, 'modal', [], undefined, 1_000).catch(() => null),
+    state.windowOpens > state.lastReceipt.windowOpens ? engine.spaceOfTab(state.tabId) : undefined,
+  ]);
+  noteLate(engine, state, modal, space?.tabs, askedAt);
 }
 
 /** Answers once the page has shown what the action did: at once if nothing suggests that more follows. */

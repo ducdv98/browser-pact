@@ -69,7 +69,7 @@ test('a receipt waits for a page that reacts, and what opens later is told with 
   await withHarness({}, async (harness) => {
     const { page, tabId, call, reply, action } = await openPage(harness, 'Late reactions', `${harness.urls.main}/results.html`);
     const late = (from: number, result: Awaited<ReturnType<typeof reply>>) => (result.content as { type: string; text?: string }[]).slice(from)
-      .flatMap(({ text }) => /^An HTML modal opened after the result of your last action: (.*)$/.exec(text ?? '')?.[1] ?? [])
+      .flatMap(({ text }) => /^The page did more after the result of your last action: (.*)$/.exec(text ?? '')?.[1] ?? [])
       .map((text) => JSON.parse(text));
     const expected = { name: 'Review this order', buttons: ['Confirm order', 'Return to orders'] };
     const onClick = (code: string) => page.evaluate(`void (document.querySelector('#noop').onclick = () => {
@@ -121,10 +121,17 @@ test('a receipt waits for a page that reacts, and what opens later is told with 
       assert.equal(JSON.parse(textBlock(first)).modal, undefined);
       assert.deepEqual(late(0, first), []);
       await waitFor(isOpen, Boolean, 'The modal should open');
-      assert.deepEqual(late(1, await next()), [expected], String(next));
+      assert.deepEqual(late(1, await next()), [{ modal: expected }], String(next));
       assert.deepEqual(late(0, await reply('evaluate', { expression: '1 + 1' })), [], String(next));
       await close();
     }
+    // The same holds for a tab and a request. A request long after the action has nothing to do with it.
+    await onClick(`setTimeout(() => window.open('/input-next.html'), 400); setTimeout(() => fetch('/wait-api'), 400);`);
+    await action('click', { target: '#noop' });
+    await delay(1_000);
+    const [{ popups, ...rest }] = late(1, await reply('evaluate', { expression: '1 + 1' }));
+    assert.deepEqual([popups.map(({ url }: { url: string }) => url), rest], [[`${harness.urls.main}/input-next.html`], {}]);
+    await harness.callTool(0, 'browser_tabs', { action: 'activate', tabId });
     // A modal that was open before the action is no news.
     await page.evaluate("document.querySelector('dialog').showModal()");
     const inside = await reply('click', { target: 'text="Confirm order"' });
