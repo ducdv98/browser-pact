@@ -118,7 +118,12 @@ export function createFocusClient() {
     async keepFocusThroughPress(windowId: number, agentControls: () => boolean, pressed?: () => boolean) {
       if (display === 'other') return;
       if (display !== 'x11') pressed = undefined;
-      const focused = await focusedWindow();
+      let focused = await focusedWindow();
+      if (loan && focused === undefined) {
+        // Between two windows no window has the focus for a moment, so only a second look tells of another program.
+        await sleep(POLL_MS);
+        focused = await focusedWindow();
+      }
       const started = performance.now();
       let begun = false;
       const drags = () => {
