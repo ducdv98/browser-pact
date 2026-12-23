@@ -98,7 +98,7 @@ The MCP tool names, input schemas (types, defaults, min/max) and server instruct
 - **Targets:** `@ref`, CSS, `text=` (case-insensitive contains, exact preferred), `text="…"` (exact), `xpath=`, or `x,y` coordinates. Search order: top document, same-origin iframes, cross-site iframes. Shadow roots included.
 - **`snapshot: true`** on click, type, select, press, drag, navigate, wait and run returns a snapshot after the page settles (requests done and DOM quiet 120 ms, max 1.5 s). Skipped with a reason when a dialog is open, the page is loading, the agent was paused, or control changed.
 - **`waitForText`** (1–200 chars, `waitTimeoutMs` 100 ms–60 s, default 10 s) counts only text that appears after the action starts.
-- **Receipts** list requests the action caused (method, URL, status; telemetry as a count; `requests: false` omits), a modal it opened, `navigated: "same-document"` for route changes, and URL/title only when changed.
+- **Receipts** list requests the action caused (method, URL, status; telemetry as a count; `requests: false` omits), a modal it opened (one that opens after the receipt comes with the next result), `navigated: "same-document"` for route changes, and URL/title only when changed.
 - Input actions on one tab run strictly one after another.
 - **Error semantics:** `TIMEOUT` on input means nothing was dispatched (safe to retry) unless the message says “The action ran”. `INPUT_INTERRUPTED` reports how many steps went out. `INPUT_BLOCKED` means Chrome held input back (browser dialog over the tab).
 

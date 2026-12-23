@@ -117,7 +117,7 @@ Performance work uses `Tracing` instead of `Profiler`. `browser_capabilities` re
 
 | Folder | Contents |
 | --- | --- |
-| `mcp/` | `server.ts` (tool registry), `engine.ts` (automation), `broker-client.ts`, `run.ts` + `run-worker.ts` (scripts), `report.ts`, `recorder.ts` + `recording-player.html`, `path-guard.ts`, `redact.ts`, `snapshot.ts`, `keys.ts`, error helpers |
+| `mcp/` | `server.ts` (tool registry), `engine.ts` (automation), `page-watch.ts` (when a page has reacted or settled), `broker-client.ts`, `run.ts` + `run-worker.ts` (scripts), `report.ts`, `recorder.ts` + `recording-player.html`, `path-guard.ts`, `redact.ts`, `snapshot.ts`, `keys.ts`, error helpers |
 | `broker/` | `broker.ts`, `native-io.ts`, `paths.ts`, `browser.ts`, `focus-guard.ts`, `updater.ts`, `update-verify.ts`, `tar.ts`, `layout.ts`, `release.ts`, `prepare.ts`, `recover.mjs`, pinned Sigstore trust root |
 | `shared/` | `protocol.ts` (wire types, error codes), `control.ts` (state machine), `executor.ts` (queue), `focus.ts`, `input-blocked.ts`, `local-url.ts`, `version.ts` |
 | `extension/` | `manifest.json`; `src/background/` (service worker and its modules: debugger, CDP policy, known methods, input permits and deadlines, frame input, panel hub, hand-off notice, recovery); `src/content/` (overlay, effects, frame input); `src/overview/`, `src/panel/` |
@@ -589,7 +589,8 @@ Rules:
 
 - **`browser_wait`** polls until every given condition holds: selector `state` (visible default, attached, hidden) across all frames; `text` visible anywhere; `textGone` shown nowhere (including iframes); `urlIncludes`; `function` (page expression, truthy, may be async); `networkIdleMs` (no request in flight for that long); `load` (document complete); `delayMs` measured outside the page. Timeout → `TIMEOUT` saying which condition was still false. Take-over ends it at once with `USER_IN_CONTROL`.
 - **In flight:** a request counts as finished 150 ms after its response even without `loadingFinished`, because Chrome never reports it for `fetch(..., {keepalive: true})` beacons.
-- **Settle** before an after-action snapshot: requests started by the action have finished and the DOM has been quiet for 120 ms, at most 1.5 s.
+- **Page reaction:** a receipt waits only for a page that shows a reaction. The engine keeps a watcher in the page’s top document (a MutationObserver that ignores the extension’s overlay; the page cannot reach it). The receipt goes out at once if nothing suggests that more follows. It waits until 100 ms after the input if the DOM changed since the action began, if the target is in an iframe, a shadow root or a custom element, where the watcher cannot see, or if the action has no element to watch (coordinates, and every press, select and drag). It waits until 100 ms after the last request if the action caused one, and up to 60 ms for a control with an ARIA state (checked, pressed, expanded, selected) that has not changed yet. An opening modal ends the wait. If the page asked for another document, the receipt waits for that one instead, up to 1 s.
+- **Settle** before a screenshot and an after-action snapshot: no request is in flight and the DOM has been quiet for 120 ms, at most 1.5 s. The quiet time counts from the last DOM change, request or tool that can change the page, whichever is latest, so a page that has already been quiet that long is captured at once.
 - **`waitForText`**: before the action, install a page watcher (MutationObserver plus a visible-text count over the document, open shadow roots and same-origin iframes). Only text that appears through a page change after the action starts counts. On timeout: `TIMEOUT` whose message says “The action ran” so the agent does not repeat it.
 
 ### Action receipts
@@ -601,7 +602,7 @@ Every input action returns JSON built in this order:
 3. `requests`: up to 10 requests started since the action began, oldest first, as `{method, url, status, ms}`. Images, fonts, styles, scripts, media, manifests, pings, CSP reports, EventSource and WebSocket are not listed; `data:` URLs never. Waits up to 1 s for listed requests to finish. URLs are shown without credentials, fragment or query values (names stay as `name=…`), cut to 200 chars. Status is the code, `failed: <reason>` or `pending`.
 4. `telemetry`: count of requests to analytics hosts (Google Analytics and Tag Manager, DoubleClick, Sentry ingest, Segment, Mixpanel, Amplitude, Hotjar, Clarity, Datadog browser intake, `play.google.com/log`, GA4 `/g/collect`).
 5. `navigated`: true, or `"same-document"` for a route change via the History API, also when it happens during the waits after the input.
-6. `modal`: `{name, buttons}` of an HTML dialog or ARIA modal the action opened (within 100 ms after it).
+6. `modal`: `{name, buttons}` of an HTML dialog or ARIA modal the action opened: right away, or within 100 ms if the page showed a reaction (see Page reaction). One that opens later is reported with the next tool result on that tab, once, as a text block of its own: `An HTML modal opened after the result of your last action: {name, buttons}`. Only `browser_navigate`, which leaves the page, does not report it.
 7. `popups`: tabs the action opened (they join the Space). `dialog`: a JavaScript dialog now open.
 8. `state`: checked / pressed / expanded / selected of the clicked control afterwards.
 9. `url`, `title`: only when changed since the agent last saw them.
@@ -617,7 +618,7 @@ With `snapshot: true` a snapshot follows as a second text block, or `snapshot sk
 - **Scroll:** the pointer moves to the target or viewport centre, the target is located again if that moved it, then one `mouseWheel` event goes there; returns once scrolling stopped (positions unchanged), not after a fixed delay. `moved` lists every scroller around the point that moved, innermost first, as `{element, dx, dy}`; the document is `page`, or `frame` inside an iframe. `scrolled` is true only if the nearest scroller with room in that direction moved that way, so it is false when something else moved instead. For a target in an iframe with no room left, the page around it counts. With coordinates or without a target, scrolling inside an iframe is not seen.
 - **Drag:** see Input gate. **Hover:** a mouse move.
 - **Upload:** a file input gets `DOM.setFileInputFiles`; another element is clicked with file-chooser interception on and the chooser is answered with the files. Paths are checked by the host file rules.
-- **Dialogs:** `Page.javascriptDialogOpening` is recorded per tab; `browser_dialog` answers with `Page.handleJavaScriptDialog` (bypasses the queue). The dialog is read before the command that closes it.
+- **Dialogs:** `Page.javascriptDialogOpening` is recorded per tab; `browser_dialog` answers with `Page.handleJavaScriptDialog` (bypasses the queue). The dialog is read before the command that closes it. If a dialog opened that no result has reported yet, the next tool that needs the page is refused once with `ELEMENT_NOT_ACTIONABLE`, which quotes the dialog, because a page with an open dialog answers nothing.
 
 ### Screenshots
 
@@ -1028,7 +1029,7 @@ Every failure crosses every link as `{code, message, data?}` and reaches the age
 | `INPUT_BLOCKED` | Chrome held input back (browser dialog over the tab) | Hand off so the person closes it; retry only if the message says so |
 | `ELEMENT_NOT_FOUND` | No match, or stale ref | New snapshot |
 | `ELEMENT_AMBIGUOUS` | Several matches (up to 5 listed) | Use a ref or a more specific selector |
-| `ELEMENT_NOT_ACTIONABLE` | Covered, disabled select, not a select, focus moved before typing, native drag across a cross-site frame | Close the cover, `force: true`, or pick the right element |
+| `ELEMENT_NOT_ACTIONABLE` | Covered, disabled select, not a select, focus moved before typing, native drag across a cross-site frame, an unreported JavaScript dialog | Close the cover, `force: true`, or pick the right element; answer the dialog |
 | `PAGE_NAVIGATED` | The page navigated away during an operation that needed it to stay | Re-snapshot and continue |
 | `FFMPEG_MISSING` | MP4/GIF export without ffmpeg | Ask the person before installing anything; or export html |
 | `INTERNAL` | Unexpected failure | Report |

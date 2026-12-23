@@ -64,7 +64,7 @@ Agent events: `cdp`, `control`, `space-closed`, `tab-closed`, `debugger-detached
 4. The service worker queues it on the Space’s FIFO executor. At the head, `gate()` checks owner and control state.
 5. For each step: hit-test in the destination document, get a short-lived permit (1.5 s) acknowledged by that frame, open Chrome’s native gate (`Input.setIgnoreInputEvents(false)`), dispatch, close the gate, revoke the permit and ask what the page saw. For a wheel the permit goes first, and the gate closes once the pages it can scroll have drawn.
 6. The worker restores the shield and relays cursor coordinates to the overlay.
-7. Back in `act()`: wait for requests the click caused (up to 1 s), detect late navigation and opened modals, then settle and snapshot if asked.
+7. Back in `act()`: ask the page’s watcher what changed. Only if something suggests that the page still reacts, wait for it: requests (up to 1 s), a new document, or up to 100 ms for a modal. Then settle and snapshot if asked. A modal that opens after the receipt is reported with the next tool result.
 
 ### Flow 2: the person takes over
 
