@@ -39,6 +39,13 @@ test('the top-frame field follows the Agent, shows presses, and respects control
     await waitFor(tone, (value) => value === 'red', 'Driving should light the edge red');
     await waitFor(motion, (value) => value === 'ambient', 'An idle Agent should have ambient waves');
     assert.equal(await attribute(page, 'agent-field', 'data-renderer'), '2d');
+    const inked = async () => {
+      const node = await overlayHook(page, 'agent-field');
+      return node ? inspectOverlay<boolean>(page, node.nodeId, `function () {
+        return this.getContext('2d').getImageData(0, 0, this.width, this.height).data.some(Boolean);
+      }`) : false;
+    };
+    assert.equal(await inked(), true, 'The waves should show dots');
 
     const child = await harness.person.connectFrame(frameUrl);
     assert.equal(await overlayHook(child, 'agent-field'), undefined);
@@ -84,6 +91,7 @@ test('the top-frame field follows the Agent, shows presses, and respects control
     await dock.click('Take over');
     await waitFor(tone, (value) => value === 'off' || value === null, 'Person control should remove the edge');
     await waitFor(motion, (value) => value === 'cleared' || value === null, 'Person control should clear the field');
+    assert.equal(await inked(), false, 'A cleared field should show no dots');
   });
 });
 
@@ -100,7 +108,7 @@ test('without WebGL the field draws round dots with little work per frame', asyn
     const work = await page.evaluate<{ kind: string; objects: number; calls: number }>(`(() => {
       let objects = 0;
       let calls = 0;
-      for (const name of ['Path2D', 'ImageData']) {
+      for (const name of ['Path2D', 'ImageData', 'OffscreenCanvas', 'Uint8ClampedArray', 'Int32Array', 'Uint32Array']) {
         window[name] = new Proxy(window[name], {
           construct(target, args) { objects++; return Reflect.construct(target, args); },
         });
