@@ -1,10 +1,10 @@
 import { createSpace, toolResult, waitFor } from './g1-tools.ts';
 import { openPage } from './g2-tools.ts';
-import { focusWindow, hook, openOverview, overviewUrl, windows } from './g3-tools.ts';
+import { focusWindow, hook, openOverview } from './g3-tools.ts';
 import type { PersonPage } from './g3-tools.ts';
 import { withManualHarness } from './manual-script.ts';
 import type { ManualScript } from './manual-script.ts';
-import { letAgentDrive } from './manual-tools.ts';
+import { letAgentDrive, showOverview } from './manual-tools.ts';
 import { dockOn } from './person.ts';
 
 const setTheme = (page: PersonPage, theme: 'light' | 'dark') => page.command('Emulation.setEmulatedMedia', {
@@ -50,14 +50,8 @@ export default {
       await status('space_mark_error', failed.spaceId, { message: 'The shop shows no stock' });
       await dockOn(await harness.person.connectTab(paused.tabId)).click('Pause');
 
-      const showOverview = async () => {
-        const window = (await windows(harness)).find(({ tabs }) => tabs?.some((tab) => tab.url === overviewUrl(harness)));
-        if (window?.id === undefined) throw new Error('The Overview is closed');
-        await overview.command('Page.bringToFront');
-        await focusWindow(harness, window.id);
-      };
       await setTheme(overview, 'light');
-      await showOverview();
+      await showOverview(harness, overview);
       // The Person judges a picture that never comes.
       await waitFor(() => overview.evaluate<number>(`[...document.querySelectorAll(${JSON.stringify(hook('space-preview'))})]
         .filter((image) => image.checkVisibility()).length`), (count) => count === 4, 'Every card should show its page')
@@ -65,11 +59,11 @@ export default {
       await operator.check('Overview, light theme');
       await setTheme(overview, 'dark');
       await operator.check('Overview, dark theme');
-      await showOverview();
+      await showOverview(harness, overview);
       await operator.check('Overview focus by keyboard');
-      await showOverview();
+      await showOverview(harness, overview);
       await operator.check('Overview actions by keyboard');
-      await showOverview();
+      await showOverview(harness, overview);
       await operator.check('Card menu by keyboard');
 
       // The Person may have left the Space paused, taken over or stopped.

@@ -104,7 +104,8 @@ export async function runManualScript(script: ManualScript, name: string, {
       let previous: string | undefined;
       let shown: string | undefined;
       while (state && !answered.signal.aborted) {
-        const seen = await state();
+        // The Person may have closed the window it reads. They can still judge the point.
+        const seen = await state().catch((error: Error) => `nothing (${error.message})`);
         // A value that is still changing would fill the terminal.
         if (seen === previous && seen !== shown && !answered.signal.aborted) {
           print(`  The script sees: ${seen}`);
@@ -114,7 +115,8 @@ export async function runManualScript(script: ManualScript, name: string, {
         await pause(stateMs);
       }
     }
-    const playing = Promise.all([play(), watch()]);
+    const watching = watch();
+    const playing = play();
     try {
       return verdicts[point] = await Promise.race([
         answer(question.signal), playing.then(() => new Promise<never>(() => {})),
@@ -122,7 +124,9 @@ export async function runManualScript(script: ManualScript, name: string, {
     } finally {
       answered.abort();
       question.abort();
-      await playing;
+      await watching;
+      // Only after an answer: a scene can hang on a paused Agent, and a Person who stops must not wait for it.
+      if (verdicts[point]) await playing;
     }
   };
 

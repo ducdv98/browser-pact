@@ -1,11 +1,11 @@
-import { globSync } from 'node:fs';
+import { existsSync, globSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { waitFor } from './g1-tools.ts';
 import { focusWindow, hook, textAt } from './g3-tools.ts';
-import { demoShop, navigate, openG4Page, requestByPath, stateFolder, waitForRequest } from './g4-tools.ts';
+import { demoShop, navigate, openG4Page, stateFolder } from './g4-tools.ts';
 import { withManualHarness } from './manual-script.ts';
 import type { ManualScript } from './manual-script.ts';
 import { letAgentDrive, openNotes, placeWindow } from './manual-tools.ts';
@@ -36,7 +36,7 @@ export default {
       + 'Move the mouse over the page: the Dock comes with a REC mark, and goes away about 2 seconds after the mouse rests. '
       + 'Then leave the page with the mouse, so that the Dock is not in the rest of the recording.',
     'Stop recording': 'Click Controls in the side panel. A clock counts the time of the recording. Click Stop recording, once. The clock and the button go away, '
-      + 'and the red glow and the Dock come back.',
+      + 'the red glow and the Dock come back, and this terminal says that the player is saved.',
     'Play the recording': 'A new window shows the recording. Click Play below the picture; scroll down if you do not see it. The picture is sharp and shows the whole bug: the kettle, the checkout, the ZIP and the page that hangs. '
       + 'The arrow moves as it did, and the captions name the steps. Nothing of the side panel is in the picture; '
       + 'the Dock is there only while you moved the mouse over the page.',
@@ -50,13 +50,19 @@ export default {
       const { page, windowId, report, record } = tab;
       const click = (name: string) => tab.action('click', { target: hook(name) });
 
+      /** The request in the open step. An earlier round has the same ones, so the network log cannot tell. */
+      async function requestInStep(path: string, status: number) {
+        const find = async () => (await report.get()).report.steps.at(-1)?.requests
+          .find((request) => new URL(request.url).pathname === path && request.status === status);
+        return waitFor(find, Boolean, `The shop should answer ${path} with ${status}`);
+      }
       async function showBug() {
         await navigate(tab, `${url}/product/kettle`);
         await report.start(title, { bugId: 'SHOP-44', environment: 'Demo shop', expected: 'A shipping price', actual: 'The page hangs' });
         await report.step(steps[0], { expect: 'The page says Added to cart.' });
         await delay(1_500);
         await click('add-to-cart');
-        await waitForRequest(tab, '/api/cart/add', 200);
+        await requestInStep('/api/cart/add', 200);
         await delay(1_500);
         await report.step(steps[1], { expect: 'The page asks for a ZIP code.' });
         await navigate(tab, `${url}/checkout`);
@@ -65,26 +71,34 @@ export default {
         await tab.action('type', { target: hook('shipping-zip'), text: '01234', clear: true, slowly: true });
         await delay(500);
         await click('calculate-shipping');
-        await waitForRequest(tab, '/api/shipping', 500);
+        const failed = await requestInStep('/api/shipping', 500);
         await delay(1_500);
-        const last = (await report.get()).report.steps.at(-1);
         await report.note({
-          requestId: requestByPath(last, '/api/shipping', 500), purpose: 'Calculates the shipping price',
+          requestId: failed!.requestId, purpose: 'Calculates the shipping price',
           fields: [{ name: 'status', expected: '200', actual: '500' }],
         });
         await report.update({
           attempts: { reproduced: 1, total: 1 }, hypothesis: 'The shop drops the leading 0 of the ZIP code.',
         });
       }
-      /** The Person may take over at any time. Then the Agent starts again. */
+      /** Whether the Agent came to the end. The Person may take over at any time, and must be able to judge a shop that fails. */
       async function agentShowsBug(answered?: AbortSignal) {
-        await letAgentDrive(harness, tab);
+        // This brings the shop to the front, so not in every round: the Person may be typing in the terminal.
+        const control = async () => (await tab.readSpace())?.control;
+        if (await control() !== 'AGENT_CONTROL') await letAgentDrive(harness, tab);
+        const finish = () => {
+          operator.print('  The Agent finishes this round first.');
+          // A paused Agent would never finish.
+          void control().then((now) => now === 'AGENT_PAUSED' ? letAgentDrive(harness, tab) : undefined).catch(() => undefined);
+        };
+        answered?.addEventListener('abort', finish);
         try {
           await showBug();
         } catch (error) {
-          if ((await tab.readSpace())?.control === 'AGENT_CONTROL') throw error;
-          operator.print('You took control, so the Agent starts again.');
+          operator.print(`  The Agent did not finish this round: ${error instanceof Error ? error.message : error}`);
           return false;
+        } finally {
+          answered?.removeEventListener('abort', finish);
         }
         // Time to read the end of the report before the next one starts.
         if (answered) await delay(6_000, undefined, { signal: answered }).catch(() => undefined);
@@ -109,7 +123,8 @@ export default {
         return `steps in the report: ${count}`;
       });
       operator.print('\nThe Agent shows the bug once more. Wait for the next question.');
-      while (!await agentShowsBug());
+      for (let attempt = 0; attempt < 3 && !await agentShowsBug(); attempt++);
+      await focusWindow(harness, windowId);
       await operator.check('Network in the panel');
       await operator.check('Console in the panel');
 
@@ -139,22 +154,30 @@ export default {
       await navigate(tab, `${url}/product/kettle`);
       await report.start(title);
       const { recording } = await record.start({ maxMinutes: 15 });
+      const player = join(stateFolder(harness), 'recordings', recording, 'recording.html');
       let shown = false;
       const recorded = async () => {
         const { active, frames } = await record.status();
-        return active ? `recording, frames: ${frames ? 'yes' : 'none yet'}` : 'the recording has stopped';
+        return active ? `recording, frames: ${frames ? 'yes' : 'none yet'}`
+          : `the recording has stopped; its player is ${existsSync(player) ? 'saved' : 'NOT saved yet'}`;
       };
       await operator.check('While the Agent records', async () => { if (!shown) shown = await agentShowsBug(); }, recorded);
       await operator.check('Stop recording', undefined, recorded);
-      if ((await record.status()).active) await record.stop();
-      const { path } = await record.export(recording);
-      const player = await harness.person.open(pathToFileURL(path).href);
-      await player.command('Page.bringToFront');
-      await waitFor(() => player.evaluate<number>("document.querySelectorAll('#steps button').length"), (count) => count === steps.length,
+      // The button also saves the player. The Person has judged it, and the next points need a player in any case.
+      const saved = (await record.status()).active ? false
+        : await waitFor(async () => existsSync(player), Boolean, 'The button should save the player').catch(() => false);
+      if (!saved) {
+        operator.print('  Stop recording saved no player, so the script saves it now.');
+        if ((await record.status()).active) await record.stop();
+        await record.export(recording);
+      }
+      const video = await harness.person.open(pathToFileURL(player).href);
+      await video.command('Page.bringToFront');
+      await waitFor(() => video.evaluate<number>("document.querySelectorAll('#steps button').length"), (count) => count === steps.length,
         'The player should list the steps').catch((error) => operator.print(`  The script sees: ${error.message}`));
       let ended = false;
       await operator.check('Play the recording', undefined, async () => {
-        ended ||= await player.evaluate<boolean>("(({ value, max }) => Number(value) >= Number(max))(document.querySelector('#position'))");
+        ended ||= await video.evaluate<boolean>("(({ value, max }) => Number(value) >= Number(max))(document.querySelector('#position'))");
         return `the recording was played to its end: ${ended ? 'yes' : 'not yet'}`;
       });
       await operator.check('Steps and controls of the player');

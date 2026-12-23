@@ -3,7 +3,7 @@ import { openPage } from './g2-tools.ts';
 import { focusWindow, openOverview, overviewUrl, windows } from './g3-tools.ts';
 import { withManualHarness } from './manual-script.ts';
 import type { ManualScript } from './manual-script.ts';
-import { letAgentDrive, letPersonDrive, openNotes, placeWindow } from './manual-tools.ts';
+import { letAgentDrive, letPersonDrive, openNotes, placeWindow, showOverview } from './manual-tools.ts';
 import { dockOn } from './person.ts';
 
 const story = 'The parcel for the garden shop leaves at nine. It holds two trowels, a watering can and a pair of shears. '
@@ -27,7 +27,7 @@ export default {
     'Give back': 'Click Give back in the Dock, once. The red glow comes back, the Dock shows Take over again, and the Agent '
       + 'starts its text again within about two seconds.',
     'Pause and Resume': 'Click Pause in the Dock, once, while letters appear. The typing stands still, the glow turns amber and the Dock says Paused. '
-      + 'Wait a few seconds and click Resume. The typing goes on where it stopped, with no letter lost or doubled.',
+      + 'Wait a few seconds and click Resume. The typing goes on where it stopped, with no letter lost or doubled, and does not start again from the beginning.',
     'Take over and give back by hotkey': 'Do not use the mouse. Press Alt+Shift+E (Option+Shift+E on macOS) while letters appear: the typing stops '
       + 'and the Dock says You’re in control. Press it again: the Agent writes again. The hotkey leaves no letter of its own in a field.',
     'Hotkey for the Overview': 'Press Alt+Shift+S (Option+Shift+S on macOS) in the window of the Space. The Overview comes to the front, and the Agent keeps driving. '
@@ -35,14 +35,16 @@ export default {
     'Hotkey for the side panel': 'Press Alt+Shift+R (Option+Shift+R on macOS) in the window of the Space. The side panel opens beside the page '
       + 'and shows the name Parcel desk, and the Agent keeps driving.',
     'Your window over the Space': 'Your own window now covers the whole Space, and the Agent works below it. Type in your window for about 15 seconds. '
-      + 'Every letter lands in your window. It stays in front and keeps the focus, and nothing flashes or jumps.',
+      + 'Every letter lands in your window. It stays in front and keeps the focus, and nothing flashes or jumps. '
+      + 'This terminal says that your window covers the whole Space (if not, move it until it does), and the number of texts that the Agent finished below it goes up.',
     'Take over a Space that was covered': 'Move your own window away by its title bar. The Space below is not frozen: the Agent’s text is there and grows. '
       + 'Click Take over, once. The typing stops at once.',
     'Turn on Notify me': 'The Overview is in front. Click Notify me at the top. Chrome asks whether the extension may show notifications. '
-      + 'Allow it, and also allow notifications from Chrome if your system asks. The switch is then on.',
+      + 'Allow it, and also allow notifications from Chrome if your system asks. The switch is then on. On macOS also look in System Settings, '
+      + 'Notifications: Google Chrome must be allowed to notify, and no Focus may be on.',
     'Notification of a hand-off': 'Come back to this terminal and wait. About 8 seconds after this text the Agent hands off, and one notification appears. '
       + `It says Hand-off and ${reason}, and names neither the Space (Parcel desk) nor the page (Delivery desk). `
-      + 'Click it: the window of the Space comes to the front. To see it again, click Give back and come back to this terminal.',
+      + 'Click it: the window of the Space comes to the front. If it was gone too soon, look in the Notification Center. To see it again, click Give back and come back to this terminal.',
     'Hand-off on the page': `The Dock says Your turn and ${reason}. There is no glow and the Agent does not type. `
       + 'Type in the right field and click Count a parcel: both work. Click Give back, once: the Agent writes again.',
     Stop: 'Click Stop in the Dock, once, while letters appear. The typing stops at once, the glow and the arrow go away, and the Dock says '
@@ -59,20 +61,21 @@ export default {
       let writing: Promise<void> | undefined;
       let answer = 'none yet';
       let finished = 0;
+      let brokenOff = 0;
       async function write() {
         const reply = await harness.agents[0].callTool({
           name: 'browser_type', arguments: { tabId, target: '#note', text: story, clear: true, slowly: true },
         }, undefined, { timeout: 600_000 });
         const [text] = reply.content as { text?: string }[];
         answer = reply.isError ? text?.text?.split(':')[0] ?? 'an error' : 'done';
-        if (!reply.isError) finished++;
+        if (reply.isError) brokenOff++;
+        else finished++;
       }
       const agentWrites = async (answered: AbortSignal) => {
         while (!answered.aborted) {
-          if (!writing && (await readSpace())?.control === 'AGENT_CONTROL') {
-            writing = write().finally(() => { writing = undefined; });
-            // The run may end while the Agent still writes.
-            writing.catch(() => undefined);
+          if (!writing && (await readSpace())?.control === 'AGENT_CONTROL' && !answered.aborted) {
+            // The Agent goes on into the next point, and the run may end while it writes.
+            writing = write().catch((error: Error) => { answer = error.message; }).finally(() => { writing = undefined; });
           }
           await delay(300, undefined, { signal: answered }).catch(() => undefined);
         }
@@ -95,14 +98,8 @@ export default {
         const text = await page.evaluate<string>("document.querySelector('#note').value");
         return `${await control()}; the Agent’s text has ${story.startsWith(text) ? 'no wrong letter' : 'A WRONG LETTER'}`;
       };
+      const withBreaks = async () => `${await withText()}; times its typing was broken off: ${brokenOff}`;
       const agentDrives = () => letAgentDrive(harness, space);
-      const showOverview = async () => {
-        const window = (await windows(harness)).find(({ tabs }) => tabs?.some((tab) => tab.url === overviewUrl(harness)));
-        if (window?.id === undefined) throw new Error('The Overview is closed');
-        await overview.command('Page.bringToFront');
-        await focusWindow(harness, window.id);
-      };
-
       const panels = async () => {
         const { targetInfos } = await harness.browser.send<{ targetInfos: { targetId: string; url: string }[] }>('Target.getTargets');
         return targetInfos.filter(({ url }) => url === `chrome-extension://${harness.extensionId}/panel.html`);
@@ -121,7 +118,8 @@ export default {
       await letPersonDrive(harness, space);
       await operator.check('Give back', agentWrites, control);
       await agentDrives();
-      await operator.check('Pause and Resume', agentWrites, withText);
+      brokenOff = 0;
+      await operator.check('Pause and Resume', agentWrites, withBreaks);
       await agentDrives();
       await operator.check('Take over and give back by hotkey', agentWrites, withText);
       await agentDrives();
@@ -158,7 +156,7 @@ export default {
 
       await agentDrives();
       const enabled = () => overview.evaluate<string>("document.querySelector('[data-testid=\"notify-me\"]')?.getAttribute('aria-checked')");
-      await showOverview();
+      await showOverview(harness, overview);
       await operator.check('Turn on Notify me', undefined, async () => {
         const allowed = await overview.evaluate<boolean>("chrome.permissions.contains({ permissions: ['notifications'] })");
         return `Notify me is ${await enabled() === 'true' ? 'on' : 'off'}; the extension ${allowed ? 'may' : 'may not'} show notifications`;
@@ -167,7 +165,8 @@ export default {
         await delay(8_000, undefined, { signal: answered }).catch(() => undefined);
         if (!answered.aborted && (await readSpace())?.control === 'AGENT_CONTROL') await handOff();
       }, control);
-      if ((await readSpace())?.userReason !== 'handoff') {
+      // The Person can take over at any moment, also just before the Hand-off.
+      for (let attempt = 0; attempt < 3 && (await readSpace())?.userReason !== 'handoff'; attempt++) {
         await agentDrives();
         await handOff();
       }

@@ -203,13 +203,35 @@ test('the script shows a state it reads once for each change, and the verdict st
   assert.deepEqual(evidence().measurements, { 'Edge light': 'fail', Dock: 'fail' });
 });
 
-test('a state that cannot be read ends the script without evidence', async (t) => {
-  const { file, run } = operator(t, ['y'], {
-    async run({ check }) {
-      await check('Edge light', undefined, async () => { throw new Error('The page is gone'); });
+test('a state that cannot be read is shown, and the Person can still answer', async (t) => {
+  const { file, evidence } = operator(t, []);
+  const printed: string[] = [];
+  let enough = () => {};
+  const failed = new Promise<void>((resolve) => { enough = resolve; });
+  let reads = 0;
+  await runManualScript({
+    ...script,
+    async run({ check, tested }) {
+      tested({ browserVersion: 'Chrome/150.0.1.2' });
+      await check('Edge light', undefined, async () => {
+        if (++reads === 3) enough();
+        throw new Error('The page is gone');
+      });
+      await check('Dock');
     },
+  }, 'example', {
+    directory: join(file, '..'), print: (line) => printed.push(line), stateMs: 1,
+    ask: async () => { await failed; return 'n'; },
   });
-  await assert.rejects(run, /The page is gone/);
+  assert.deepEqual(printed.filter((line) => line.includes('sees')), ['  The script sees: nothing (The page is gone)']);
+  assert.equal(evidence().verdict, 'fail');
+});
+
+test('a Person who stops does not wait for a scene that hangs', { timeout: 5_000 }, async (t) => {
+  const { file, run } = operator(t, ['q'], {
+    async run({ check }) { await check('Edge light', () => new Promise(() => {})); },
+  });
+  assert.equal(await run(), 'stopped');
   assert.equal(existsSync(file), false);
 });
 

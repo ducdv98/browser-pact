@@ -1,7 +1,7 @@
 /** What several manual scripts need. A Person may leave a scene in any state, so these work from every one. */
 import { toolResult, waitFor } from './g1-tools.ts';
-import { extensionWorker, focusWindow, spaces } from './g3-tools.ts';
-import type { Harness } from './g3-tools.ts';
+import { extensionWorker, focusWindow, overviewUrl, spaces, windows } from './g3-tools.ts';
+import type { Harness, PersonPage } from './g3-tools.ts';
 
 export type Bounds = { left: number; top: number; width: number; height: number };
 
@@ -34,6 +34,14 @@ export async function letPersonDrive(harness: Harness, space: SpaceWindow) {
   if ((await readSpace(harness, space))?.userReason === 'takeover') return;
   await letAgentDrive(harness, space);
   await toggleControl(harness, space);
+}
+
+/** Brings the Overview, opened with openOverview(), to the front. */
+export async function showOverview(harness: Harness, overview: PersonPage) {
+  const window = (await windows(harness)).find(({ tabs }) => tabs?.some((tab) => tab.url === overviewUrl(harness)));
+  if (window?.id === undefined) throw new Error('The Overview is closed');
+  await overview.command('Page.bringToFront');
+  await focusWindow(harness, window.id);
 }
 
 export async function placeWindow(harness: Harness, windowId: number, bounds: Bounds) {
