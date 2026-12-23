@@ -122,6 +122,15 @@ test('shows the live Repro, Network and Console, copies Markdown and saves evide
       'Show the masked multipart payload');
     assert.match(multipart ?? '', /redacted/);
     assert.doesNotMatch(multipart ?? '', /multipart-panel-secret/);
+    await tab.page.evaluate(`fetch('/echo?type=application/x-www-form-urlencoded', { method: 'POST', body: new Uint8Array(
+      Uint16Array.from('item=utf16-kettle&password=utf16-panel-secret', (char) => char.charCodeAt(0)).buffer) })`);
+    await setFilter('network-url-filter', '/echo');
+    await waitFor(rows, (items) => items.length === 1 && /200/.test(items[0]), 'Show the UTF-16 request');
+    await click('network-row');
+    const wide = await waitFor(async () => (await textAt(panel, hook('network-detail')))?.replaceAll('\0', ''),
+      (text) => /utf16-kettle/.test(text ?? ''), 'Show the UTF-16 response');
+    assert.match(wide ?? '', /redacted/);
+    assert.doesNotMatch(wide ?? '', /utf16-panel-secret/);
     await setFilter('network-url-filter', '');
     await click('network-errors-only');
     await waitFor(rows, (items) => items.length > 0 && items.every((item) => /404/.test(item)) &&
