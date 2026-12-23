@@ -7,40 +7,101 @@ export interface FieldRenderer {
   clear(): void;
 }
 
+const opacitySteps = 12;
+// Dots are placed to 1/8 and sized to 1/32 of a device pixel.
+const placeSteps = 8;
+const sizeSteps = 32;
+
+interface Stamp {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  coverage: Uint8Array;
+}
+
+/** How much of each device pixel a circle covers, from 0 to 255. `x` and `y` place its centre in pixel 0, 0. */
+function circleStamp(radius: number, x: number, y: number): Stamp {
+  const left = Math.floor(x - radius);
+  const top = Math.floor(y - radius);
+  const width = Math.ceil(x + radius) - left;
+  const height = Math.ceil(y + radius) - top;
+  const coverage = new Uint8Array(width * height);
+  const lines = 16;
+  for (let row = 0; row < height; row++) {
+    for (let col = 0; col < width; col++) {
+      const start = left + col - x;
+      let covered = 0;
+      for (let line = 0; line < lines; line++) {
+        const dy = top + row + (line + 0.5) / lines - y;
+        const half = Math.sqrt(Math.max(0, radius * radius - dy * dy));
+        covered += Math.max(0, Math.min(start + 1, half) - Math.max(start, -half));
+      }
+      coverage[row * width + col] = Math.round(255 * covered / lines);
+    }
+  }
+  return { left, top, width, height, coverage };
+}
+
+/**
+ * Writes the dots into one reused pixel buffer. Canvas shapes would leave Chrome thousands of path segments
+ * per frame, which it frees late.
+ */
 export function createCanvasRenderer(canvas: HTMLCanvasElement): FieldRenderer | undefined {
   const context = canvas.getContext('2d');
   if (!context) return;
-  const bands = 12;
+  let ratio = 1;
+  let image: ImageData | undefined;
+  let pixels = new Int32Array();
+  const stamps: Stamp[][] = [];
+
+  function stampFor(size: number, x: number, y: number) {
+    const places = stamps[size] ??= [];
+    return places[y * placeSteps + x] ??= circleStamp(size / sizeSteps, x / placeSteps, y / placeSteps);
+  }
+
   return {
     kind: '2d',
     resize(width, height, scale) {
       canvas.width = Math.round(width * scale);
       canvas.height = Math.round(height * scale);
-      context.setTransform(scale, 0, 0, scale, 0, 0);
+      ratio = scale;
+      // A page can have no size, which ImageData refuses.
+      image = canvas.width && canvas.height ? new ImageData(canvas.width, canvas.height) : undefined;
+      pixels = image ? new Int32Array(image.data.buffer) : new Int32Array();
     },
-    draw(dots, color) {
-      this.clear();
-      context.fillStyle = `rgb(${color.join(' ')})`;
-      // Batch dots of similar intensity so even a large grid needs only a few fills.
-      const paths = Array.from({ length: bands }, () => new Path2D());
+    draw(dots, [red, green, blue]) {
+      if (!image) return;
+      const { width, height } = image;
+      const ink = blue << 16 | green << 8 | red;
+      pixels.fill(0);
       for (let index = 0; index < dots.length; index += 4) {
-        const x = dots[index];
-        const y = dots[index + 1];
-        const radius = dots[index + 2];
-        const path = paths[Math.min(bands - 1, Math.floor(dots[index + 3] * bands))];
-        path.moveTo(x + radius, y);
-        path.arc(x, y, radius, 0, 2 * Math.PI);
+        const x = Math.round(dots[index] * ratio * placeSteps);
+        const y = Math.round(dots[index + 1] * ratio * placeSteps);
+        const column = Math.floor(x / placeSteps);
+        const line = Math.floor(y / placeSteps);
+        const stamp = stampFor(
+          Math.round(dots[index + 2] * ratio * sizeSteps), x - column * placeSteps, y - line * placeSteps,
+        );
+        const step = Math.min(opacitySteps - 1, Math.floor(dots[index + 3] * opacitySteps));
+        const opacity = (step + 0.5) / opacitySteps / 255;
+        const left = column + stamp.left;
+        const top = line + stamp.top;
+        const right = Math.min(stamp.width, width - left);
+        const bottom = Math.min(stamp.height, height - top);
+        for (let row = Math.max(0, -top); row < bottom; row++) {
+          for (let col = Math.max(0, -left); col < right; col++) {
+            const at = (top + row) * width + left + col;
+            const below = pixels[at] >>> 24;
+            const alpha = below + (255 - below) * opacity * stamp.coverage[row * stamp.width + col] + 0.5;
+            pixels[at] = alpha << 24 | ink;
+          }
+        }
       }
-      for (const [band, path] of paths.entries()) {
-        context.globalAlpha = (band + 0.5) / bands;
-        context.fill(path);
-      }
+      context.putImageData(image, 0, 0);
     },
     clear() {
-      context.save();
-      context.resetTransform();
       context.clearRect(0, 0, canvas.width, canvas.height);
-      context.restore();
     },
   };
 }

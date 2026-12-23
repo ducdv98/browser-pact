@@ -153,7 +153,7 @@ If the file already has other settings, add `"autoUpdate": false` to them. To up
 2. Remove browser-pact at `chrome://extensions`.
 3. If you connected Claude Code for all folders, run `claude mcp remove --scope user browser-pact`. If you connected another agent, remove browser-pact from its MCP settings.
 
-Your logs, reports, recordings, captures and settings stay in `~/.browser-pact`. Delete that folder if you do not want them. A separate profile that you started for sites you do not trust is in the folder that its command printed; delete that too. Uninstalling does not touch your browser profile.
+Your logs, reports, recordings, captures and settings stay in `~/.browser-pact`, and so do the separate profiles that you started for sites you do not trust (in `isolated`). Delete that folder if you do not want them. Separate profiles made by earlier builds are in `~/.browser-pact-isolated`; delete that folder too. Uninstalling does not touch your browser profile.
 
 ## Known limitations
 
@@ -174,8 +174,10 @@ The [full list](docs/Technical%20specification.md#known-limitations-by-design-in
 - [Technical specification](docs/Technical%20specification.md): how everything behaves, with [all the tools](docs/Technical%20specification.md#mcp-tools) and the [security rules](docs/Technical%20specification.md#security)
 - [Architecture design](docs/Architecture%20design.md), [PRD](docs/PRD.md) and [Roadmap](docs/Roadmap.md): how it is built, what it must do and what comes next
 - [GLOSSARY.md](GLOSSARY.md): what words such as Space, Dock and Hand-off mean
+- [SECURITY.md](SECURITY.md): how to report a vulnerability in private, and how to verify a release
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to build, test and propose a change
 - [Releases](https://github.com/ducdv98/browser-pact/releases) and [issues](https://github.com/ducdv98/browser-pact/issues)
 
 ## Licence
 
-[MIT](LICENSE)
+[MIT](LICENSE). A release also contains code of other libraries. Their licences are in `THIRD-PARTY-NOTICES.txt` in the release file, and after installation in `~/.browser-pact/current/`.

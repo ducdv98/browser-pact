@@ -32,6 +32,8 @@
     "check:g5": "node scripts/check-g0.ts --g5 --retry-e2e",
     "check:g6": "node scripts/check-g6.ts",
     "evidence": "node scripts/evidence.ts",
+    "prebenchmark": "npm run build",
+    "benchmark": "node bench/run.ts",
     "check:tool-schemas": "node scripts/check-tool-schemas.ts",
     "generate:cdp-known-methods": "node scripts/cdp-protocol-diff.mjs --history",
     "check:cdp-known-methods": "node scripts/cdp-protocol-diff.mjs --check",

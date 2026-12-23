@@ -24,6 +24,8 @@
 
 **Runs after the last fixes:** Run 51067270211 (13, on 3cabe02) had no failure and no retry, but does not count: two macOS jobs and macOS Brave got no machine, and one Linux job passed its 20-minute limit because the Ubuntu mirror sent its packages at 65 kB/s (16 minutes, where 1 s is normal). The workflow now ends a download after 90 s and tries another mirror.
 
+Run 51071981253 (14) was not clean: the new Dock click test in `take-over` needed a retry on x64 headless. The cause is a product defect, ticket 23. The three runs start again after it is fixed. A macOS typecheck also got no machine.
+
 **Also seen:**
 
 - The overlay only removes an iframe whose `src` names another extension. A frame that goes there later stays, and Chrome then refuses the debugger until it leaves.

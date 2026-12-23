@@ -1,14 +1,17 @@
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { crc32, deflateRawSync } from 'node:zlib';
 import { build } from 'esbuild';
+import type { Metafile } from 'esbuild';
 import packageInfo from '../package.json' with { type: 'json' };
 import { PRODUCT_NAME } from '../shared/identity.ts';
 import { PROTOCOL_VERSION } from '../shared/protocol.ts';
 import { VERSION } from '../shared/version.ts';
+import { buildExtension } from './build-extension.ts';
+import { NOTICES_FILE, licenceNotices } from './licence-notices.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const MIN_PROTOCOL = PROTOCOL_VERSION - 1;
@@ -59,10 +62,18 @@ export async function buildRelease(options: { outputDir: string; tag: string }) 
   if (options.tag !== `v${VERSION}` || packageInfo.version !== VERSION) {
     throw new Error(`Tag ${options.tag} does not match release version ${VERSION}.`);
   }
-  const extension = spawnSync(process.execPath, [join(root, 'scripts/build-extension.ts')], { cwd: root, stdio: 'inherit' });
-  if (extension.status !== 0) throw new Error('The extension build failed.');
-
   const files = new Map<string, Buffer>();
+  const metafiles: Metafile[] = [];
+  // A fresh folder, so that nothing left in dist by an earlier build gets into the release.
+  const extensionDirectory = await mkdtemp(join(tmpdir(), 'bp-extension-'));
+  try {
+    metafiles.push(await buildExtension(extensionDirectory));
+    for (const path of await listFiles(extensionDirectory)) {
+      files.set(`extension/${path}`, await readFile(join(extensionDirectory, path)));
+    }
+  } finally {
+    await rm(extensionDirectory, { recursive: true, force: true });
+  }
   const bundled = async (entry: string, path: string) => {
     const result = await build({
       absWorkingDir: root,
@@ -72,21 +83,21 @@ export async function buildRelease(options: { outputDir: string; tag: string }) 
       format: 'esm',
       target: 'node24',
       write: false,
+      metafile: true,
       legalComments: 'none',
       banner: { js: "import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" },
     });
     files.set(path, Buffer.from(result.outputFiles[0].contents));
+    metafiles.push(result.metafile);
   };
   await bundled('broker/broker.ts', 'broker.mjs');
   await bundled('mcp/server.ts', 'mcp/server.mjs');
   await bundled('mcp/run-child.ts', 'mcp/run-worker.mjs');
   await bundled('broker/recover.ts', 'bin/recover.mjs');
+  files.set('LICENSE', await readFile(join(root, 'LICENSE')));
+  files.set(NOTICES_FILE, Buffer.from(await licenceNotices(root, metafiles)));
   files.set('mcp/run-child.sh', await readFile(join(root, 'mcp/run-child.sh')));
   files.set('mcp/recording-player.html', await readFile(join(root, 'mcp/recording-player.html')));
-  const extensionDirectory = join(root, 'dist/extension');
-  for (const path of await listFiles(extensionDirectory)) {
-    files.set(`extension/${path}`, await readFile(join(extensionDirectory, path)));
-  }
 
   const hashes: Record<string, string> = {};
   for (const path of [...files.keys()].sort()) hashes[path] = createHash('sha256').update(files.get(path)!).digest('hex');

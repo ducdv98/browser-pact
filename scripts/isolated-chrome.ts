@@ -2,13 +2,13 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { BROWSER_KEYS, browserLabel, findBrowser } from '../broker/browsers.ts';
 import type { BrowserKey } from '../broker/browsers.ts';
 import { runInstall, shellQuote } from '../broker/install.ts';
-import { MCP_SERVER_NAME, STATE_FOLDER_ENV } from '../shared/identity.ts';
+import { MCP_SERVER_NAME, STATE_FOLDER_ENV, resolveStateFolder } from '../shared/identity.ts';
 
 export interface IsolatedContext {
   platform: string;
@@ -32,6 +32,22 @@ interface Plan {
   env: NodeJS.ProcessEnv;
 }
 
+// Neither the updater nor the uninstaller removes `isolated` from the state folder.
+function profileFolder(name: string, context: IsolatedContext) {
+  const chosen = context.env.BROWSER_PACT_ISOLATED_HOME;
+  if (chosen !== undefined) return resolve(chosen, name);
+  const folder = resolve(resolveStateFolder(context.userHome, context.env), 'isolated', name);
+  const earlier = join(context.userHome, '.browser-pact-isolated', name);
+  if (existsSync(earlier) && !existsSync(folder)) {
+    throw new IsolatedRefusal([
+      `The profile "${name}" is still in the folder that earlier builds used. Close its browser, then move it:`,
+      `  mkdir -p ${shellQuote(dirname(folder))} && mv ${shellQuote(earlier)} ${shellQuote(folder)}`,
+      `If an Agent is connected to it, remove that connection (claude mcp remove ${MCP_SERVER_NAME}-${name}) and add it again with the command printed at the next start.`,
+    ].join('\n'));
+  }
+  return folder;
+}
+
 export function planIsolated(argv: string[], context: IsolatedContext): Plan {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -48,7 +64,7 @@ export function planIsolated(argv: string[], context: IsolatedContext): Plan {
   }
   const executable = findBrowser(browser, context.platform, context.env);
   if (!executable) throw new IsolatedRefusal(`${browserLabel[browser]} was not found. Install it or set its path variable.`);
-  const base = join(context.env.BROWSER_PACT_ISOLATED_HOME ?? join(context.userHome, '.browser-pact-isolated'), name);
+  const base = profileFolder(name, context);
   const profile = join(base, 'profile');
   const config = join(profile, 'xdg-config');
   const linuxBrave = browser === 'brave' && context.platform === 'linux';
