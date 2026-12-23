@@ -68,7 +68,7 @@ export function registerPersonControls(registry: SpaceRegistry, recovered: Promi
     });
     port.onMessage.addListener((request: OverlayRequest | null) => {
       if (request?.type === 'gate-reply' || request?.type === 'claimed' || request?.type === 'human-button'
-        || request?.type === 'dock-pointer') {
+        || request?.type === 'dock-pointer' || request?.type === 'human-key') {
         channel.handle(tabId, sender.frameId ?? 0, port, request);
       } else if (request?.type === 'heartbeat') {
         send(port, { type: 'state', state: stateFor(tabId) });

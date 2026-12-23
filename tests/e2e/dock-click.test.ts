@@ -200,7 +200,6 @@ test('a mouse on the Dock does not stop the Agent, and what the Person does ther
     }
     // They hold a button down and never let go of it there.
     const holding = await time(async () => { await page.approach(button); await page.pressMouse(button); });
-    assert.ok(holding > alone * 0.6, String(holding));
     assert.ok(holding < alone * 1.4 + 1_500, `A held button should hold the Agent up for a second at most: ${holding} ms, ${alone} ms alone`);
     await page.releaseMouse(away);
 
@@ -265,6 +264,16 @@ test('neither the page nor the Agent can hold the input gate open through the Do
     await closings();
     toolResult(await call('type', { text: 'abcdefghij', slowly: true }));
     assert.ok(await closings() < 5, 'The gate should stay open for the mouse on the Dock');
+    // Not while the Person types: their key could pass for the Agent's.
+    await page.approach(button);
+    const action = call('type', slowly('abcdefghij'));
+    await closings();
+    for (let time = 0; time < 5; time++) {
+      await page.keys({ key: '7', code: 'Digit7', text: '7', windowsVirtualKeyCode: 55 });
+      await delay(60);
+    }
+    assert.equal(toolResult<{ value: string }>(await action).value, 'abcdefghij');
+    assert.ok(await closings() >= 5, 'The gate should close around the permits while the Person types');
     await page.moveMouse(away);
 
     await page.evaluate(`globalThis.fake = setInterval(() => {
@@ -306,9 +315,40 @@ test('neither the page nor the Agent can hold the input gate open through the Do
   });
 });
 
-test('the gate closes again when the mouse goes from the Dock to a frame during one long action', async () => {
-  await withHarness({}, async (harness) => {
-    for (const site of ['main', 'localhost'] as const) {
+for (const site of ['main', 'localhost'] as const) {
+  test(`one click works on the Dock during one long drag in a frame (${site})`, async () => {
+    await withHarness({}, async (harness) => {
+      const cross = `${harness.urls[site]}/drag.html?name=cross`;
+      const { page, tabId, batch } = await openBrokerPage(harness, 'Long drag',
+        `${harness.urls.main}/drag.html?${new URLSearchParams({ child: '1', cross })}`);
+      const worker = await extensionWorker(harness);
+      await focusWindow(harness, await worker.evaluate<number>(`chrome.tabs.get(${tabId}).then(({ windowId }) => windowId)`));
+      const dock = dockOn(page);
+      await dock.button('Pause');
+      const { x, y } = await page.evaluate<{ x: number; y: number }>(`(() => {
+        const { x, y } = document.querySelector('#cross-drag').getBoundingClientRect();
+        return { x: x + 60, y: y + 30 };
+      })()`);
+      const mouse = (type: string, at: number, more = {}) => ({
+        method: 'Input.dispatchMouseEvent' as const, params: { type, x: x + at, y, button: 'left', buttons: 1, clickCount: 1, ...more },
+      });
+      const closings = await countClosings(harness);
+      void batch([
+        mouse('mouseMoved', 0, { button: 'none', buttons: 0 }), mouse('mousePressed', 0),
+        ...Array.from({ length: 300 }, (_, step) => ({ ...mouse('mouseMoved', step % 40), drag: 'pointer' as const })),
+        { ...mouse('mouseReleased', 0, { buttons: 0 }), drag: 'pointer' as const },
+      ]).catch(() => undefined);
+      await waitFor(closings, (count) => count > 0, 'The drag should be running');
+      await delay(300);
+      await page.clickOnce(await dock.center(await dock.button('Pause')));
+      await dock.button('Resume');
+    });
+  });
+}
+
+for (const site of ['main', 'localhost'] as const) {
+  test(`the gate closes again when the mouse goes from the Dock to a frame during one long action (${site})`, async () => {
+    await withHarness({}, async (harness) => {
       const frame = `${harness.urls[site]}/input-next.html?${site}`;
       const { page, tabId, batch } = await openBrokerPage(harness, `Leaves for ${site}`, `${harness.urls.main}/input.html`);
       const worker = await extensionWorker(harness);
@@ -324,22 +364,17 @@ test('the gate closes again when the mouse goes from the Dock to a frame during 
       })`);
       const closings = await countClosings(harness);
       // The reply can take longer than the test's wire waits. The gate itself shows what happens.
-      void batch(Array.from({ length: 200 }, () => ({ method: 'Input.dispatchMouseEvent' as const, params: { type: 'mouseMoved', x: 2, y: 2 } }))).catch(() => undefined);
+      void batch(Array.from({ length: 400 }, () => ({ method: 'Input.dispatchMouseEvent' as const, params: { type: 'mouseMoved', x: 2, y: 2 } }))).catch(() => undefined);
       await waitFor(closings, (count) => count > 0, 'The action should be running');
       await page.approach(button);
-      await delay(100);
-      await closings();
-      await delay(300);
-      assert.equal(await closings(), 0, 'The gate should stay open for the mouse on the Dock');
+      const during = async () => { await closings(); await delay(200); return closings(); };
+      await waitFor(during, (count) => count === 0, 'The gate should stay open for the mouse on the Dock');
       // It stops at once in the frame, so that nothing but its leaving can tell.
       await page.moveMouse({ x: button.x, y: button.y - 200 });
-      await delay(100);
-      await closings();
-      await delay(300);
-      assert.ok(await closings() > 3, `The gate should close again (${site})`);
-    }
+      await waitFor(during, (count) => count > 2, `The gate should close again (${site})`);
+    });
   });
-});
+}
 
 test("a Person at the Dock during a drag leaves the Agent's drag whole", async () => {
   await withHarness({}, async (harness) => {

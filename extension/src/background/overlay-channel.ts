@@ -11,6 +11,8 @@ export type FrameDocument = chrome.runtime.Port;
 export interface Frame { frameId: number; document?: FrameDocument }
 /** A claim nobody took by then belongs to a request that has ended. */
 const CLAIM_LIFETIME_MS = 5_000;
+/** A Person who types does not click. Their key could pass for the Agent's if the gate stayed open around its permit. */
+const TYPING_MS = 1_000;
 type Without<T, K extends string> = T extends unknown ? Omit<T, K> : never;
 
 /** Request and reply messages between the service worker and the overlay of each frame. */
@@ -21,6 +23,7 @@ export class OverlayChannel {
   private readonly humanButtons = new Set<number>();
   /** The Person's mouse on the Dock of each tab, until its document goes away. */
   private readonly docks = new Map<number, DockPointer & { overAt: number; pressedAt: number }>();
+  private readonly typing = new Map<number, ReturnType<typeof setTimeout>>();
   private readonly dockWatchers = new Map<number, () => void>();
   private readonly recordingMode: (tabId: number) => RecordingMode;
   private nextId = 0;
@@ -66,7 +69,8 @@ export class OverlayChannel {
   }
 
   dock(tabId: number) {
-    return this.docks.get(tabId) ?? { over: false, pressed: false, overAt: 0, pressedAt: 0 };
+    const dock = this.docks.get(tabId) ?? { over: false, pressed: false, overAt: 0, pressedAt: 0 };
+    return { ...dock, over: dock.over && (dock.pressed || !this.typing.has(tabId)) };
   }
 
   /** Calls back when the Person's mouse comes to or leaves the Dock, or uses it. Returns what ends that. */
@@ -76,9 +80,9 @@ export class OverlayChannel {
   }
 
   private setDock(tabId: number, pointer?: DockPointer) {
-    const before = this.dock(tabId);
+    const before = this.docks.get(tabId);
     const now = performance.now();
-    if (pointer) this.docks.set(tabId, { ...pointer, overAt: before.over ? before.overAt : now, pressedAt: before.pressed ? before.pressedAt : now });
+    if (pointer) this.docks.set(tabId, { ...pointer, overAt: before?.over ? before.overAt : now, pressedAt: before?.pressed ? before.pressedAt : now });
     else this.docks.delete(tabId);
     this.dockWatchers.get(tabId)?.();
   }
@@ -94,6 +98,13 @@ export class OverlayChannel {
       setTimeout(() => this.claims.delete(key), CLAIM_LIFETIME_MS);
     } else if (message.type === 'human-button') {
       this.humanButtons.add(tabId);
+    } else if (message.type === 'human-key') {
+      clearTimeout(this.typing.get(tabId));
+      this.typing.set(tabId, setTimeout(() => {
+        this.typing.delete(tabId);
+        this.dockWatchers.get(tabId)?.();
+      }, TYPING_MS));
+      this.dockWatchers.get(tabId)?.();
     } else if (message.type === 'dock-pointer' && frameId === 0) {
       this.setDock(tabId, { over: message.over, pressed: message.pressed });
     }

@@ -1,6 +1,7 @@
 import { clampDockPosition, clampFraction, defaultDockPosition, dockRevealMs, dockView, dockVisibility, tuckFor } from './dock.ts';
 import type { DockPosition, DockState } from './dock.ts';
 import type { OverlayRequest } from './overlay-messages.ts';
+import { fromTouch } from './overlay-gate.ts';
 import { pageFocus, restoreFocus } from './page-focus.ts';
 
 function button(label: string) {
@@ -50,7 +51,7 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
     uses.set(control, use);
     control.addEventListener('click', (event) => {
       if (!event.isTrusted || isAgentInput(event)) return;
-      if (event.detail) clicked = control;
+      if (event.detail && !fromTouch(event)) clicked = control;
       use();
     });
   }

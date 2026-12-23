@@ -70,8 +70,10 @@ function transformOf(element: Element) {
 /** Whether a press there and a move start Chrome's own drag, unless the page prevents it. */
 function startsDrag(target: EventTarget | undefined) {
   for (let node = target; node instanceof Node; node = node.parentNode ?? (node instanceof ShadowRoot ? node.host : undefined)) {
-    if (node instanceof HTMLElement && getComputedStyle(node).getPropertyValue('-webkit-user-drag') === 'element') return true;
-    if (node instanceof HTMLImageElement || (node instanceof HTMLAnchorElement && node.href)) return node.draggable;
+    if (!(node instanceof HTMLElement)) continue;
+    const drag = getComputedStyle(node).getPropertyValue('-webkit-user-drag');
+    if (drag === 'element') return true;
+    if (drag === 'auto' && (node instanceof HTMLImageElement || (node instanceof HTMLAnchorElement && node.href))) return true;
   }
   return false;
 }

@@ -3,8 +3,6 @@ import type { AgentPoint, DockPointer } from './overlay-messages.ts';
 interface Point { x: number; y: number }
 
 const TOLERANCE = 1.5;
-/** A Person who types does not click. Their key could pass for the Agent's if the gate stayed open around its permit. */
-const TYPING_MS = 1_000;
 
 /**
  * Follows the Person's mouse over the Dock, so that the worker keeps Chrome's input gate open for it while an action
@@ -22,11 +20,10 @@ export function createDockPointer(options: {
   let agent: Point | undefined;
   let over = false;
   let pressed: Element | null = null;
-  let typing: number | undefined;
   let reported: DockPointer = { over: false, pressed: false };
 
   function report() {
-    const now = { over: over && typing === undefined, pressed: pressed !== null };
+    const now = { over, pressed: pressed !== null };
     if (now.over === reported.over && now.pressed === reported.pressed) return;
     reported = now;
     options.report(now);
@@ -51,21 +48,12 @@ export function createDockPointer(options: {
     /** The document no longer has a Dock or a worker to tell. */
     reset() {
       agent = undefined;
-      clearTimeout(typing);
-      typing = undefined;
       over = false;
       pressed = null;
       reported = { over: false, pressed: false };
     },
-    /** The Person used a key. */
-    typed() {
-      clearTimeout(typing);
-      typing = window.setTimeout(() => { typing = undefined; report(); }, TYPING_MS);
-      report();
-    },
     /** Takes a trusted mouse event that is not the Agent's. */
     track(event: MouseEvent) {
-      if (atAgentPoint(event)) return;
       if (document.pointerLockElement) {
         // A locked pointer has no place of its own.
         last = undefined;

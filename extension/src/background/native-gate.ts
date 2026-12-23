@@ -37,7 +37,7 @@ export function createNativeGate(commands: { open: () => Promise<unknown>; close
       active = true;
       return settle();
     },
-    /** Adds or takes away a reason. Resolves when Chrome has the gate as all reasons together ask. */
+    /** Adds or takes away a reason. Resolves when Chrome has opened the gate or answered its closing, as all reasons together ask. */
     want(reason: OpenFor, wanted: boolean) {
       if (wanted) reasons.add(reason);
       else reasons.delete(reason);

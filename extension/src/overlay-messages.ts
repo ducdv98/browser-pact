@@ -96,6 +96,8 @@ export type OverlayRequest =
   /** A Person pressed or released a button while the Agent held one. */
   | { type: 'human-button' }
   | ({ type: 'dock-pointer' } & DockPointer)
+  /** A Person used a key while the Agent drives. */
+  | { type: 'human-key' }
   | GateReply;
 
 export type OverlayUpdate =

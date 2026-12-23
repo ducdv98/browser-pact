@@ -60,7 +60,7 @@ function pointsOf({ method, params }: InputStep): Point[] {
   return Array.isArray(points) ? (points as JsonObject[]).filter(isPoint).map(toPoint) : [];
 }
 
-const takesPlace = ({ method }: InputStep) => !['Input.dispatchKeyEvent', 'Input.insertText', 'Input.imeSetComposition'].includes(method);
+const isPointerInput = ({ method }: InputStep) => !['Input.dispatchKeyEvent', 'Input.insertText', 'Input.imeSetComposition'].includes(method);
 const isPress = ({ method, params }: InputStep) => method === 'Input.dispatchMouseEvent' && params.type === 'mousePressed';
 const isRelease = ({ method, params }: InputStep) => method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased';
 
@@ -112,7 +112,7 @@ export class InputGate {
     const secret = crypto.randomUUID();
     const dragging = steps.some((step) => step.drag);
     /** Keys go to the focus, whatever covers the page, so the blocker can stay. */
-    const keys = !steps.some(takesPlace);
+    const keys = !steps.some(isPointerInput);
     let dialogOpen = false;
     const dialogOpened = Promise.withResolvers<void>();
     const onDebugger = (source: chrome.debugger.DebuggerSession, method: string, params?: object) => {
@@ -129,10 +129,12 @@ export class InputGate {
     let navigated = false;
     /** A new document in a frame has no Shield until it hears from the worker. */
     let frameNavigated = false;
+    /** The next command, or the end of the action, reports what is wrong. */
+    const ignoreFailure = (change: Promise<unknown>) => void change.catch(() => undefined);
     const onCommitted = (details: chrome.webNavigation.WebNavigationFramedCallbackDetails) => {
       if (details.tabId !== tabId) return;
       if (details.frameId === 0) navigated = true;
-      else frameNavigated = true;
+      else { frameNavigated = true; ignoreFailure(native.want('gap', false)); }
     };
     chrome.webNavigation.onCommitted.addListener(onCommitted);
 
@@ -194,9 +196,7 @@ export class InputGate {
       open: () => undo('Input.setIgnoreInputEvents', { ignore: false }, signal),
       close: () => undo('Input.setIgnoreInputEvents', { ignore: true }, AbortSignal.timeout(dialogOpen ? 100 : 2_000)),
     });
-    const atDock = () => { const { over, pressed } = this.channel.dock(tabId); return over || pressed; };
-    /** The next command, or the end of the action, reports what is wrong. */
-    const ignoreFailure = (change: Promise<unknown>) => void change.catch(() => undefined);
+    const atDock = () => this.channel.dock(tabId).over;
     let dockChanged = Promise.withResolvers<void>();
     const unwatch = this.channel.watchDock(tabId, () => {
       ignoreFailure(native.want('dock', atDock()));
@@ -204,6 +204,7 @@ export class InputGate {
       dockChanged = Promise.withResolvers();
     });
     let held = 0;
+    let delayed = -1;
     let dragSpoiled = false;
     let movesHeld = 0;
     /** The press and the release of a click stay together. The Person's press waits for the few ms between them. */
@@ -257,7 +258,6 @@ export class InputGate {
         let step = steps[index];
         requireControl();
         if (deadline.expired) break;
-        const started = performance.now();
         if (step.drag === 'native' || (step.drag === 'pointer' && state.dragData)) {
           // A native drag replaces the remaining pointer steps; native steps need an intercepted drag.
           const wanted = step.drag === 'native';
@@ -268,7 +268,10 @@ export class InputGate {
             }
           } else { progress.total -= 1; continue; }
         }
-        if (step.delayMs) await interruptible(new Promise((resolve) => setTimeout(resolve, Math.min(step.delayMs!, Math.max(0, deadline.remainingMs())))), signal);
+        // A step that starts again after the Person's click has had its delay.
+        if (step.delayMs && delayed !== index) await interruptible(new Promise((resolve) => setTimeout(resolve, Math.min(step.delayMs!, Math.max(0, deadline.remainingMs())))), signal);
+        delayed = index;
+        const started = performance.now();
         await waitForDock(step);
         if (deadline.expired) break;
         const destination = await destinationFor(step);
