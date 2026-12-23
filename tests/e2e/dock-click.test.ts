@@ -65,11 +65,12 @@ test('one click works on each Dock button while the Agent types', async () => {
     const worker = await extensionWorker(harness);
     const panels = () => worker.evaluate<number>(`chrome.runtime.getContexts({ contextTypes: ['SIDE_PANEL'] }).then(({ length }) => length)`);
 
-    const action = call('type', slowly(text.repeat(2)));
+    const action = call('type', slowly());
     await typing(opened);
+    assert.ok(await typed(opened) < text.length, 'The Agent should still be typing');
     await page.clickOnce(await point('Side panel'));
     await waitFor(panels, (count) => count === 1, 'Side panel should open the panel');
-    assert.equal(toolResult<{ value: string }>(await action).value, text.repeat(2), 'The Agent should go on typing');
+    assert.equal(toolResult<{ value: string }>(await action).value, text, 'The Agent should go on typing');
 
     for (const [label, wanted, next] of [['Pause', 'AGENT_PAUSED', 'Resume'], ['Take over', 'USER_CONTROL', 'Give back'], ['Stop', 'STOPPED', '']]) {
       await page.moveMouse(away);
