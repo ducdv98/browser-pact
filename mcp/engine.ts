@@ -551,7 +551,7 @@ export class Engine {
   }
 
   /** The documents to search, top first, then same-origin frames, then cross-site frames. */
-  searchOrder(all: FrameInfo[]): FrameInfo[] {
+  private searchOrder(all: FrameInfo[]): FrameInfo[] {
     const [top, ...rest] = all;
     return [top, ...rest.filter((frame) => !frame.sessionId), ...rest.filter((frame) => frame.sessionId)];
   }
