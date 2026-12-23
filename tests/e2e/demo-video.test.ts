@@ -32,7 +32,7 @@ test('the demo video has the same length and size each time, no sound and no per
     assert.ok((await stat(join(folder, 'demo.mp4'))).size < 5_000_000);
     for (const file of await readdir(folder)) {
       const bytes = await readFile(join(folder, file), 'latin1');
-      for (const word of ['/home/', '/Users/', '/tmp/', ...privateWords()]) assert.ok(!bytes.includes(word), `${file} names ${word}`);
+      for (const word of ['/home/', '/Users/', '/tmp/', ...privateWords()]) assert.ok(!bytes.includes(word), `${file} holds a path or a name of this machine`);
     }
   } finally {
     await shop.close();

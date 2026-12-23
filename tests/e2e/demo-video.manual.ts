@@ -48,14 +48,18 @@ export default {
     const folder = await mkdtemp(join(tmpdir(), 'bp-demo-video-'));
     const shop = await startDemoShop({ port: 0, bugs: 'off' });
     const site = await serve(folder);
+    let accepted = true;
     try {
       await withManualHarness(operator, {}, async (harness) => {
         operator.print(`\nRecording ${videoSeconds} seconds. Do not use the mouse or the keyboard until it is done...`);
         await recordDemo(harness, shop.url, folder);
         const page = await harness.person.open(site.url);
         await page.command('Page.bringToFront');
-        for (const point of ['Steps', 'Take over', 'Same as before', 'No personal data']) await operator.check(point);
+        for (const point of ['Steps', 'Take over', 'Same as before', 'No personal data']) {
+          if (await operator.check(point) === 'fail') accepted = false;
+        }
       });
+      if (!accepted) return operator.print('\nThe files in site/ are unchanged.');
       const output = fileURLToPath(new URL('../../site/', import.meta.url));
       await mkdir(output, { recursive: true });
       for (const name of Object.keys(types)) await copyFile(join(folder, name), join(output, name));

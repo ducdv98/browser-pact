@@ -51,9 +51,9 @@ export async function keepPace(steps: readonly Step[], { now, wait, end, toleran
   now(): number; wait(seconds: number): Promise<unknown>; end: number; tolerance?: number;
 }) {
   for (const { at, run } of steps) {
+    if (now() < at) await wait(at - now());
     const late = now() - at;
     if (late > tolerance) throw new Error(`The step at ${at} s started ${late.toFixed(1)} s late. Close other programs and try again.`);
-    if (late < 0) await wait(-late);
     await run?.();
   }
   await wait(Math.max(0, end - now()));
@@ -158,27 +158,33 @@ export async function recordDemo(harness: Harness, shopUrl: string, output: stri
 
     const frames: { file: string; time: number }[] = [];
     const writes: Promise<void>[] = [];
+    let failure: unknown;
     harness.browser.onEvent = ({ method, params, sessionId }) => {
       if (method !== 'Page.screencastFrame') return;
       const frame = params as { data: string; sessionId: number; metadata: { timestamp: number } };
       const file = `${frames.length}.jpg`;
       frames.push({ file, time: frame.metadata.timestamp });
-      writes.push(writeFile(join(pictures, file), frame.data, 'base64'));
+      writes.push(writeFile(join(pictures, file), frame.data, 'base64').catch((error: unknown) => { failure ??= error; }));
       void harness.browser.send('Page.screencastFrameAck', { sessionId: frame.sessionId }, sessionId).catch(() => undefined);
     };
-    await page.command('Page.startScreencast', { format: 'jpeg', quality: 95, maxWidth: videoSize.width, maxHeight: videoSize.height });
-    await waitFor(async () => frames.length, Boolean, 'Chrome should send pictures of the page');
-
-    const start = Date.now() / 1000;
-    const steps = demoSteps({
-      demo, handOff: async () => toolResult(await harness.callTool(0, 'space_handoff', { spaceId, reason: 'Check the order and place it' })),
-    });
-    await keepPace(steps, {
-      now: () => Date.now() / 1000 - start, wait: (seconds) => delay(seconds * 1000), end: videoSeconds, tolerance,
-    });
-    await page.command('Page.stopScreencast');
-    harness.browser.onEvent = undefined;
-    await Promise.all(writes);
+    let start: number;
+    let steps: Step[];
+    try {
+      await page.command('Page.startScreencast', { format: 'jpeg', quality: 95, maxWidth: videoSize.width, maxHeight: videoSize.height });
+      await waitFor(async () => frames.length, Boolean, 'Chrome should send pictures of the page');
+      steps = demoSteps({
+        demo, handOff: async () => toolResult(await harness.callTool(0, 'space_handoff', { spaceId, reason: 'Check the order and place it' })),
+      });
+      const begun = start = Date.now() / 1000;
+      await keepPace(steps, {
+        now: () => Date.now() / 1000 - begun, wait: (seconds) => delay(seconds * 1000), end: videoSeconds, tolerance,
+      });
+    } finally {
+      harness.browser.onEvent = undefined;
+      await page.command('Page.stopScreencast').catch(() => undefined);
+      await Promise.all(writes);
+    }
+    if (failure) throw failure;
 
     await writeFile(join(pictures, 'frames.txt'), frameList(frames.map(({ file, time }) => ({ file, at: time - start })), videoSeconds));
     await mkdir(folder, { recursive: true });

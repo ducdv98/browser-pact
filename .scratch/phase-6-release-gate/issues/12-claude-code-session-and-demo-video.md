@@ -26,7 +26,7 @@
 
 `CLAUDE_CONFIG_DIR` points into the folder, so settings, history and login are separate. The Claude Code documents (`authentication`, checked 2026-12-23) say that this also separates the entry in the macOS Keychain.
 
-`npm run manual -- demo-video` (`tests/e2e/demo-video.manual.ts`, recorder in `tests/e2e/demo-video.ts`): 40 seconds, 1280x720, 25 frames a second, no sound. Every step has a fixed time; the script stops when a step starts more than half a second late. It shows the result with its captions, asks for four verdicts, and then replaces the files in `site/`:
+`npm run manual -- demo-video` (`tests/e2e/demo-video.manual.ts`, recorder in `tests/e2e/demo-video.ts`): 40 seconds, 1280x720, 25 frames a second, no sound. Every step has a fixed time; the script stops when a step starts more than half a second late. It shows the result with its captions, asks for four verdicts, and replaces the files in `site/` when all four are yes:
 
 | File | Size | |
 | --- | --- | --- |
@@ -44,7 +44,17 @@ For the site: `<video src="demo.mp4" poster="demo.jpg" controls muted playsinlin
 
 Not proven: that the real `claude` accepts these flags together, its sign-in in the new folder, the Keychain, and anything on macOS. No real session was started.
 
+## Review
+
+Codex reviewed the diff on both axes. Fixed: a rejected video replaced the files in `site/`; a signal during the build left temporary files; a step could start late after a stalled wait; a failed write of a picture could end the script without its cleanup; the cleanup ended any program that named the folder; an API key of the terminal, or a Console login, could be used. Not changed:
+
+- *The session does not start its browser through `harness.ts`.* The spec makes this exception: the session uses an installed release.
+- *`ffprobe` may be missing while ffmpeg is there.* It is part of ffmpeg.
+- *After SIGKILL the Claude session goes on.* See `## Left for the owner`. An idle session costs nothing, and the Person has it in front of them.
+
 ## Decisions for the owner to review
+
+- **Only a subscription login.** The settings of the session have `forceLoginMethod: claudeai`, because a Console login can be kept outside the folder and can sign out the Claude login of the machine. API keys of the terminal are not passed on. To undo: remove both from `claude-session.manual.ts`.
 
 - **A new sign-in for each session.** Alternatives: the normal settings folder, with no new sign-in, but then Claude Code writes its history and a project entry there, and hooks and plugins of the Person take part. Chosen because only this leaves their settings untouched also after SIGKILL. To undo: remove `CLAUDE_CONFIG_DIR` from `startScript`; the test then fails, as it should.
 - **The Person starts Claude Code in a second terminal.** Alternative: the script starts it. Chosen so that no cost comes without their own action, and the questions stay readable.
@@ -68,6 +78,6 @@ npm run check:g6
 
 Then commit `evidence/manual-claude-session.json`, `evidence/manual-demo-video.json` and the three files in `site/`. The video there now was made with Chromium on Linux, so its fonts differ from a Mac's.
 
-- Sign in with the Claude subscription. A Console login without an API key is kept outside the folder and signs out the Claude login of the machine.
-- Type `/logout` before the last verdict. On macOS the login of the session is in the Keychain, and deleting the folder does not remove it.
+- Sign in with the Claude subscription.
+- Type `/logout` before the last verdict, and before Ctrl+C. On macOS the login of the session is in the Keychain, and deleting the folder does not remove it.
 - If the script is killed with SIGKILL, end Claude yourself and delete `/tmp/bp-session-*`: the login of the session can be in it.

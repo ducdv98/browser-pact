@@ -122,6 +122,13 @@ test('Claude Code works through the installed release, stops at Take over and go
   assert.deepEqual(await processesOf(folder), []);
 });
 
+test('the start command uses the login of the session, and no Console login', { timeout: 60_000 }, async () => {
+  await withReleaseSession(async ({ directory, startCommand }) => {
+    assert.deepEqual(JSON.parse(readFileSync(join(directory, 'claude/settings.json'), 'utf8')), { forceLoginMethod: 'claudeai' });
+    assert.match(readFileSync(startCommand, 'utf8'), /^unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN$/m);
+  });
+});
+
 const driver = `
   import { createInterface } from 'node:readline';
   import { runManualScript } from ${JSON.stringify(path('manual-script.ts'))};
@@ -134,6 +141,28 @@ const driver = `
   console.log('verdict ' + verdict);
   process.exit();
 `;
+
+test('a signal while the release is built leaves no temporary files', { timeout: 60_000 }, async (t) => {
+  const { directory, env, snapshot } = await personalHome(t);
+  const before = snapshot();
+  const temporary = join(directory, 'tmp');
+  await mkdir(temporary);
+  const driverFile = join(directory, 'driver.mjs');
+  await writeFile(driverFile, driver);
+  const script = spawn(process.execPath, [driverFile, join(directory, 'evidence')], { env: { ...env, TMPDIR: temporary }, stdio: 'pipe' });
+  const closed = once(script, 'close');
+  const output = follow(script);
+  await output.until(/Building/);
+  while (!readdirSync(temporary).length) {
+    assert.equal(script.exitCode, null, output.shown);
+    await delay(1);
+  }
+  script.kill('SIGTERM');
+  await closed;
+  assert.deepEqual(readdirSync(temporary), []);
+  assert.doesNotMatch(output.shown, /start-claude/);
+  assert.deepEqual(snapshot(), before);
+});
 
 for (const ending of ['answers', 'quit', 'SIGINT', 'SIGTERM', 'SIGHUP', 'SIGKILL'] as const) {
   test(`the Person's own files are the same after the script ends by ${ending}`, { timeout: 120_000 }, async (t) => {

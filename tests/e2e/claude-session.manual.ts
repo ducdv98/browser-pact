@@ -24,6 +24,8 @@ function startScript(directory: string, work: string) {
     `${startTime} "$$" > ${path('sessions')}/"$$" || exit`,
     // Its settings, history and login stay in this folder. The Person's own are not read or written.
     `export CLAUDE_CONFIG_DIR=${path('claude')} DISABLE_AUTOUPDATER=1 CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL=1`,
+    // The session uses the login that the Person makes in it.
+    'unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN',
     `exec claude --mcp-config ${path('checkout/.mcp.json')} --strict-mcp-config --no-chrome --allowedTools 'mcp__${MCP_SERVER_NAME}__*'`,
     '',
   ].join('\n');
@@ -41,10 +43,13 @@ async function openSessions(folder: string) {
   return found;
 }
 
-/** Processes whose command names the folder, such as the MCP server of a session that has just ended. */
+/** The Broker, and MCP servers of sessions that have just ended. A program that only reads a file of the folder is not one. */
 async function processesIn(folder: string) {
   const rows = execFileSync('ps', ['-A', '-ww', '-o', 'pid=,stat=,command='], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-  return rows.split('\n').filter((row) => row.includes(`${folder}/`) && !/^\s*\d+\s+Z/.test(row)).map((row) => Number.parseInt(row, 10));
+  return rows.split('\n').flatMap((row) => {
+    const [, pid, command] = /^\s*(\d+)\s+[^Z\s]\S*\s+(.*)$/.exec(row) ?? [];
+    return command?.startsWith(`${process.execPath} ${folder}/`) ? [Number(pid)] : [];
+  });
 }
 
 /** Asks them to end, and after 3 seconds makes them. */
@@ -83,14 +88,22 @@ export async function withReleaseSession(run: (session: {
       await rm(directory, { recursive: true, force: true, maxRetries: 5 });
     }
   })();
-  const interrupted = () => { void cleanUp().finally(() => process.exit(1)); };
+  // A setup that is still at work would write files again after the cleanup.
+  let settingUp: Promise<unknown> = Promise.resolve();
+  let stopping = false;
+  const interrupted = () => {
+    stopping = true;
+    void settingUp.catch(() => undefined).then(cleanUp).finally(() => process.exit(1));
+  };
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
   for (const signal of signals) process.on(signal, interrupted);
-  try {
+  async function setUp() {
     const { profile, hostDir, env } = await makeEnvironment(directory);
     const home = env[STATE_FOLDER_ENV]!;
     const work = join(directory, 'work');
     await Promise.all([sessions, work, join(directory, 'claude')].map((path) => mkdir(path, { mode: 0o700 })));
+    // A Console login can be kept outside this folder, and can end the Person's own login.
+    await writeFile(join(directory, 'claude/settings.json'), '{"forceLoginMethod":"claudeai"}\n', { mode: 0o600 });
     // A published version must not replace the one under test.
     await writeFile(join(home, 'settings.json'), '{"autoUpdate":false}\n', { mode: 0o600 });
     const { tarballPath } = await buildRelease({ outputDir: join(directory, 'release'), tag: `v${VERSION}` });
@@ -120,7 +133,15 @@ export async function withReleaseSession(run: (session: {
     shop = await startDemoShop({ port: 0, bugs: 'off' });
     const startCommand = join(directory, 'start-claude');
     await writeFile(startCommand, startScript(directory, work), { mode: 0o700 });
-    await run({ directory, browser: browser!, shopUrl: shop.url, startCommand });
+    return { directory, browser: browser!, shopUrl: shop.url, startCommand };
+  }
+  try {
+    const ready = setUp();
+    settingUp = ready;
+    const session = await ready;
+    // The process is about to exit.
+    if (stopping) await new Promise(() => {});
+    await run(session);
   } finally {
     await cleanUp();
     for (const signal of signals) process.off(signal, interrupted);
@@ -146,7 +167,7 @@ export default {
       'your plan, or is billed to your account. This script never starts Claude by itself. Press Ctrl+C to stop here.',
       '',
       'Your browser profile, your Claude Code settings and your own browser-pact are not used. Claude gets an empty',
-      'settings folder, so you sign in once more for this session. Everything is deleted at the end.',
+      'settings folder, so you sign in once more for this session. That folder is deleted at the end.',
       '',
       'Building and installing the release...',
     ].join('\n'));
@@ -158,7 +179,8 @@ export default {
         '',
         `  ${startCommand}`,
         '',
-        'Sign in with your Claude subscription, not with a Console account: a Console login is kept outside the folder.',
+        'Sign in with your Claude subscription. Before you leave this script, also with Ctrl+C, type /logout in Claude:',
+        'on macOS the login of the session is in the Keychain, where this script cannot remove it.',
         'Trust the folder when it asks. Then give Claude this task:',
         '',
         `  With browser-pact, open the shop at ${shopUrl} and put one Fernway Kettle in the cart. Leave the window open and tell me the cart total.`,
@@ -172,7 +194,7 @@ export default {
           + 'set the quantity of each of these two to 3, apply the discount code WELCOME10, and calculate the shipping to ZIP 94103. Do not place the order.',
       ].join('\n'));
       await operator.check('Take over');
-      operator.print('\nAfter this last point, when Claude has finished, type /logout there to remove the login of this session. Then answer here.');
+      operator.print('\nWhen Claude has finished this last point, type /logout there. Then answer here.');
       await operator.check('Give back');
       operator.print('\nClosing Chrome and any Claude session that is still open...');
     });

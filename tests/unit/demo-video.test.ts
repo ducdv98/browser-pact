@@ -36,6 +36,10 @@ test('every step starts at its time, however long the step before it took', asyn
   assert.equal(time, 10);
   time = 0;
   await assert.rejects(keepPace([step('slow', 0, 4), step('next', 2, 0)], { now: () => time, wait, end: 5 }), /step at 2 s started 2\.0 s late/);
+  // The machine can also stall while the script waits for the next step.
+  time = 0;
+  const stalled = async (seconds: number) => { time += seconds + 1; };
+  await assert.rejects(keepPace([step('first', 0, 0), step('next', 2, 0)], { now: () => time, wait: stalled, end: 5 }), /step at 2 s started 1\.0 s late/);
 });
 
 test('the steps of the demo are in order, leave time to read, and show Take over and Give back', () => {
