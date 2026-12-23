@@ -25,7 +25,7 @@ const CLOCK_MS = 0.2;
 const DRAG_MARK = 'application/x-browser-pact-drag';
 
 /** Whether a finger made this pointer, mouse or click event, and not a mouse. */
-function fromTouch(event: MouseEvent) {
+export function fromTouch(event: MouseEvent) {
   if (event instanceof PointerEvent) return event.pointerType === 'touch';
   return (event as MouseEvent & { sourceCapabilities?: { firesTouchEvents: boolean } }).sourceCapabilities?.firesTouchEvents === true;
 }
@@ -270,8 +270,8 @@ export function createGate(options: {
     switch (message.type) {
       case 'gate-arm':
         armed = message.inert;
-        blocker.style.pointerEvents = message.inert ? 'none' : '';
-        blocker.style.visibility = message.inert ? 'hidden' : '';
+        blocker.style.pointerEvents = message.inert && !message.keys ? 'none' : '';
+        blocker.style.visibility = message.inert && !message.keys ? 'hidden' : '';
         if (!message.inert) { agentButtonDown = false; dragSecret = undefined; permit = undefined; }
         else seenSinceArm = 0;
         if (message.inert && message.paint) void nextPaint().then(() => options.reply(message.id));

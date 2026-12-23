@@ -10,6 +10,7 @@ import type { Frame, OverlayChannel } from './overlay-channel.ts';
 import { interruptible } from './space-queue.ts';
 import type { Agent, SpaceRegistry, SpaceTab } from './spaces.ts';
 import { focusClient } from './focus-client.ts';
+import { createNativeGate } from './native-gate.ts';
 
 interface Point { x: number; y: number }
 interface Destination {
@@ -43,6 +44,8 @@ const AFTER_STEP = new Set(['gate-revoke', 'gate-seen', 'gate-mark']);
 const BUTTONS: Record<string, number> = { left: 0, middle: 1, right: 2, back: 3, forward: 4 };
 
 const MAX_FRAME_DEPTH = 10;
+/** How long an action waits, in all, while the Person holds a button of the Dock pressed. */
+const DOCK_HOLD_MS = 1_000;
 const DRAG_MARK = 'application/x-browser-pact-drag';
 
 function isPoint({ x, y }: JsonObject): boolean {
@@ -57,6 +60,7 @@ function pointsOf({ method, params }: InputStep): Point[] {
   return Array.isArray(points) ? (points as JsonObject[]).filter(isPoint).map(toPoint) : [];
 }
 
+const takesPlace = ({ method }: InputStep) => !['Input.dispatchKeyEvent', 'Input.insertText', 'Input.imeSetComposition'].includes(method);
 const isPress = ({ method, params }: InputStep) => method === 'Input.dispatchMouseEvent' && params.type === 'mousePressed';
 const isRelease = ({ method, params }: InputStep) => method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased';
 
@@ -107,6 +111,8 @@ export class InputGate {
     let attachment: object | undefined;
     const secret = crypto.randomUUID();
     const dragging = steps.some((step) => step.drag);
+    /** Keys go to the focus, whatever covers the page, so the blocker can stay. */
+    const keys = !steps.some(takesPlace);
     let dialogOpen = false;
     const dialogOpened = Promise.withResolvers<void>();
     const onDebugger = (source: chrome.debugger.DebuggerSession, method: string, params?: object) => {
@@ -117,7 +123,6 @@ export class InputGate {
     };
     chrome.debugger.onEvent.addListener(onDebugger);
     const results: JsonObject[] = [];
-    let nativeOpen = false;
     let sendingAgain = false;
     let failureError: unknown;
     let gateClosed = false;
@@ -159,7 +164,7 @@ export class InputGate {
       if (inert.has(frame.document)) return;
       const paint = this.channel.frameIds(tabId).length > 1;
       touched.set(frame.document, frame);
-      await ask(frame, { type: 'gate-arm', inert: true, paint }, PERMIT_REASK_MS + (paint ? 500 : 0));
+      await ask(frame, { type: 'gate-arm', inert: true, paint, keys }, PERMIT_REASK_MS + (paint ? 500 : 0));
       inert.add(frame.document);
     };
 
@@ -180,17 +185,50 @@ export class InputGate {
     const bounded = (promise: Promise<unknown>, ms = 1_500) => Promise.race([
       promise.catch(() => undefined), new Promise((resolve) => setTimeout(resolve, ms)),
     ]);
-    const closeNative = async () => {
-      if (!nativeOpen) return;
-      nativeOpen = false;
-      await bounded(undo('Input.setIgnoreInputEvents', { ignore: true }, AbortSignal.timeout(2_000)), dialogOpen ? 100 : 2_000);
+    let cleaning = false;
+    const native = createNativeGate({
+      open: () => cleaning ? undo('Input.setIgnoreInputEvents', { ignore: false }, AbortSignal.timeout(2_000))
+        : command('Input.setIgnoreInputEvents', { ignore: false }),
+      close: () => bounded(undo('Input.setIgnoreInputEvents', { ignore: true }, AbortSignal.timeout(2_000)), dialogOpen ? 100 : 2_000),
+    });
+    const atDock = () => { const { over, pressed } = this.channel.dock(tabId); return over || pressed; };
+    /** The next command, or the end of the action, reports what is wrong. */
+    const ignoreFailure = (change: Promise<unknown>) => void change.catch(() => undefined);
+    let dockChanged = Promise.withResolvers<void>();
+    const unwatch = this.channel.watchDock(tabId, () => {
+      ignoreFailure(native.want('dock', atDock()));
+      dockChanged.resolve();
+      dockChanged = Promise.withResolvers();
+    });
+    let held = 0;
+    /** The press and the release of a click stay together. The Person's press waits for the few ms between them. */
+    const dockHoldMs = () => {
+      const { pressed, pressedAt } = this.channel.dock(tabId);
+      if (!pressed || (state.pressed && !dragging)) return 0;
+      return Math.max(0, Math.min(DOCK_HOLD_MS - held, pressedAt + DOCK_HOLD_MS - performance.now(), deadline.remainingMs()));
+    };
+    /** Lets the Person finish their click on the Dock, which most often ends this action. */
+    const waitForDock = async () => {
+      for (let left = dockHoldMs(); left > 0; left = dockHoldMs()) {
+        const from = performance.now();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await interruptible(Promise.race([dockChanged.promise, new Promise<void>((resolve) => { timer = setTimeout(resolve, left); })]), signal);
+        } finally {
+          clearTimeout(timer);
+          held += performance.now() - from;
+        }
+      }
     };
 
     try {
       // Set first: Chrome can still carry out a command whose answer the action did not wait for.
       gateClosed = true;
-      await command('Input.setIgnoreInputEvents', { ignore: true });
+      const open = atDock();
+      await command('Input.setIgnoreInputEvents', { ignore: !open });
       attachment ??= this.sessions.attachment(tab);
+      ignoreFailure(native.want('dock', atDock()));
+      await native.begin(open);
       const kept = this.held.get(tab);
       if (kept && kept.attachment === attachment) {
         const present = ({ frame }: HeldDestination) => this.channel.frame(tabId, frame.frameId).document === frame.document;
@@ -223,6 +261,7 @@ export class InputGate {
           } else { progress.total -= 1; continue; }
         }
         if (step.delayMs) await interruptible(new Promise((resolve) => setTimeout(resolve, Math.min(step.delayMs!, Math.max(0, deadline.remainingMs())))), signal);
+        await waitForDock();
         if (deadline.expired) break;
         const destination = await destinationFor(step);
         const { frame } = destination;
@@ -249,6 +288,11 @@ export class InputGate {
         }
         const permit = this.permitFor(step, destination.points);
         if (step.drag === 'native') Object.assign(permit, { kind: 'drag', secret });
+        // The top document has no permit when a frame gets the step, but it sees the pointer pass.
+        const [point] = pointsOf(step);
+        if (point) this.channel.post(tabId, 0, { type: 'agent-point', ...point });
+        // From here to the step itself, a Person's input could pass for the Agent's.
+        await native.want('gap', false);
         const installedAt = performance.now();
         const { under } = destination;
         let report: PermitReport | undefined;
@@ -263,11 +307,12 @@ export class InputGate {
           }
           if (isPress(step)) await focusClient.activateBeforePress(space.windowId);
           requireControl();
-          nativeOpen = true;
           try {
-            await command('Input.setIgnoreInputEvents', { ignore: false });
+            await native.want('step', true);
             requireControl();
             if (deadline.expired) break;
+            // The Person pressed a button of the Dock since. Their click comes first, and then this step again.
+            if (dockHoldMs()) { index -= 1; continue; }
             if (!permitHasTime(installedAt + permit.lifetimeMs, performance.now())) {
               throw failure('TIMEOUT', 'The input permit expired before the step was sent.');
             }
@@ -295,7 +340,7 @@ export class InputGate {
               }
             }
           } finally {
-            await closeNative();
+            await native.want('step', false);
           }
           // Chrome answers a touch move that the page cannot cancel before the page gets it, with its next drawing.
           if (step.params.type === 'touchMove' && !dialogOpen) {
@@ -315,6 +360,9 @@ export class InputGate {
             report = other && (other.saw || other.refusedLate) ? { ...other, pressTarget: reported?.pressTarget ?? other.pressTarget } : reported;
           }
         }
+        // No permit is left, so the Shield takes whatever the Person does, and the overlay sees their mouse come to the
+        // Dock. Not in the middle of a click, which a press of theirs could spoil.
+        if (index + 1 < steps.length && (dragging || !state.pressed)) ignoreFailure(native.want('gap', true));
         if (dialogOpen) {
           // What the step started is as far as the input goes; the rest waits for the dialog to be answered.
           progress.total = progress.dispatched;
@@ -329,12 +377,11 @@ export class InputGate {
         }
         if (step.drag === 'native' && step.params.type === 'drop') {
           // The drag started with a held button; release it where the drop happened.
-          nativeOpen = true;
           try {
-            await command('Input.setIgnoreInputEvents', { ignore: false });
+            await native.want('step', true);
             await command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...toPoint(step.params), button: 'left', buttons: 0, clickCount: 1 });
             state.pressed = undefined;
-          } finally { await closeNative(); }
+          } finally { await native.want('step', false); }
         }
         if (report && (!step.drag || report.refusedLate)) await this.judge(tab, step, destination, report, progress, ask);
         // The page may have blocked that button, or the click with it, and cannot say so.
@@ -360,6 +407,9 @@ export class InputGate {
       // Chrome can have closed the gate although its answer never came.
       attachment ??= this.sessions.attachment(tab);
       progress.expired = deadline.expired;
+      cleaning = true;
+      ignoreFailure(native.want('step', false));
+      await bounded(native.want('gap', false), dialogOpen ? 100 : 2_000);
       const failed = failureError !== undefined || !inputOutcome(progress).ok;
       // An action that ends early, or a drag that a dialog cut short, leaves nothing held. One that sent nothing changes nothing.
       if (progress.dispatched && (failed || dragging)) await bounded(this.letGo(state, undo), dialogOpen ? 100 : 2_500);
@@ -368,7 +418,6 @@ export class InputGate {
       if (pressed || touch) this.held.set(tab, { last, pressed, touch, attachment });
       else this.held.delete(tab);
       if (dragging) await bounded(undo('Input.setInterceptDrags', { enabled: false }, AbortSignal.timeout(2_000)), dialogOpen ? 100 : 2_000);
-      await closeNative();
       // Restore the shield in every document that was opened, then reopen native input.
       const restore = AbortSignal.timeout(3_000);
       if (dialogOpen) {
@@ -377,6 +426,8 @@ export class InputGate {
         await Promise.all([...touched.values()].map(({ frameId, document }) =>
           this.channel.request(tabId, frameId, { type: 'gate-arm', inert: false }, 1_000, restore, document).catch(() => undefined)));
       }
+      unwatch();
+      await bounded(native.end(), dialogOpen ? 100 : 2_000);
       if (gateClosed) await bounded(undo('Input.setIgnoreInputEvents', { ignore: false }, restore), dialogOpen ? 100 : 3_000);
     }
 

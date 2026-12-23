@@ -1,4 +1,4 @@
-import type { ActivityUpdate, DockFocus, GateRequest, OverlayQuery, OverlayRequest, RecordingMode } from '../overlay-messages.ts';
+import type { ActivityUpdate, AgentPoint, DockFocus, DockPointer, GateRequest, OverlayQuery, OverlayRequest, RecordingMode } from '../overlay-messages.ts';
 import { failure } from './failure.ts';
 
 interface Pending {
@@ -19,6 +19,9 @@ export class OverlayChannel {
   private readonly pending = new Map<number, Pending>();
   private readonly claims = new Map<string, Frame>();
   private readonly humanButtons = new Set<number>();
+  /** The Person's mouse on the Dock of each tab, until its document goes away. */
+  private readonly docks = new Map<number, DockPointer & { pressedAt: number }>();
+  private readonly dockWatchers = new Map<number, () => void>();
   private readonly recordingMode: (tabId: number) => RecordingMode;
   private nextId = 0;
 
@@ -30,8 +33,12 @@ export class OverlayChannel {
     let frames = this.frames.get(tabId);
     if (!frames) { frames = new Map(); this.frames.set(tabId, frames); }
     frames.set(frameId, port);
+    if (frameId === 0) this.setDock(tabId);
     port.onDisconnect.addListener(() => {
-      if (frames.get(frameId) === port) frames.delete(frameId);
+      if (frames.get(frameId) === port) {
+        frames.delete(frameId);
+        if (frameId === 0) this.setDock(tabId);
+      }
       if (!frames.size && this.frames.get(tabId) === frames) this.frames.delete(tabId);
       for (const request of this.pending.values()) {
         if (request.port === port) {
@@ -58,6 +65,23 @@ export class OverlayChannel {
     return this.humanButtons.delete(tabId);
   }
 
+  dock(tabId: number) {
+    return this.docks.get(tabId) ?? { over: false, pressed: false, pressedAt: 0 };
+  }
+
+  /** Calls back when the Person's mouse comes to or leaves the Dock, or uses it. Returns what ends that. */
+  watchDock(tabId: number, changed: () => void) {
+    this.dockWatchers.set(tabId, changed);
+    return () => { if (this.dockWatchers.get(tabId) === changed) this.dockWatchers.delete(tabId); };
+  }
+
+  private setDock(tabId: number, pointer?: DockPointer) {
+    const before = this.dock(tabId);
+    if (pointer) this.docks.set(tabId, { ...pointer, pressedAt: before.pressed && pointer.pressed ? before.pressedAt : performance.now() });
+    else this.docks.delete(tabId);
+    this.dockWatchers.get(tabId)?.();
+  }
+
   handle(tabId: number, frameId: number, port: chrome.runtime.Port, message: OverlayRequest) {
     if (this.frames.get(tabId)?.get(frameId) !== port) return;
     if (message.type === 'gate-reply') {
@@ -69,6 +93,8 @@ export class OverlayChannel {
       setTimeout(() => this.claims.delete(key), CLAIM_LIFETIME_MS);
     } else if (message.type === 'human-button') {
       this.humanButtons.add(tabId);
+    } else if (message.type === 'dock-pointer' && frameId === 0) {
+      this.setDock(tabId, { over: message.over, pressed: message.pressed });
     }
   }
 
@@ -97,7 +123,7 @@ export class OverlayChannel {
     });
   }
 
-  post(tabId: number, frameId: number, message: GateRequest | ActivityUpdate | DockFocus) {
+  post(tabId: number, frameId: number, message: GateRequest | ActivityUpdate | AgentPoint | DockFocus) {
     try { this.frames.get(tabId)?.get(frameId)?.postMessage(message); } catch { /* the frame is going away */ }
   }
 

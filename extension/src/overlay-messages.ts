@@ -47,7 +47,8 @@ export interface PermitReport {
 }
 
 export type GateRequest =
-  | { type: 'gate-arm'; id: number; inert: boolean; paint?: boolean }
+  /** `keys`: the burst sends no pointer input, so the blocker stays up. */
+  | { type: 'gate-arm'; id: number; inert: boolean; paint?: boolean; keys?: boolean }
   | { type: 'gate-hit'; id: number; x: number; y: number }
   | { type: 'gate-focus'; id: number }
   | { type: 'gate-permit'; id: number; permit: Permit }
@@ -68,6 +69,16 @@ export type OverlayQuery = GateRequest | { type: 'capture-visibility'; id: numbe
 /** The Person pressed Tab in a frame while the Agent drives; only the top frame has the Dock. */
 export type DockFocus = { type: 'dock-focus'; backward: boolean };
 
+/** Where the Agent's own pointer goes next, in the top document. It is not the Person's, whichever document gets it. */
+export type AgentPoint = { type: 'agent-point'; x: number; y: number };
+
+/** Where the Person's mouse is, as far as the Dock is concerned. */
+export interface DockPointer {
+  over: boolean;
+  /** They hold the main button, which went down on one of the Dock's buttons. */
+  pressed: boolean;
+}
+
 export type GateReply = { type: 'gate-reply'; id: number; result?: unknown };
 
 export type OverlayRequest =
@@ -80,12 +91,14 @@ export type OverlayRequest =
   | { type: 'claimed'; nonce: string }
   /** A Person pressed or released a button while the Agent held one. */
   | { type: 'human-button' }
+  | ({ type: 'dock-pointer' } & DockPointer)
   | GateReply;
 
 export type OverlayUpdate =
   | { type: 'state'; state: DockState | null }
   | { type: 'position'; position: DockPosition }
   | DockFocus
+  | AgentPoint
   | OverlayQuery
   | ActivityUpdate
   | RecordingUpdate;

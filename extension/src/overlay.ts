@@ -1,10 +1,11 @@
 import type { DockState } from './dock.ts';
 import { createAgentCursor, cursorStyles } from './agent-cursor.ts';
 import { createAgentField, fieldStyles } from './agent-field.ts';
+import { createDockPointer } from './dock-pointer.ts';
 import { createDock, overlayStyles } from './overlay-dock.ts';
 import { HEARTBEAT_MS, OVERLAY_PORT } from './overlay-messages.ts';
 import type { OverlayRequest, OverlayUpdate, RecordingMode } from './overlay-messages.ts';
-import { createGate } from './overlay-gate.ts';
+import { createGate, fromTouch } from './overlay-gate.ts';
 import { nextPaint } from './next-paint.ts';
 import { pageFocus, restoreFocus } from './page-focus.ts';
 
@@ -33,6 +34,12 @@ const gate = createGate({
 });
 const dock = topFrame ? createDock(send, gate.isAgentInput, () => gate.armed) : undefined;
 if (dock) shadow.append(dock.element);
+const dockPointer = dock && createDockPointer({
+  overDock: (x, y) => dock.element.contains(shadow.elementFromPoint(x, y)),
+  buttonAt: (x, y) => shadow.elementFromPoint(x, y)?.closest('button') ?? null,
+  released: dock.released,
+  report: (pointer) => send({ type: 'dock-pointer', ...pointer }),
+});
 let state: DockState | null = null;
 let recordingMode: RecordingMode = null;
 let shield = false;
@@ -98,7 +105,9 @@ function filterInput(event: Event) {
   }
   // The Dock refuses the Agent's press, and the release that Chrome gets afterwards has no permit.
   const agentClick = event instanceof PointerEvent && agentPointers.has(event.pointerId);
-  if (overDock && (gate.isAgentInput(event) || agentClick || (gate.armed && keyInput))) {
+  const agentInput = gate.isAgentInput(event) || agentClick || (dockPointer?.atAgentPoint(event) ?? false);
+  if (event instanceof MouseEvent && !agentInput && !fromTouch(event)) dockPointer?.track(event);
+  if (overDock && (agentInput || (gate.armed && keyInput))) {
     event.stopImmediatePropagation();
     if (event.type !== 'pointerdown') event.preventDefault();
     return;
@@ -259,6 +268,7 @@ window.addEventListener('resize', () => dock?.place());
 function setState(next: DockState | null) {
   const entering = !state && next;
   state = next;
+  if (!next) dockPointer?.reset();
   shield = next?.control === 'AGENT_CONTROL' || next?.control === 'AGENT_PAUSED';
   blocker.hidden = !shield;
   field?.setControl(next?.control);
@@ -288,6 +298,7 @@ function setState(next: DockState | null) {
   if (shield || dock) {
     if (!host.isConnected) raise();
     dock?.render({ ...next, recording: recordingMode !== null });
+    dockPointer?.refresh();
   } else {
     host.remove();
   }
@@ -343,6 +354,10 @@ function connect() {
       dock?.setPosition(message.position);
       return;
     }
+    if (message.type === 'agent-point') {
+      dockPointer?.setAgentPoint(message);
+      return;
+    }
     if (message.type === 'dock-focus') {
       if (shield && !gate.armed) dock?.moveFocus(message.backward);
       return;
@@ -374,6 +389,7 @@ function connect() {
     if (message.type !== 'state') {
       if (message.type === 'gate-arm' && message.inert) dock?.cancelDrag();
       if (message.type === 'gate-focus') returnFocus();
+      if (message.type === 'gate-arm' && !message.inert) dockPointer?.setAgentPoint();
       return gate.handle(message);
     }
     clearTimeout(expiry);

@@ -43,6 +43,17 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
   rec.hidden = true;
   element.append(grip, content, tab, rec);
 
+  /** What each button does, and the one that was clicked since the last release of the mouse. */
+  const uses = new WeakMap<Element, () => void>();
+  let clicked: Element | undefined;
+  function onClick(control: HTMLElement, use: () => void) {
+    uses.set(control, use);
+    control.addEventListener('click', (event) => {
+      if (!event.isTrusted || isAgentInput(event)) return;
+      clicked = control;
+      use();
+    });
+  }
   // A press must not take the focus off the field the Agent types in: its next key would go to the Dock.
   element.addEventListener('mousedown', (event) => event.preventDefault());
 
@@ -129,8 +140,7 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
     updateVisibility();
   }
 
-  tab.addEventListener('click', (event) => {
-    if (!event.isTrusted || isAgentInput(event)) return;
+  onClick(tab, () => {
     position = { ...position, tucked: null };
     place();
     save();
@@ -204,6 +214,15 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
       if (wasHidden) updateVisibility();
     },
     returnFocus,
+    /**
+     * The Person pressed and released a button, and the click that Chrome made of it has come already. It makes none
+     * if the Agent pressed elsewhere in between, or if the page has captured the mouse.
+     */
+    released(control: Element) {
+      const done = clicked === control;
+      clicked = undefined;
+      if (!done && control.isConnected && buttons().includes(control as HTMLElement)) uses.get(control)?.();
+    },
     /** Tab moves through the Dock's buttons, then back to the page. */
     moveFocus(backward: boolean) {
       if (element.hidden) return;
@@ -240,9 +259,7 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
       if (buttonsChanged) {
         controls.replaceChildren(...next.buttons.map((action) => {
           const control = button(action);
-          control.addEventListener('click', (event) => {
-            if (event.isTrusted && !isAgentInput(event)) send({ type: 'action', action });
-          });
+          onClick(control, () => send({ type: 'action', action }));
           return control;
         }));
       }
