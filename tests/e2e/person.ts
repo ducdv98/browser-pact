@@ -70,6 +70,17 @@ function personPage(page: Awaited<ReturnType<ChromePipe['attach']>>) {
   const mouse = (type: string, point: Point, buttons: number, button = 'left') => (
     page.input('dispatchMouseEvent', { type, ...point, button, buttons, clickCount: 1 })
   );
+  /** Moves the mouse there as a hand does: an event about every 12 ms, slower towards the end. */
+  async function approach(to: Point, sent: Promise<unknown>[]) {
+    const from = { x: 300, y: 200 };
+    const steps = 25;
+    for (let step = 1; step <= steps; step++) {
+      const eased = (step / steps) ** 2 * (3 - 2 * step / steps);
+      // Nobody waits for Chrome's answer to a mouse move, and a closed input gate can hold it back.
+      sent.push(mouse('mouseMoved', { x: from.x + (to.x - from.x) * eased, y: from.y + (to.y - from.y) * eased }, 0, 'none'));
+      await delay(12);
+    }
+  }
   return {
     targetId: page.targetId,
     evaluate: page.evaluate,
@@ -77,22 +88,17 @@ function personPage(page: Awaited<ReturnType<ChromePipe['attach']>>) {
     pressMouse: (point: Point) => mouse('mousePressed', point, 1),
     releaseMouse: (point: Point) => mouse('mouseReleased', point, 0),
     moveMouse: (point: Point, buttons = 0) => mouse('mouseMoved', point, buttons, 'none'),
-    /** Moves the mouse there as a hand does: an event about every 12 ms, slower towards the end. */
-    async approach(to: Point, from: Point = { x: 300, y: 200 }) {
-      const steps = 25;
-      const sent = [];
-      for (let step = 1; step <= steps; step++) {
-        const eased = (step / steps) ** 2 * (3 - 2 * step / steps);
-        // Nobody waits for Chrome's answer to a mouse move, and a closed input gate can hold it back.
-        sent.push(mouse('mouseMoved', { x: from.x + (to.x - from.x) * eased, y: from.y + (to.y - from.y) * eased }, 0, 'none'));
-        await delay(12);
-      }
+    async approach(to: Point) {
+      const sent: Promise<unknown>[] = [];
+      await approach(to, sent);
       return Promise.all(sent);
     },
     /** One ordinary click: the mouse comes, rests, presses and releases, whatever Chrome makes of it. */
     async clickOnce(point: Point) {
-      const sent: Promise<unknown>[] = [this.approach(point)];
-      await delay(400);
+      const sent: Promise<unknown>[] = [];
+      // The press comes after the last move, also on a busy machine: no hand can do it the other way round.
+      await approach(point, sent);
+      await delay(100);
       sent.push(mouse('mousePressed', point, 1));
       await delay(80);
       sent.push(mouse('mouseReleased', point, 0));

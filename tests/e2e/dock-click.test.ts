@@ -95,7 +95,7 @@ for (const [name, path, tool, args] of [
       const opened = await openDockPage(harness, path);
       const { page, point, control } = opened;
       if (tool === 'scroll') await page.evaluate("document.body.style.height = '9000px'");
-      for (let time = 0; time < 3; time++) {
+      for (let time = 0; time < 5; time++) {
         const work = keepDoing(opened, tool, args);
         await delay(400 + time * 70);
         assert.ok(work.running, 'The Agent should be busy');
@@ -115,7 +115,7 @@ test('a native drag waits for the click of a mouse that has just come to the Doc
   await withHarness({}, async (harness) => {
     const opened = await openDockPage(harness, 'drag.html');
     const { page, call, point, control } = opened;
-    for (let time = 0; time < 3; time++) {
+    for (let time = 0; time < 5; time++) {
       const button = await point('Pause');
       await page.approach(button);
       // Chrome takes no mouse input during such a drag, so the press would be lost in it.
@@ -438,9 +438,7 @@ test("a Person at the Dock during a drag leaves the Agent's drag whole", async (
         await delay(60 * time);
         await page.approach(button);
         const result = await action;
-        // Either it dropped, or the Agent is told that it may not have. The moves of this test come through DevTools,
-        // which makes drag events of them once a native drag runs, so only the start of that drag is judged.
-        if (/"kind":"html5"/.test(JSON.stringify(result).replaceAll('\\', ''))) continue;
+        // Either it dropped, or the Agent is told that it may not have.
         if (await dropped() === before) expectToolError(result, 'INPUT_INTERRUPTED');
         else toolResult(result);
         assert.ok(await dropped() <= before + 1);
@@ -463,7 +461,7 @@ test('one click works on the Dock when the page has captured the mouse, and the 
         addEventListener(type, (event) => { if (event.isTrusted && event.clientY > innerHeight * 0.8 && event.target.localName !== 'browser-pact-overlay') personEvents.push(type); }, true);
       }
     }`);
-    for (let time = 0; time < 3; time++) {
+    for (let time = 0; time < 5; time++) {
       const work = keepDoing(opened, 'drag', () => ({ from: '#pointer', to: '#drop' }));
       await delay(400 + time * 50);
       await waitFor(() => page.evaluate<number>('captures'), (count) => count > time, 'The page should capture the mouse for its drags');
