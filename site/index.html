@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en" data-control="agent">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>browser-pact: an AI agent in your Chrome, with you in control</title>
+<meta name="description" content="browser-pact lets an AI agent work in windows of its own in the Chrome you already use. You see what it does, and you can take over at any time.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="site.css">
+<script src="site.js" defer></script>
+</head>
+<body>
+<div class="field" aria-hidden="true"></div>
+
+<header class="page top">
+  <p class="name">browser-pact</p>
+  <nav aria-label="Main">
+    <a href="#install">Install</a>
+    <a href="https://github.com/ducdv98/browser-pact">Source</a>
+    <a href="https://github.com/ducdv98/browser-pact/blob/main/SECURITY.md">Security</a>
+    <a href="https://github.com/ducdv98/browser-pact/releases">Releases</a>
+  </nav>
+</header>
+
+<main>
+  <section class="page intro">
+    <h1><span>An AI agent works in your Chrome.</span> <span>You can take over at any time.</span></h1>
+
+    <figure>
+      <div class="player">
+        <video src="demo.mp4" poster="demo.jpg" width="1280" height="720" controls muted playsinline preload="none" aria-label="Demo: a person takes over from an agent, then gives the page back">
+          <track src="demo.vtt" kind="captions" srclang="en" label="English" default>
+        </video>
+        <button type="button" class="play" hidden><span aria-hidden="true">▶</span> Play the demo</button>
+      </div>
+      <figcaption>40 seconds, no sound. An agent puts a kettle in the cart of a demo shop. A person takes over, makes it two, and gives the page back.</figcaption>
+    </figure>
+
+    <div class="pitch">
+      <p>browser-pact gives an agent, such as Claude Code or Codex, a window of its own in the browser you already use, with the accounts you are signed in to.</p>
+      <p>You see what it does. Press <b>Take over</b>, and the page is yours.</p>
+      <p><a class="main-link" href="#install">Install browser-pact</a></p>
+
+      <div class="try" hidden>
+        <p id="try-text">Try it here. This page has the red edge of a page that an agent drives. No agent is running; the buttons only change this page.</p>
+        <div class="dock" role="group" aria-label="Sample controls" aria-describedby="try-text">
+          <span class="grip" aria-hidden="true">⠿</span>
+          <div>
+            <p role="status"><strong></strong><br><span></span></p>
+            <div class="buttons"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="page">
+    <h2>The edge shows who has the page</h2>
+    <dl class="states">
+      <div>
+        <dt>Red: the agent drives</dt>
+        <dd>Your clicks and keys on that page are blocked, so that you do not disturb each other. The address bar, the tabs and your other windows still work.</dd>
+        <dd class="window red" aria-hidden="true"><svg viewBox="0 0 23 27"><path d="M3 2v20l5.5-5 3.5 8 4-1.7-3.5-7.8H20z"/></svg></dd>
+      </div>
+      <div>
+        <dt>Amber: the agent is paused</dt>
+        <dd>It waits until you press Resume. After two minutes the waiting step fails, and the agent has to try it again.</dd>
+        <dd class="window amber" aria-hidden="true"></dd>
+      </div>
+      <div>
+        <dt>No edge: the page is yours</dt>
+        <dd>After Take over, the agent cannot take the page back. It goes on only when you press Give back, or hand the window to an agent in the overview.</dd>
+        <dd class="window" aria-hidden="true"><svg viewBox="0 0 23 27"><path d="M3 2v20l5.5-5 3.5 8 4-1.7-3.5-7.8H20z"/></svg></dd>
+      </div>
+    </dl>
+    <p class="after">The agent can also ask for you, for example to sign in or to solve a CAPTCHA. The bar on the page then says “Your turn”.</p>
+  </section>
+
+  <section class="page">
+    <h2>In its window, the agent acts as you</h2>
+    <div class="limits">
+      <div>
+        <h3>It can</h3>
+        <ul>
+          <li>open websites, signed in wherever you are</li>
+          <li>read, click, type, send and buy</li>
+          <li>save downloads and screenshots to your disk, and upload files from it</li>
+        </ul>
+      </div>
+      <div>
+        <h3>It cannot</h3>
+        <ul>
+          <li>see or operate the tabs in your own windows</li>
+          <li>take back a page after you took over</li>
+          <li>open local files in the browser</li>
+          <li>get past a certificate warning</li>
+        </ul>
+      </div>
+    </div>
+    <div class="prose">
+      <p><b>The main risk is a web page with text written to mislead the agent.</b> Give narrow tasks, and watch any window that touches money, email or admin rights. The limits apply to browser-pact, not to other tools that your agent has, such as a terminal.</p>
+      <p>browser-pact has no telemetry, no account and no server of its own. Your agent does send what it reads to its AI model. The <a href="https://github.com/ducdv98/browser-pact/blob/main/README.md#privacy">privacy section</a> says what leaves your computer.</p>
+    </div>
+  </section>
+
+  <section class="page" id="install">
+    <h2>Install it with your agent</h2>
+    <div class="setup">
+      <div class="needs">
+        <h3>You need</h3>
+        <ul>
+          <li>macOS, or Linux with a desktop session</li>
+          <li>Chrome, Brave, Edge or Chromium, version 125 or later</li>
+          <li>Node.js 24.15 or later in the 24 series, or 26 or later</li>
+          <li>git, and an agent that supports MCP</li>
+        </ul>
+        <p>Windows, Firefox and Safari are not supported.</p>
+      </div>
+      <ol>
+        <li>
+          <p>Get the code.</p>
+          <pre><code>git clone https://github.com/ducdv98/browser-pact.git
+cd browser-pact</code></pre>
+        </li>
+        <li>
+          <p>Start your agent in that folder and ask it:</p>
+          <pre><code>Set up browser-pact by following INSTALL.md</code></pre>
+        </li>
+        <li>
+          <p>Load the extension when the agent asks you to. Only you can do this step. browser-pact is not in the Chrome Web Store, so the browser’s developer mode must stay on.</p>
+        </li>
+      </ol>
+    </div>
+    <p>browser-pact has not reached version 1.0 yet. Expect rough edges.</p>
+    <p class="more"><a href="https://github.com/ducdv98/browser-pact/blob/main/README.md#install">All install steps, also by hand</a></p>
+  </section>
+</main>
+
+<footer class="page">
+  <p>
+    <a href="https://github.com/ducdv98/browser-pact">Source</a>
+    <a href="https://github.com/ducdv98/browser-pact/blob/main/SECURITY.md">Security policy</a>
+    <a href="https://github.com/ducdv98/browser-pact/releases">Releases</a>
+    <a href="https://github.com/ducdv98/browser-pact/issues">Issues</a>
+    <a href="https://github.com/ducdv98/browser-pact/blob/main/LICENSE">MIT licence</a>
+  </p>
+  <p>This page loads nothing from other sites and has no analytics.</p>
+</footer>
+<div class="edge" aria-hidden="true"></div>
+</body>
+</html>
