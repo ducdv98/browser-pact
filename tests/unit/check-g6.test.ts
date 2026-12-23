@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { PINNED_CHROME_VERSION } from '../../shared/chrome-version.ts';
-import { recordEvidence } from '../../scripts/evidence.ts';
+import { currentPlatform, recordEvidence } from '../../scripts/evidence.ts';
 import {
   benchmarkMachine, e2ePlatforms, evidenceChecks, gateItems, judge, requirementFailures,
 } from '../../scripts/g6-checks.ts';
@@ -122,6 +122,36 @@ test('evidence from the wrong machine or platform fails', () => {
   for (const id of ['benchmark-scripted', 'benchmark-agent', 'install-macos']) assert.equal(check(id).verdict, 'fail');
   evidence.set('benchmark-agent', { ...evidenceFor('benchmark-agent'), browserVersion: 'Brave Browser 159.1.101.67' });
   assert.match(check('benchmark-agent').detail, /pinned Chrome/);
+});
+
+test('only a GitHub-hosted ubuntu-24.04 x86_64 runner names itself the benchmark machine', () => {
+  const machine = (env: NodeJS.ProcessEnv) => currentPlatform(env).machine.replace(process.arch, 'x64');
+  assert.equal(machine({ RUNNER_ENVIRONMENT: 'github-hosted', ImageOS: 'ubuntu24' }), benchmarkMachine);
+  assert.equal(currentPlatform({ RUNNER_ENVIRONMENT: 'github-hosted', ImageOS: 'ubuntu24' }).machine.endsWith(process.arch), true);
+  for (const env of [
+    {}, { ImageOS: 'ubuntu24' }, { RUNNER_ENVIRONMENT: 'self-hosted', ImageOS: 'ubuntu24' },
+    { RUNNER_ENVIRONMENT: 'github-hosted', ImageOS: 'ubuntu22' }, { RUNNER_ENVIRONMENT: 'github-hosted', ImageOS: 'macos15' },
+  ]) assert.notEqual(machine(env), benchmarkMachine, JSON.stringify(env));
+});
+
+test('the one table of targets holds the figures of the Technical specification, a range as its upper bound', () => {
+  const specification = readFileSync(new URL('../../docs/Technical specification.md', import.meta.url), 'utf8');
+  const section = specification.split('### Performance targets')[1].split('\n### ')[0];
+  const rows = new Map([...section.matchAll(/^\| (.+?) \| (.+?) \|$/gm)].map(([, measure, target]) => [measure, target]));
+  /** The upper bounds in ms of one row, which may hold several measures. */
+  const bounds = (measure: string) => {
+    const [, figures, unit] = /^(?:about )?([\d.–/ ]+) (ms|s)\b/.exec(rows.get(measure) ?? '') ?? assert.fail(measure);
+    return figures.split(' / ').map((figure) => Number(figure.split('–').at(-1)) * (unit === 's' ? 1000 : 1));
+  };
+  const [overheadMs] = bounds('Overhead per tool call (MCP server → extension → back)');
+  const [clickMs, navigatingClickMs, waitMs] = bounds('Click / navigating click / wait');
+  const [snapshotMs, typeMs, screenshotMs] = bounds('Snapshot / type / screenshot');
+  const [taskMs] = bounds('Scripted task, 10 rounds (median)');
+  const [wallTimeMs] = bounds('Real agent end to end');
+  assert.deepEqual(evidenceChecks.get('benchmark-scripted')!.targets, {
+    overheadMs, clickMs, navigatingClickMs, waitMs, snapshotMs, typeMs, screenshotMs, taskMs,
+  });
+  assert.deepEqual(evidenceChecks.get('benchmark-agent')!.targets, { wallTimeMs });
 });
 
 test('a measure at its limit passes and one just over it fails', () => {
@@ -293,13 +323,14 @@ test('check:g6 reads the hosted run, keeps results across document changes and e
   const bin = mkdtempSync(join(tmpdir(), 'check-g6-bin-'));
   t.after(() => rmSync(bin, { recursive: true, force: true }));
   const hosted = hostedRun();
-  const listed = { databaseId: 1, headSha: head, status: 'completed', event: 'workflow_dispatch' };
+  const listed = { databaseId: 1, headSha: head, status: 'completed', event: 'workflow_dispatch', displayTitle: 'CI' };
   const setGh = (runs: object[], broken = false, view: object = {}) => {
     writeFileSync(join(bin, 'gh'), `#!${process.execPath}
       const args = process.argv.slice(2);
       if (${broken}) { console.error('no network'); process.exit(1); }
       if (args[1] === 'list') console.log(${JSON.stringify(JSON.stringify(runs))});
       else if (args.includes('--log')) console.log(${JSON.stringify(hosted.log)});
+      else if (args[2] !== '1') { console.error('asked for run ' + args[2]); process.exit(1); }
       else console.log(${JSON.stringify(JSON.stringify({
         ...listed, url: hosted.url, conclusion: 'success', workflowName: 'CI', jobs: hosted.jobs, ...view,
       }))});
@@ -319,6 +350,15 @@ test('check:g6 reads the hosted run, keeps results across document changes and e
   assert.equal(passing.status, 0, passing.output);
   assert.match(passing.output, /0 of 10001 Person clicks landed/);
   assert.equal(run('--run', '1').status, 0);
+
+  // A dispatch of the benchmark is a run of the same workflow, but it tests nothing.
+  const benchmark = { ...listed, databaseId: 7, displayTitle: 'Scripted benchmark' };
+  setGh([benchmark, listed]);
+  assert.equal(run().status, 0, 'The CI run behind a newer benchmark run counts');
+  setGh([benchmark]);
+  assert.match(run().output, /missing +unit-tests[^]*no finished full CI run/);
+  setGh([listed], false, { displayTitle: 'Scripted benchmark' });
+  assert.match(run('--run', '1').output, /missing +unit-tests[^]*run 1 is not a full CI run/);
 
   setGh([listed], true);
   const unreadable = run();

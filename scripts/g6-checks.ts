@@ -226,6 +226,14 @@ export function parseEvidence(name: string, value: unknown, privateWords: readon
   return { evidence: parsed.data };
 }
 
+/** Why a benchmark result does not count: it comes from another machine or browser. */
+export function benchmarkFailures({ platform, browserVersion }: Evidence) {
+  const failures: string[] = [];
+  if (platform.machine !== benchmarkMachine) failures.push(`machine is ${platform.machine}, not ${benchmarkMachine}`);
+  if (!browserVersion.includes(PINNED_CHROME_VERSION)) failures.push(`browser is not the pinned Chrome ${PINNED_CHROME_VERSION}`);
+  return failures;
+}
+
 function judgeEvidence(id: string, text: string, sameCode: ReadonlySet<string>, privateWords: readonly string[]): CheckResult {
   const file = `evidence/${id}.json`;
   let value: unknown;
@@ -247,8 +255,7 @@ function judgeEvidence(id: string, text: string, sameCode: ReadonlySet<string>, 
   const { os, benchmark } = evidenceChecks.get(id)!;
   const failures = requirementFailures(id, measurements);
   if (evidence.verdict === 'fail') failures.unshift('recorded as failed');
-  if (benchmark && platform.machine !== benchmarkMachine) failures.push(`machine is ${platform.machine}, not ${benchmarkMachine}`);
-  if (benchmark && !evidence.browserVersion.includes(PINNED_CHROME_VERSION)) failures.push(`browser is not the pinned Chrome ${PINNED_CHROME_VERSION}`);
+  if (benchmark) failures.push(...benchmarkFailures(evidence));
   const rightOs = os === 'Linux' ? !/^(?:macOS|win32)/.test(platform.os) : platform.os.startsWith(os ?? '');
   if (!rightOs) failures.push(`platform is ${platform.os}, not ${os}`);
   return { ...result, ...outcome(failures, [], `${evidence.date.slice(0, 10)}, ${platform.os}, ${evidence.browserVersion}`) };

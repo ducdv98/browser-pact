@@ -1126,6 +1126,7 @@ Tarball `manifest.json`: `{"name": "browser-pact", "version": "X.Y.Z", "protocol
 | `npm run install:host`, `npm run doctor`, `npm run mcp` | Install, diagnose, run the MCP server from the checkout |
 | `npm run test-site`, `npm run demo-shop` | Local test pages (127.0.0.1:8765) and demo shop (127.0.0.1:8790) |
 | `npm run benchmark` | The scripted benchmark; writes `evidence/benchmark-scripted.json` and fails when a target is missed by more than 20%. `-- --out DIR` writes elsewhere; `--short` with `--out` takes few samples, to try the command |
+| `npm run benchmark:compare -- DIR DIR DIR` | Reads the evidence of three benchmark runs on the benchmark machine; fails when the medians of a measure differ by more than 10% of the smallest |
 | `scripts/cdp-protocol-diff.mjs --history` | Regenerates the known CDP methods list from the protocol files of every Chrome version from 125 to the pinned one |
 
 `package.json`: `"type": "module"`, `"private": true`, licence MIT, `engines.node` `^24.15.0 || >=26`. Runtime dependencies: `@modelcontextprotocol/sdk`, `zod`, `@sigstore/verify`, `@sigstore/bundle`, `@sigstore/protobuf-specs`. Dev: `typescript`, `esbuild`, `@types/chrome`, `@types/node`.
@@ -1161,6 +1162,7 @@ The harness launches the installed Chrome with a temporary profile (never the pe
 | --- | --- |
 | Every pull request | Typecheck + unit on macOS and Linux; e2e on Linux x86\_64 headless, Xvfb + openbox, GNOME Wayland (headless mutter), each split into 3 shards by measured duration; e2e on macOS |
 | Full (nightly, manual, `full-ci` label) | Adds Linux arm64, bare Xvfb, Brave on Linux and on macOS |
+| Benchmark (manual, with `run=benchmark`) | Only the scripted benchmark, on Linux x86\_64 headless with the pinned Chrome; uploads its evidence |
 | Release tag | build → attest → verify + smoke → publish |
 
 Each e2e file runs on its own; a failing file is retried once and, if the retry passes, reported as flaky (warning and job summary), and gets an issue. Unit tests are never retried. Tests are never skipped, deleted or loosened to get green; a test that cannot run on a platform is skipped there with a reason.
