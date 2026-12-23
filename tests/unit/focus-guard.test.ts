@@ -230,29 +230,138 @@ test('only the extension link can ask the Broker for a quiet lease', async (t) =
   assert.equal(settings.current, 'strict');
 });
 
-/** The extension's side, with a Broker that answers as the test says and a compositor that refuses the focus. */
-async function client(t: TestContext) {
+/** The extension's side, with a Broker that answers as the test says and windows whose focus the test moves. */
+async function client(t: TestContext, display: 'x11' | 'wayland' | 'other' = 'wayland') {
   const { createFocusClient } = await import('../../extension/src/background/focus-client.ts');
   const originalChrome = globalThis.chrome;
   t.after(() => { globalThis.chrome = originalChrome; });
-  let activations = 0;
-  globalThis.chrome = { windows: { update: async () => { activations++; return { focused: false }; } } } as never;
+  const desktop = { focused: undefined as number | undefined, refusals: 0, asked: [] as number[] };
+  globalThis.chrome = { windows: {
+    getAll: async () => [1, 2, 3, 4].map((id) => ({ id, focused: id === desktop.focused })),
+    update: async (id: number) => {
+      desktop.asked.push(id);
+      if (desktop.refusals > 0) desktop.refusals--;
+      else desktop.focused = id;
+      return {};
+    },
+  } } as never;
   const asked: number[] = [];
   const focus = createFocusClient();
-  focus.configure({ focusGuard: true, display: 'wayland' }, (message) => {
+  t.after(() => focus.letFocusMove());
+  focus.configure({ focusGuard: true, display }, (message) => {
     if (message.t === 'quiet') asked.push(message.id);
   });
-  return { focus, asked, activations: () => activations };
+  return { focus, asked, desktop };
 }
 
-test('windows still open quietly after the compositor refused to activate one twice', async (t) => {
-  const { focus, asked, activations } = await client(t);
-  for (let press = 0; press < 3; press++) await focus.activateBeforePress(1);
-  assert.equal(activations(), 2);
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const PERSON = 1, SPACE = 2, OTHER_SPACE = 3, NEW_WINDOW = 4;
+
+test('a press that takes the focus gives it back, also when the compositor refuses at first', async (t) => {
+  const { focus, desktop } = await client(t);
+  desktop.focused = PERSON;
+  await focus.keepFocusThroughPress(SPACE, () => true);
+  await pause(30);
+  assert.deepEqual(desktop.asked, [], 'Nothing is asked before the press takes the focus');
+  desktop.refusals = 3;
+  desktop.focused = SPACE;
+  await pause(150);
+  assert.equal(desktop.focused, PERSON);
+  // A second press while the focus is still away, here in the Space of another Agent.
+  desktop.refusals = 5;
+  desktop.focused = SPACE;
+  await focus.keepFocusThroughPress(OTHER_SPACE, () => true);
+  desktop.focused = OTHER_SPACE;
+  await pause(200);
+  assert.equal(desktop.focused, PERSON);
+});
+
+test('windows still open quietly after the compositor refused to give the focus back', async (t) => {
+  const { focus, asked, desktop } = await client(t);
+  desktop.focused = PERSON;
+  await focus.keepFocusThroughPress(SPACE, () => true);
+  desktop.refusals = 3;
+  desktop.focused = SPACE;
+  await pause(100);
+  assert.ok(desktop.asked.length > 2);
   const opening = focus.quietBeforeWindow();
   assert.equal(asked.length, 1);
   focus.quietDone(asked[0], true);
   await opening;
+});
+
+test('the focus stays where the Person or a tool moves it', async (t) => {
+  const { focus, desktop } = await client(t, 'x11');
+  const moves = async (from: number | undefined, to: number | undefined, agentControls = true, before = () => {}) => {
+    desktop.focused = from;
+    await focus.keepFocusThroughPress(SPACE, () => agentControls);
+    before();
+    desktop.focused = to;
+    await pause(50);
+    assert.equal(desktop.focused, to);
+    focus.letFocusMove();
+  };
+  await moves(PERSON, NEW_WINDOW);
+  await moves(SPACE, SPACE);
+  await moves(undefined, SPACE);
+  await moves(PERSON, SPACE, false);
+  await moves(PERSON, SPACE, true, () => focus.letFocusMove());
+  desktop.focused = PERSON;
+  await focus.keepFocusThroughPress(SPACE, () => true);
+  await pause(350);
+  desktop.focused = SPACE;
+  await pause(50);
+  assert.equal(desktop.focused, SPACE, 'Long after the press it was the Person');
+  assert.deepEqual(desktop.asked, []);
+});
+
+test('on X11 a drag gets the focus before its press and returns it after the release', async (t) => {
+  const { focus, desktop } = await client(t, 'x11');
+  desktop.focused = PERSON;
+  let pressed = false;
+  await focus.keepFocusThroughPress(SPACE, () => true, () => pressed);
+  assert.deepEqual([desktop.focused, desktop.asked], [SPACE, [SPACE]]);
+  pressed = true;
+  await pause(400);
+  assert.equal(desktop.focused, SPACE);
+  pressed = false;
+  await pause(50);
+  assert.equal(desktop.focused, PERSON);
+  // Another program has the focus: the drag still needs it, and it cannot be returned.
+  focus.letFocusMove();
+  desktop.focused = undefined;
+  await focus.keepFocusThroughPress(SPACE, () => true, () => false);
+  assert.equal(desktop.focused, SPACE);
+});
+
+test('on Wayland a drag does not ask for the focus', async (t) => {
+  const { focus, desktop } = await client(t);
+  desktop.focused = PERSON;
+  await focus.keepFocusThroughPress(SPACE, () => true, () => true);
+  assert.deepEqual(desktop.asked, []);
+  desktop.focused = SPACE;
+  await pause(50);
+  assert.equal(desktop.focused, PERSON);
+});
+
+test('nothing asks for the focus where Chrome does not take it', async (t) => {
+  const { focus, desktop } = await client(t, 'other');
+  desktop.focused = PERSON;
+  await focus.keepFocusThroughPress(SPACE, () => true);
+  desktop.focused = SPACE;
+  await pause(50);
+  assert.deepEqual(desktop.asked, []);
+});
+
+test('a mouse press and a touch can take the focus; other input cannot', async () => {
+  const { takesFocus } = await import('../../extension/src/background/focus-client.ts');
+  const taking = ([
+    ['Input.dispatchMouseEvent', 'mousePressed'], ['Input.dispatchMouseEvent', 'mouseReleased'], ['Input.dispatchMouseEvent', 'mouseMoved'],
+    ['Input.dispatchTouchEvent', 'touchStart'], ['Input.dispatchTouchEvent', 'touchEnd'], ['Input.emulateTouchFromMouseEvent', 'mousePressed'],
+    ['Input.synthesizeTapGesture', undefined], ['Input.dispatchKeyEvent', 'keyDown'], ['Input.insertText', undefined], ['Input.dispatchDragEvent', 'drop'],
+  ] as const).filter(([method, type]) => takesFocus({ method, params: { type } } as never)).map(([method, type]) => `${method} ${type}`);
+  assert.deepEqual(taking, ['Input.dispatchMouseEvent mousePressed', 'Input.dispatchTouchEvent touchStart',
+    'Input.emulateTouchFromMouseEvent mousePressed', 'Input.synthesizeTapGesture undefined']);
 });
 
 test('two refused leases in a row stop the requests; windows that wait for one another do not', async (t) => {

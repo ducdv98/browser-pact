@@ -9,7 +9,7 @@ import { routeInputDocument, toFramePoint } from './frame-input-routing.ts';
 import type { Frame, OverlayChannel } from './overlay-channel.ts';
 import { interruptible } from './space-queue.ts';
 import type { Agent, SpaceRegistry, SpaceTab } from './spaces.ts';
-import { focusClient } from './focus-client.ts';
+import { focusClient, takesFocus } from './focus-client.ts';
 
 interface Point { x: number; y: number }
 interface Destination {
@@ -261,7 +261,7 @@ export class InputGate {
           if (!permitHasTime(installedAt + permit.lifetimeMs, performance.now())) {
             throw failure('TIMEOUT', 'The input permit expired before the step was sent.');
           }
-          if (isPress(step)) await focusClient.activateBeforePress(space.windowId);
+          if (takesFocus(step)) await focusClient.keepFocusThroughPress(space.windowId, () => space.summary.control === 'AGENT_CONTROL', dragging ? () => !!state.pressed : undefined);
           requireControl();
           nativeOpen = true;
           try {
