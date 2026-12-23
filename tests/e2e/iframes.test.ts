@@ -215,8 +215,8 @@ test('raw touches and held buttons stay with the frame they started in, one comm
       await mouse('mousePressed', from, 1);
       await mouse('mouseMoved', { x: from.x - 5, y: from.y }, 1);
       await mouse('mouseMoved', outside, 1);
-      // The press and the release are apart, so there may be no click to confirm.
-      await call('cdp', { method: 'Input.dispatchMouseEvent', params: { type: 'mouseReleased', ...outside, button: 'left', buttons: 0, clickCount: 1 } });
+      // The press and the release are apart, so there is no click, whichever document reports.
+      expectToolError(await call('cdp', { method: 'Input.dispatchMouseEvent', params: { type: 'mouseReleased', ...outside, button: 'left', buttons: 0, clickCount: 1 } }), 'INPUT_INTERRUPTED');
       const seen = [...await child.evaluate<string[]>(events), ...await page.evaluate<string[]>(events)];
       assert.deepEqual(seen, ['mousedown', 'mouseup'], selector);
     }

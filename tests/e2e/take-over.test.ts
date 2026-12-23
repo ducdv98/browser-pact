@@ -288,6 +288,23 @@ test('an action whose input all arrived succeeds although Chrome never answers i
   });
 });
 
+test('an action that Chrome held up before any input went out is safe to retry', async () => {
+  await withHarness({}, async (harness) => {
+    const { call } = await openPage(harness, 'Nothing sent', `${harness.urls.main}/input.html`);
+    const worker = await extensionWorker(harness);
+    await worker.evaluate(`{
+      const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+      let lost = false;
+      chrome.debugger.sendCommand = (target, method, params) => {
+        if (lost || method !== 'Input.setIgnoreInputEvents') return send(target, method, params);
+        lost = true;
+        return new Promise(() => {});
+      };
+    }`);
+    assert.match(expectToolError(await call('click', { target: '#human' }), 'TIMEOUT'), /safe to retry/i);
+  });
+});
+
 test('input that Chrome never answers does not hold up the next action', async () => {
   await withHarness({}, async (harness) => {
     const { page, call } = await openPage(harness, 'Lost answer', `${harness.urls.main}/input.html`);

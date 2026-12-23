@@ -311,7 +311,8 @@ export class InputGate {
             const revoke = (from: Frame) => ask<PermitReport>(from, { type: 'gate-revoke' }).catch(() => undefined);
             const [reported, other] = await Promise.all([revoke(frame), under && revoke(under.frame)]);
             unreported = !reported;
-            report = other && (other.saw || other.refusedLate) ? other : reported;
+            // The other document can have got the release, but only the first knows of the press.
+            report = other && (other.saw || other.refusedLate) ? { ...other, pressTarget: reported?.pressTarget ?? other.pressTarget } : reported;
           }
         }
         if (dialogOpen) {

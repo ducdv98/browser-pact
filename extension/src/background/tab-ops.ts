@@ -185,7 +185,7 @@ export class TabOperations {
     },
       { method: 'input.batch', deadlineMs: deadlineMs + 3_000, queuedSignal }).catch((error: unknown) => {
       // The queue ends an action that waits for Chrome too long, and does not know what has gone out.
-      if (errorCode(error) === 'TIMEOUT' && !(error instanceof ProtocolFailure) && progress.dispatched > 0) {
+      if (errorCode(error) === 'TIMEOUT' && !(error instanceof ProtocolFailure)) {
         if (progress.receipt) return progress.receipt;
         const outcome = inputOutcome({ ...progress, error: { code: 'TIMEOUT', message: 'Chrome did not answer in time.' } });
         if (!outcome.ok) throw new ProtocolFailure(outcome.error);

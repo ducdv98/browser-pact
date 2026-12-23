@@ -119,6 +119,8 @@ test('a late step that the deadline leaves no time to send again still counts as
     const { page, batch, tabId } = await openBrokerPage(harness, 'Late at the deadline', `${harness.urls.main}/input.html`);
     const worker = await extensionWorker(harness);
     await makeStepsLate(worker, tabId);
+    // The first action attaches the debugger. The late step alone takes 1.6 s of the 2 s that the wire waits.
+    brokerResult(await batch([{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: 1, y: 1 } }]));
     await page.evaluate('document.querySelector("#editor").focus()');
     await worker.evaluate("globalThis.late = { busy: 'browser', step: 'keyDown' }");
     const error = brokerError(await batch([keyStep('keyDown', 'z'), keyStep('keyUp', 'z')], 1_500), 'INPUT_INTERRUPTED');
@@ -170,7 +172,8 @@ test('an action that ends right after its native drop does not leave the button 
     // The queue ends the action 3 s after its deadline, which is longer than the test's wire waits.
     void batch([...pointer, ...native], 1_500).catch(() => undefined);
     await waitFor(() => page.evaluate('drags'), (drags) => Array.isArray(drags) && drags.length === 1, 'The card should drop');
-    assert.equal(await page.evaluate("document.querySelector('#native').matches(':active')"), true);
+    // The page's :active cannot show this: Chrome clears it at the end of a drag, and may or may not set it again.
+    await waitFor(() => worker.evaluate<string[]>('sent'), (sent) => sent.at(-1) === 'drop', 'The button should still be held after the drop');
     await waitFor(() => worker.evaluate<string[]>('sent'), (sent) => sent.at(-1) === 'mouseReleased',
       'The button should be released');
     assert.equal(await page.evaluate("document.querySelector('#native').matches(':active')"), false);
