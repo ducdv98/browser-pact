@@ -1,7 +1,6 @@
 import type { ErrorCode, JsonObject } from './protocol.ts';
 
 export const PERMIT_LIFETIME_MS = 1_500;
-export const CLEANUP_PERMIT_LIFETIME_MS = 500;
 export const MIN_PERMIT_LEFT_MS = 100;
 export const PERMIT_REASK_MS = 400;
 export const PERMIT_ASK_TOTAL_MS = 3_000;
@@ -38,6 +37,8 @@ export interface InputProgress {
   confirmed: number;
   total: number;
   expired?: boolean;
+  /** Set once all input arrived and only cleanup remains. */
+  receipt?: { dispatched: number; kind: 'pointer' | 'html5' };
   error?: { code: ErrorCode; message: string };
 }
 

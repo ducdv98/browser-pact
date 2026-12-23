@@ -648,22 +648,22 @@ The engine sends an `input.batch`. The service worker, at the head of the Space�
 2. For each step:
    1. **Find the destination document.** Pointer: the content script hit-tests its document (shadow roots included) and translates viewport coordinates through each iframe’s content box (2D transforms supported). Keyboard and text: follow focus through the frame tree. An ongoing touch stays with its original document, also across raw one-step bursts. While a button is held over another document than the one it went down in, both get the permit, because Chrome itself chooses which of the two gets the input.
    2. **Identify the frame.** The content script posts a one-time nonce into the `<iframe>`, and the document that gets it claims it; an unused claim expires after 5 s. Requests are bound to that document: one that has replaced it gets no permit and no keys, and the step fails with `PAGE_NAVIGATED` (`INPUT_INTERRUPTED` once input went out).
-   3. **Permit.** Only the destination document installs a short-lived permit for the step’s event types, button and local coordinates or key, and acknowledges. A press permit admits no release and the other way round, and each press or release only once. All other documents keep filtering.
-   4. **Dispatch.** Re-check Space control; open the native gate, send the step, close it; revoke the permit. After a wheel, the permit is revoked first and the native gate stays open until each document on the way has drawn (at most 0.5 s if Chrome is not drawing it, 0.9 s if it does not answer): Chrome passes the unused scroll of an iframe up to the page only after it answered, and drops it if the gate is closed.
+   3. **Permit.** Only the destination document (both of them for a held button, as above) installs a short-lived permit for the step’s event types, button and local coordinates or key, and acknowledges. A press permit admits no release and the other way round, and each press or release only once. All other documents keep filtering.
+   4. **Dispatch.** Re-check Space control; open the native gate, send the step, close it; revoke the permit. After a touch move, the permit stays until the document has drawn, because Chrome can answer the move before the page gets it. After a wheel, the permit is revoked first and the native gate stays open until each document on the way has drawn (at most 0.5 s if Chrome is not drawing it, 0.9 s if it does not answer): Chrome passes the unused scroll of an iframe up to the page only after it answered, and drops it if the gate is closed.
 3. At the end restore the top blocker and reopen native input to the shield’s control. The next burst on the tab starts only after this, also when Take over ended the action.
 
 **Timing rules.**
 
 | Rule | Value |
 | --- | --- |
-| Permit lifetime | 1.5 s (cleanup permit 500 ms), judged by when Chrome took the input, not by when a busy page handles it. Input that Chrome took before the permit is refused too |
+| Permit lifetime | 1.5 s, judged by when Chrome took the input, not by when a busy page handles it. Input that Chrome took before the permit is refused too |
 | Minimum permit time left right before a step is sent | 100 ms, else the step fails undispatched |
 | Re-ask an unanswered destination | every 400 ms with a fresh lifetime, up to about 3 s total, never past the command deadline |
 | Synthetic gestures (touch scroll, pinch) | permit renewed while running, agent in control and deadline not passed |
 
 Every document asked during a step is revoked at its end, since an unanswered request may still have installed a permit. A burst that no longer owns the tab’s gate asks for no permit and does not re-arm the top document.
 
-**Deadline and results.** The input deadline and its timer share one object: the timer marks it expired before answering, so no step starts after. A step counts as dispatched once its command goes to Chrome. If Chrome never answers it, the Space’s queue ends the action 3 s after the deadline, with the same outcome. An action that ends early after it sent input cancels its native drag and releases a held button or touch, unless Take over has already ended the debugger session; Chrome then forgets the button at the Person’s next mouse move.
+**Deadline and results.** The input deadline and its timer share one object: the timer marks it expired before answering, so no step starts after. A step counts as dispatched once its command goes to Chrome. If Chrome never answers it, the Space’s queue ends the action 3 s after the deadline, with the same outcome. An action that ends early after it sent input cancels its native drag and releases a held button or touch (without a permit, so the page is not told), unless Take over has already ended the debugger session; Chrome then forgets the button at the Person’s next mouse move.
 
 | Outcome | Error |
 | --- | --- |

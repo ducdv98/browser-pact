@@ -264,6 +264,30 @@ test('an action that ended does not hold up the next one', async () => {
   });
 });
 
+test('an action whose input all arrived succeeds although Chrome never answers its cleanup', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, action } = await openPage(harness, 'Slow cleanup', `${harness.urls.main}/input.html`);
+    const worker = await extensionWorker(harness);
+    await action('hover', { target: '#human' });
+    // The move is answered shortly before the deadline of 10 s, and the queue ends the action 3 s after it.
+    await worker.evaluate(`{
+      const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+      let moved = false;
+      chrome.debugger.sendCommand = async (target, method, params) => {
+        const result = await send(target, method, params);
+        if (moved && method === 'Input.setIgnoreInputEvents') return new Promise(() => {});
+        if (params?.type === 'mouseMoved') {
+          moved = true;
+          await new Promise((resolve) => setTimeout(resolve, 9_000));
+        }
+        return result;
+      };
+    }`);
+    await action('hover', { target: '#agent' });
+    assert.equal(await page.evaluate("document.querySelector('#agent').matches(':hover')"), true);
+  });
+});
+
 test('input that Chrome never answers does not hold up the next action', async () => {
   await withHarness({}, async (harness) => {
     const { page, call } = await openPage(harness, 'Lost answer', `${harness.urls.main}/input.html`);

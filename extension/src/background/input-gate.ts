@@ -250,11 +250,13 @@ export class InputGate {
         const permit = this.permitFor(step, destination.points);
         if (step.drag === 'native') Object.assign(permit, { kind: 'drag', secret });
         const installedAt = performance.now();
-        await ask(frame, { type: 'gate-permit', permit });
         const { under } = destination;
-        if (under) await ask(under.frame, { type: 'gate-permit', permit: this.permitFor(step, under.points) });
         let report: PermitReport | undefined;
+        let unreported = false;
         try {
+          // An unanswered request may still have installed a permit, so these are revoked too.
+          await ask(frame, { type: 'gate-permit', permit });
+          if (under) await ask(under.frame, { type: 'gate-permit', permit: this.permitFor(step, under.points) });
           if (deadline.expired) break;
           if (!permitHasTime(installedAt + permit.lifetimeMs, performance.now())) {
             throw failure('TIMEOUT', 'The input permit expired before the step was sent.');
@@ -308,6 +310,7 @@ export class InputGate {
           if (!dialogOpen) {
             const revoke = (from: Frame) => ask<PermitReport>(from, { type: 'gate-revoke' }).catch(() => undefined);
             const [reported, other] = await Promise.all([revoke(frame), under && revoke(under.frame)]);
+            unreported = !reported;
             report = other && (other.saw || other.refusedLate) ? other : reported;
           }
         }
@@ -334,7 +337,7 @@ export class InputGate {
         }
         if (report && (!step.drag || report.refusedLate)) await this.judge(tab, step, destination, report, progress, ask);
         // The page may have blocked that button, or the click with it, and cannot say so.
-        if (!report && isRelease(step) && step.params.button === 'left' && !step.drag && this.channel.takeHumanButton(tabId)) {
+        if (unreported && isRelease(step) && step.params.button === 'left' && !step.drag && this.channel.takeHumanButton(tabId)) {
           throw this.unconfirmed('the click could not be confirmed', progress);
         }
         if (step.drag === 'pointer') await new Promise((resolve) => setTimeout(resolve, 15));
@@ -346,6 +349,7 @@ export class InputGate {
         // A drag the page started late, or one that never reached its drop, is cancelled.
         throw failure('ELEMENT_NOT_ACTIONABLE', 'The page started a drag that could not be dropped there.');
       }
+      if (inputOutcome(progress).ok) progress.receipt = { dispatched: progress.dispatched, kind: state.kind };
     } catch (error) {
       failureError = error;
     } finally {
@@ -405,9 +409,9 @@ export class InputGate {
     state: Held & { dragData?: JsonObject; dropped?: boolean },
     undo: (method: string, params: JsonObject, own: AbortSignal) => Promise<unknown>,
   ) {
-    const own = AbortSignal.timeout(2_000);
     const { last, pressed, touch, dragData } = state;
-    const send = (method: string, params: JsonObject) => undo(method, params, own).catch(() => undefined);
+    // Chrome takes the commands in order, so one that it does not answer must not keep the rest back.
+    const send = (method: string, params: JsonObject) => undo(method, params, AbortSignal.timeout(600)).catch(() => undefined);
     const cancelled = dragData && !state.dropped;
     if (!(last && (pressed || cancelled)) && !touch) return;
     state.pressed = undefined;

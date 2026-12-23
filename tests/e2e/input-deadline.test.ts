@@ -154,8 +154,9 @@ test('an action that ends right after its native drop does not leave the button 
       let lost = false;
       chrome.debugger.sendCommand = async (target, method, params) => {
         if (target.tabId !== ${tabId}) return send(target, method, params);
-        // The answer to the first command after the drop is lost, so the queue ends the action there.
-        if (!lost && sent.at(-1) === 'drop' && method === 'Input.setIgnoreInputEvents' && !params.ignore) {
+        // The first command after the drop is lost, so the queue ends the action there. Cleanup sends it again and loses the answer.
+        if (sent.at(-1) === 'drop' && method === 'Input.setIgnoreInputEvents' && !params.ignore) {
+          if (lost) await send(target, method, params);
           lost = true;
           return new Promise(() => {});
         }

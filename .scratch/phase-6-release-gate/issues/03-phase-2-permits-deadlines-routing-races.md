@@ -26,7 +26,7 @@
 | Cross-site drags | `iframes`: "the extension refuses a drag into or out of a cross-site iframe that reaches it" |
 | Input isolation | `acceptance`: the 120-event typing burst against 10,001 Person clicks |
 
-The unused claim map was only removed, so it has no test.
+The unused claim map was only removed, so it has no test. Two small fixes from review have none either, because they need an answer between the worker and the page to get lost: a permit whose acknowledgement never came is revoked, and a silent document of the press is noticed also when the other document reports.
 
 **The defects left by ticket 01:**
 
@@ -38,12 +38,14 @@ The unused claim map was only removed, so it has no test.
 - **A permit has a start.** Input that Chrome took before the permit (more than 0.2 ms, the rounding of the clocks) is refused. A `timestamp` in a raw `Input.*` command is dropped, because the page judges an event by its time. Alternative: accept the small gap. Undo: `inTime` in `overlay-gate.ts`.
 - **A permit admits one kind of step.** A press permit takes only the press, of that button, once; the same for a release and a key. A touch permit takes no mouse. Alternative: coordinates and key only, as before, which let a Person's release or right click at the Agent's point through. Undo: `matches` in `overlay-gate.ts`.
 - **A button held over another document gives both documents a permit.** Chrome alone decides which one gets the input. Alternative: only the document of the press, as the specification said; the release was then lost. Undo: `under` in `input-gate.ts`.
-- **The page is not told about a release made in cleanup.** Chrome lets go of the button, but the shield keeps the event from the page, as before. A control that follows the pointer sees the button up at the next move. Alternative: a cleanup permit, as the timing table of the specification suggests, which could complete a click or a drop that the Agent was told did not finish. To change it: give `letGo` in `input-gate.ts` a permit.
+- **The page is not told about a release made in cleanup.** Chrome lets go of the button, but the shield keeps the event from the page, as before. A control that follows the pointer sees the button up at the next move. Alternative: a cleanup permit, as the timing table of the specification suggests, which could complete a click or a drop that the Agent was told did not finish. The specification no longer lists that permit, and its unused constant is gone. To change it: give `letGo` in `input-gate.ts` a permit.
 - **`browser_drag` centres a drop target that is within 25 px of the top or bottom edge.** Chrome scrolls a page under a drag there, and the target moved away before the drop. The old click point was off by the iframe's border, which hid this. Undo: `dropTarget` in `page-scripts.ts`.
 - **The Input gate section of the Technical specification now says the above.** Undo with the commits.
 
 **Also seen, not changed:**
 
-- `Input.synthesizeTapGesture`, sent raw, touches the page but makes no click. A raw `touchStart` and `touchEnd` do click.
+- The MCP server waits for a batch 120 s longer than its own budget, as for every command that can wait behind a Pause. A single earlier command with a deadline above that could still outlast it.
+- If a cross-site iframe is replaced in the few milliseconds between its permit and a key, the key is dropped and counts as sent. This looks the same as a key that itself makes the frame navigate.
+- `Input.synthesizeTapGesture`, sent raw, touches the page but makes no click, unless its source is the mouse. A raw `touchStart` and `touchEnd` do click.
 - A `TIMEOUT` in a later batch of one tool call (`browser_type` clicks first) says that nothing was dispatched, which is true only of that batch. Wording over several batches is in ticket 04.
 - If a Person uses a mouse button between two raw one-command bursts while the Agent holds a button, and the page does not report on the later release, the release counts as done.
