@@ -18,6 +18,10 @@ export const NETWORK_LIMIT = 400;
 export const CONSOLE_LIMIT = 400;
 export const EVENT_LIMIT = 1500;
 const IN_FLIGHT_GRACE_MS = 150;
+/** How Chrome says that the document a command was meant for is not there any more. */
+export const CONTEXT_GONE = /cannot find context|could not find object|no frame (?:for|with) given id|navigated or closed|context was destroyed|promise was collected|same javascript world/i;
+/** How long a page that asked for another document may take to begin loading it. */
+export const NAVIGATION_START_MS = 100;
 /** Tools that wait for the page, which answers nothing while a JavaScript dialog is open. */
 const PAGE_TOOLS = new Set(['click', 'type', 'press', 'select', 'drag', 'hover', 'scroll', 'upload', 'snapshot', 'screenshot',
   'wait', 'evaluate', 'emulate', 'run'].map((name) => `browser_${name}`));
@@ -74,14 +78,19 @@ export interface TabState {
   /** The page-side watcher of the current document (page-watch.ts). */
   watcher?: Promise<{ objectId: string }>;
   topFrameId?: string;
-  /** The page asked for another document, which has neither come nor been given up. */
-  navigating?: boolean;
+  /** When the page asked for another document, which has neither come nor been given up. */
+  navigating?: number;
   /** When a tool last did something that can make the page change. */
   actedAt: number;
   /** What the last receipt could tell, while the page may still do more because of its action. */
-  lastReceipt?: { at: number; lookedAt: number; modal: boolean; windowOpens: number; tabs: Set<number>; requests: boolean };
+  lastReceipt?: {
+    at: number; lookedAt: number; modal: boolean; windowOpens: number; tabs: Set<number>; requests: boolean;
+    navigations: number; sameDocument: number;
+  };
   /** What the page did after its receipt, for the next tool result. */
-  late?: { modal?: Modal; popups?: { tabId: number; url: string }[]; requests?: ReceiptRequest[] };
+  late?: {
+    navigated?: true | 'same-document'; modal?: Modal; popups?: { tabId: number; url: string }[]; requests?: ReceiptRequest[];
+  };
 }
 
 export function fail(code: ErrorCode, message: string, data?: JsonObject): never {
@@ -126,6 +135,9 @@ export interface Resolved {
   inFrame: boolean;
   box?: { x: number; y: number; width: number; height: number };
   toggles?: Toggles;
+  aria?: boolean;
+  hidden?: boolean;
+  password?: boolean;
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -146,6 +158,8 @@ export class Engine {
   private readonly tabs = new Map<number, TabState>();
   private seq = 0;
   private browserConnected = false;
+  /** Tabs that this Agent opened with a tool, not a page. */
+  readonly ownTabs = new Set<number>();
   private readonly eventWaiters = new Set<() => void>();
   private readonly connectionLossHooks: ConnectionLossHooks;
   private readonly recordingHooks?: RecordingHooks;
@@ -173,7 +187,7 @@ export class Engine {
   knownTab(tabId: number) { return this.tabs.get(tabId); }
 
   /** Notes a tool that can change the page. Refuses one that the page cannot answer because of a dialog the Agent does not know of. */
-  beforeTool(name: string, tabId: number) {
+  private beforeTool(name: string, tabId: number) {
     const state = this.tabs.get(tabId);
     if (!state) return;
     if (state.dialog && !state.dialog.told && PAGE_TOOLS.has(name)) {
@@ -184,6 +198,36 @@ export class Engine {
     // The page to come has nothing to do with the last action.
     if (name === 'browser_navigate') state.lastReceipt = undefined;
     if (!READ_TOOLS.has(name)) state.actedAt = performance.now();
+  }
+
+  /** Runs a tool on the page of a tab. If its document or frame goes away meanwhile, it fails with that instead of Chrome's own words. */
+  async onPage<T>(name: string, tabId: number, run: () => Promise<T>): Promise<T> {
+    this.beforeTool(name, tabId);
+    const before = this.tabs.get(tabId);
+    // A page that is leaving because of the last action is not the one the tool is meant for.
+    if (before?.lastReceipt && PAGE_TOOLS.has(name)) await this.leftPage(before);
+    const mark = this.seq;
+    try {
+      return await run();
+    } catch (error) {
+      const state = this.tabs.get(tabId);
+      if (state && error instanceof ProtocolFailure && error.code === 'CDP_ERROR' && CONTEXT_GONE.test(error.message)) {
+        const left = () => state.events.some(({ seq, method }) => seq > mark && /^Page\.frame(Navigated|Detached)$/.test(method));
+        await this.until(250, left);
+        if (left()) {
+          fail('PAGE_NAVIGATED', 'The page or one of its frames navigated while the tool was at work, so part of it may have been done. Take a browser_snapshot to see the page before you go on.');
+        }
+      }
+      throw error;
+    }
+  }
+
+  /** Waits for the document that the page asked for, up to 1 s from when it asked. */
+  async leftPage(state: TabState) {
+    const since = state.navigating;
+    if (since === undefined) return;
+    await this.until(since + 1_000 - performance.now(), () => state.navigating === undefined
+      || (this.inFlight(state) === 0 && performance.now() - since >= NAVIGATION_START_MS));
   }
 
   private onEvent(event: AgentEvent) {
@@ -352,20 +396,20 @@ export class Engine {
           state.refs.clear(); state.navigations += 1;
           state.topFrameId = p.frame.id;
           state.watcher = undefined;
-          state.navigating = false;
+          state.navigating = undefined;
         }
         break;
       // The page reports the first two before it answers the next command, so an action cannot miss them.
       case 'Page.frameScheduledNavigation':
       case 'Page.frameRequestedNavigation':
       case 'Page.frameStartedNavigating':
-        if (sessionId === undefined && p.frameId === state.topFrameId) state.navigating = true;
+        if (sessionId === undefined && p.frameId === state.topFrameId) state.navigating ??= performance.now();
         break;
       case 'Page.frameStoppedLoading':
-        if (sessionId === undefined && p.frameId === state.topFrameId) state.navigating = false;
+        if (sessionId === undefined && p.frameId === state.topFrameId) state.navigating = undefined;
         break;
       case 'Page.navigatedWithinDocument':
-        if (sessionId === undefined) state.sameDocument += 1;
+        if (sessionId === undefined && p.frameId === (state.topFrameId ?? p.frameId)) state.sameDocument += 1;
         break;
       case 'Page.javascriptDialogOpening':
         state.dialog = { type: p.type, message: p.message, defaultPrompt: p.defaultPrompt, url: p.url };
@@ -467,10 +511,10 @@ export class Engine {
   }
 
   async evaluate<T = unknown>(tabId: number, code: string, options: {
-    frameId?: string; sessionId?: string; awaitPromise?: boolean; byValue?: boolean; json?: boolean;
+    frameId?: string; sessionId?: string; awaitPromise?: boolean; byValue?: boolean; json?: boolean; deadlineMs?: number;
   } = {}) {
     const reply = await this.broker.request<any>('cdp', {
-      tabId, method: 'Runtime.evaluate', frameId: options.frameId, sessionId: options.frameId ? undefined : options.sessionId, evaluate: options.byValue === false ? undefined : true,
+      tabId, method: 'Runtime.evaluate', frameId: options.frameId, sessionId: options.frameId ? undefined : options.sessionId, evaluate: options.byValue === false ? undefined : true, deadlineMs: options.deadlineMs,
       params: { expression: code, returnByValue: options.byValue ?? true, awaitPromise: options.awaitPromise ?? false, objectGroup: 'bp' },
     });
     if (reply.exceptionDetails) {
@@ -483,10 +527,10 @@ export class Engine {
     return reply.result?.value as T;
   }
 
-  async callOn<T = unknown>(tabId: number, objectId: string, fn: string, args: unknown[] = [], sessionId?: string, byValue = true) {
+  async callOn<T = unknown>(tabId: number, objectId: string, fn: string, args: unknown[] = [], sessionId?: string, byValue = true, deadlineMs?: number) {
     const reply = await this.cdp<any>(tabId, 'Runtime.callFunctionOn', {
       objectId, functionDeclaration: fn, arguments: args.map((value) => ({ value: value as never })), returnByValue: byValue, awaitPromise: true,
-    }, sessionId);
+    }, sessionId, deadlineMs);
     if (reply.exceptionDetails) fail('BAD_REQUEST', String(reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text).split('\n')[0]);
     return (byValue ? reply.result?.value : reply.result) as T;
   }
@@ -616,6 +660,8 @@ export class Engine {
         if (error instanceof ProtocolFailure && /SyntaxError|XPath|not a valid selector|Evaluation|expression|is not a valid/i.test(error.message)) {
           fail('BAD_REQUEST', `${targetText} is not a valid target: ${error.message}`);
         }
+        // Searching on would end in "no element matched", which nobody knows.
+        if (candidate === all[0] && error instanceof ProtocolFailure && CONTEXT_GONE.test(error.message)) throw error;
         if (!result?.objectId) { continue; }
         const matches = this.callOn<Matches>(tabId, result.objectId, declaration(checkMatches, { actionability, elementState }),
           [all.length === 1, ...checkArgs], candidate.sessionId);
@@ -652,7 +698,8 @@ export class Engine {
     const top = Math.min(...corners.map((corner) => corner.y));
     return {
       point, desc: check.desc, target: targetText, frameId: frame?.frameId,
-      sessionId, objectId, disabled: check.disabled, tag: check.tag, inFrame: check.inFrame || !!frame?.parentId, toggles: check.toggles,
+      sessionId, objectId, disabled: check.disabled, tag: check.tag, inFrame: check.inFrame || !!frame?.parentId,
+      toggles: check.toggles, aria: check.aria, hidden: check.hidden, password: check.password,
       box: {
         x: left, y: top,
         width: Math.max(...corners.map((corner) => corner.x)) - left, height: Math.max(...corners.map((corner) => corner.y)) - top,
@@ -812,10 +859,14 @@ export class Engine {
     });
   }
 
-  /** Waits until no request is in flight, and `alsoWhile` no longer holds. */
-  async requestsDone(state: TabState, limitMs: number, alsoWhile: () => boolean = () => false) {
+  private async until(limitMs: number, done: () => boolean) {
     const deadline = performance.now() + limitMs;
-    while ((this.inFlight(state) > 0 || alsoWhile()) && performance.now() < deadline) await this.nextEvent(25);
+    while (!done() && performance.now() < deadline) await this.nextEvent(25);
+  }
+
+  /** Waits until no request is in flight. */
+  requestsDone(state: TabState, limitMs: number) {
+    return this.until(limitMs, () => this.inFlight(state) === 0);
   }
 
   requestedSince(state: TabState, since: number) {

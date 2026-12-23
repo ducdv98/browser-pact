@@ -61,7 +61,8 @@ async function waitForControl(broker: BrokerClient, spaceId: number, timeoutMs: 
   }
 }
 
-export function registerPhaseOne(handle: Register, broker: BrokerClient, onTab: (tabId: number) => Promise<void> | void = () => undefined) {
+export function registerPhaseOne(handle: Register, broker: BrokerClient, onTab: (tabId: number) => Promise<void> | void = () => undefined,
+  onOwnTab: (tabId: number) => void = () => undefined) {
   const request = <Op extends Operation>(op: Op) => (args: OperationArgs[Op]) => broker.request(op, args);
 
   handle(definition('spaces_create'), async (args) => {
@@ -90,7 +91,9 @@ export function registerPhaseOne(handle: Register, broker: BrokerClient, onTab: 
       if (spaceId === undefined) badRequest(`spaceId is required for action ${action}.`);
       if (action === 'list') return broker.request('tabs.list', { spaceId });
       rejectLocal(url);
-      return broker.request('tabs.create', { spaceId, url });
+      const tab = await broker.request<{ tabId: number }>('tabs.create', { spaceId, url });
+      onOwnTab(tab.tabId);
+      return tab;
     }
     if (tabId === undefined) badRequest(`tabId is required for action ${action}.`);
     const operation = { close: 'tabs.close', select: 'tabs.activate', adopt: 'tabs.adopt' } as const;

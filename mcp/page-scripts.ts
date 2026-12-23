@@ -102,6 +102,11 @@ export interface Actionable {
   inFrame: boolean;
   box: { x: number; y: number; width: number; height: number };
   toggles?: Toggles;
+  /** It has an ARIA state, which a page can change a moment after the input. */
+  aria?: boolean;
+  /** Changes of it can happen in a shadow root, where an observer of the document sees nothing. */
+  hidden?: boolean;
+  password?: boolean;
 }
 
 /** Called with `this` set to the element. Scrolls it into view and reports the click point and what covers it. */
@@ -154,9 +159,17 @@ export function actionability(this: Element, force: boolean, dropTarget = false)
     || (node instanceof HTMLLabelElement && element instanceof HTMLInputElement && Array.from(element.labels ?? []).includes(node));
   const disabled = (element as HTMLButtonElement).disabled === true || element.getAttribute('aria-disabled') === 'true' || !!element.closest('[inert]');
   const covered = !force && top && !owner(top) ? describe(top) : undefined;
+  const hidden = () => {
+    // A custom element does not say whether it has a closed shadow root.
+    if (element.getRootNode() !== document || element.localName.includes('-')) return true;
+    for (let node: Element | null = element; node; node = node.parentElement) if (node.shadowRoot) return true;
+    return false;
+  };
   return {
     x, y, desc: describe(element), coveredBy: covered, disabled, tag: element.localName,
     inFrame: window !== window.top, toggles: elementState.call(element),
+    aria: ['checked', 'pressed', 'expanded', 'selected'].some((name) => element.hasAttribute(`aria-${name}`)),
+    hidden: hidden(), password: (element as HTMLInputElement).type === 'password',
     box: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
   };
 }
@@ -212,8 +225,10 @@ export interface Toggles { checked?: boolean; pressed?: boolean; expanded?: bool
 /** Called with `this` set to the element; returns its toggle state. */
 export function elementState(this: Element): Toggles {
   const element = this as HTMLInputElement;
+  // Every input has the property. A custom element that has it means it.
+  const checkable = typeof element.checked === 'boolean' && (element.localName !== 'input' || /^(checkbox|radio)$/.test(element.type));
   return {
-    checked: typeof element.checked === 'boolean' && element.type !== 'text' ? element.checked
+    checked: checkable ? element.checked
       : element.getAttribute('aria-checked') === null ? undefined : element.getAttribute('aria-checked') === 'true',
     pressed: element.getAttribute('aria-pressed') === null ? undefined : element.getAttribute('aria-pressed') === 'true',
     expanded: element.getAttribute('aria-expanded') === null ? undefined : element.getAttribute('aria-expanded') === 'true',
@@ -238,11 +253,19 @@ export function focusElement(this: HTMLElement) {
 /** Called with `this` set to the clicked target: where did the focus go? */
 export function focusReport(this: HTMLElement) {
   const active = findFocusedElement(document);
+  const isPassword = (field: Element | null) => (field as HTMLInputElement | null)?.type === 'password';
   return {
     focused: active === this, editable: isEditable(this), description: describeElement(active),
+    password: isPassword(active) || isPassword(this),
     same: active === this || this.contains(active), activeEditable: isEditable(active),
     focusable: this.matches('button, a[href], input, select, textarea, summary, [tabindex], [contenteditable]'),
   };
+}
+
+/** The field that has the focus, also inside shadow roots and same-origin frames, with its value unless it holds a password. */
+export function focusedField(): { password: boolean; value?: string } {
+  const field = findFocusedElement(document) as Element | null;
+  return { password: (field as HTMLInputElement | null)?.type === 'password', value: field ? fieldValue.call(field) : undefined };
 }
 
 type Fn = (...args: never[]) => unknown;
@@ -329,7 +352,8 @@ export function trackScroll(this: Node, dx: number, dy: number, x?: number, y?: 
 export async function placeAfterFrames(this: Element, frames: number) {
   if (frames) {
     await new Promise<void>((resolve) => {
-      setTimeout(resolve, 500);
+      // A page can clear every timer by its number, but not this.
+      void scheduler.postTask(resolve, { delay: 500 });
       const next = () => { if (frames-- > 0) requestAnimationFrame(next); else resolve(); };
       next();
     });
@@ -341,7 +365,7 @@ export async function placeAfterFrames(this: Element, frames: number) {
 /** Reads after a frame, because a slowly drawn page can still be waiting to apply the wheel. */
 export async function readScroll(this: ScrollTracker): Promise<ScrollReport & { room: boolean }> {
   await new Promise<void>((resolve) => {
-    setTimeout(resolve, 500);
+    void scheduler.postTask(resolve, { delay: 500 });
     requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
   });
   const changed = this.nodes.filter(({ node, left, top }) => node.scrollLeft !== left || node.scrollTop !== top);

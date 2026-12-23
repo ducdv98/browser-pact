@@ -55,8 +55,7 @@ function scriptCall(engine: Engine, invoke: Invoke, { onStep }: RunToolOptions, 
       if (typeof first !== 'string' || !first.trim()) fail('BAD_REQUEST', 'Pass a JavaScript expression or function.');
       const args = values.slice(1);
       const code = args.length ? `(${first})(...${JSON.stringify(args)})` : first;
-      engine.beforeTool('browser_evaluate', tabId);
-      return engine.evaluate(tabId, code, { awaitPromise: true, json: true });
+      return engine.onPage('browser_evaluate', tabId, () => engine.evaluate(tabId, code, { awaitPromise: true, json: true }));
     }
     case 'step': {
       const parsed = step.safeParse({ ...options(second), title: first });
