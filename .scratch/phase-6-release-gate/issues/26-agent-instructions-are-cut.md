@@ -22,7 +22,7 @@ Checked on 2026-12-23 in Claude Code's documentation, page "Connect Claude Code 
 - The description of a tool that Claude loads through tool search (the default): 16,384 characters. Tool search matches only on the part within the shorter limit.
 - Before v2.1.296 the shorter limit was 2,048 characters. The Person can change both limits with `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH`.
 
-The instructions went from 4,949 to 3,855 characters. The longest tool description is `browser_type`, 796 characters. `npm run check:tool-schemas` (run in CI) fails when the instructions or a description pass 4,000, and it compares the instructions with the Technical specification word for word. Tests: "the check reports instructions and tool descriptions that an Agent client would cut" and "the check reports changed instructions" in `tests/unit/check-tool-schemas.test.ts`; `harness-smoke` compares what a running server sends.
+The instructions went from 4,949 to 3,950 characters. The longest tool description is `browser_type`, 847 characters. `npm run check:tool-schemas` (run in CI) fails when the instructions or a description pass 4,000, and it compares the instructions with the Technical specification word for word. Tests: "the check reports instructions and tool descriptions that an Agent client would cut" and "the check reports changed instructions" in `tests/unit/check-tool-schemas.test.ts`; `harness-smoke` compares what a running server sends.
 
 ## Where each rule went
 
@@ -40,7 +40,8 @@ In the order of the old text. "Stays" means in the instructions.
 | It returns only what the script returns; re-run the same file after a fix | `browser_run` |
 | `browser_select` for native dropdowns | Stays |
 | `snapshot: true` instead of a separate call | Stays |
-| `root` on big pages; refs keep their numbers | `browser_snapshot` |
+| `root` on big pages | Stays, and in `browser_snapshot` |
+| Refs keep their numbers across snapshots | `browser_snapshot`, which now adds that they end when the tab loads a new page |
 | `textGone` when the final wording is unknown | Stays, joined with the waiting rule |
 | `waitForText` to confirm an action | Stays |
 | What action results list: requests, `requests: false`, `modal`, `navigated`, url and title only when changed | `browser_click`, `browser_type`, `browser_select`, `browser_press`, `browser_drag` |
@@ -57,6 +58,10 @@ In the order of the old text. "Stays" means in the instructions.
 | `browser_cdp` for what other tools do not cover | Stays |
 | Profile-wide cookie and cache operations are denied | `browser_cdp` |
 | Close the Space when finished | Stays |
+
+## Review
+
+Codex reviewed the first version on both axes and compared the texts rule by rule. Fixed: the report rule had lost its last step (export), the rule to re-run a script file had become narrower, and three moved claims were less exact than the code (how long refs last, what `browser_run` returns, which requests are listed). `root` went back into the instructions, because a script that calls `snapshot()` needs it too. Rejected: a separate length test for the shipped text, because the check already fails when it differs from the specification by one character.
 
 ## Decisions for the owner to review
 
