@@ -310,10 +310,10 @@ function syncVisualVisibility() {
 }
 
 function replyVisibility(port: chrome.runtime.Port, id: number, waitForPaint: boolean) {
-  const reply = () => { if (connection === port) send({ type: 'gate-reply', id }); };
+  const reply = (painted: boolean) => { if (connection === port) send({ type: 'gate-reply', id, result: { painted } }); };
   if (waitForPaint && host.isConnected && document.visibilityState === 'visible') {
     void nextPaint().then(reply);
-  } else reply();
+  } else reply(!waitForPaint || !host.isConnected);
 }
 
 function send(request: OverlayRequest) {

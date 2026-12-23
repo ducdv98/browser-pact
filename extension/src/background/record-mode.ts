@@ -3,7 +3,18 @@ import type { RecordingMode } from '../overlay-messages.ts';
 import { failure } from './failure.ts';
 import type { Agent, SpaceRegistry } from './spaces.ts';
 
-export function recordMode(registry: SpaceRegistry, updateOverlay: (tabId: number, mode: RecordingMode) => Promise<void>,
+/** Longest wait for a drawing. A page with an open dialog cannot draw. */
+const DRAW_LIMIT_MS = 1_000;
+
+/** Makes Chrome draw a tab that it does not draw by itself, such as one behind another. Nothing uses the picture. */
+async function draw(tabId: number) {
+  await Promise.race([
+    chrome.debugger.sendCommand({ tabId }, 'Page.captureScreenshot', { format: 'jpeg', quality: 1 }).catch(() => undefined),
+    new Promise((resolve) => setTimeout(resolve, DRAW_LIMIT_MS)),
+  ]);
+}
+
+export function recordMode(registry: SpaceRegistry, updateOverlay: (tabId: number, mode: RecordingMode) => Promise<boolean>,
     updateBadge: (active: boolean) => void) {
   const active = new Map<number, { mode: RecordingMode; listeners: AbortController }>();
   const refreshBadge = () => updateBadge(active.size > 0);
@@ -62,7 +73,7 @@ export function recordMode(registry: SpaceRegistry, updateOverlay: (tabId: numbe
         }, { signal });
       }
       refreshBadge();
-      await updateOverlay(tabId, mode);
+      if (!await updateOverlay(tabId, mode)) await draw(tabId);
       return { ok: true };
     },
   };

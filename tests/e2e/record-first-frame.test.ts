@@ -84,6 +84,27 @@ test('every recording of a page that keeps changing begins without the overlay',
   });
 });
 
+test('every recording of a tab behind another begins with the page and without the overlay', { timeout: 90_000 }, async () => {
+  await withHarness({}, async (harness) => {
+    const tab = await openG4Page(harness, 'Tab behind', `${harness.urls.main}/input.html`);
+    for (let index = 1; index <= starts; index++) {
+      await harness.person.extension.evaluate(`chrome.tabs.update(${tab.tabId}, { active: true })`);
+      await paint(tab, 'rgb(200, 200, 200)');
+      await waitFor(() => overlayVisible(tab.page, 'dock'), Boolean, 'The Dock shows before the recording');
+      await harness.person.openTab(tab.windowId, `${harness.urls.main}/input-next.html`);
+      // Chrome stops drawing the covered tab a moment later.
+      await delay(700);
+      const { recording } = await tab.record.start();
+      const { frames } = await tab.record.status();
+      await tab.record.stop();
+      const seen = await readFrames(harness, recording);
+      assertPageOnly(seen, `start ${index}`);
+      assert.ok(frames > 0, 'A started recording must have a frame');
+      assert.ok(Math.abs(seen[0].page - 200) <= 3, `The first frame shows the page: ${seen[0].page}`);
+    }
+  });
+});
+
 test('the Dock stays away while the mouse rests on a page that changes under it, and comes when the mouse moves', { timeout: 60_000 }, async () => {
   await withHarness({}, async (harness) => {
     const tab = await openG4Page(harness, 'Resting mouse', `${harness.urls.main}/input.html`);

@@ -101,11 +101,12 @@ export class OverlayChannel {
     try { this.frames.get(tabId)?.get(frameId)?.postMessage(message); } catch { /* the frame is going away */ }
   }
 
+  /** Whether the page is known to have painted with the new mode. */
   async setRecordingMode(tabId: number, mode: RecordingMode) {
-    if (this.frames.get(tabId)?.has(0)) {
-      // A new document receives the current mode when it registers.
-      await this.request(tabId, 0, { type: 'record-mode', mode }, 1_000).catch(() => undefined);
-    }
+    // A new document receives the current mode when it registers.
+    if (!this.frames.get(tabId)?.has(0)) return true;
+    const answer = await this.request<{ painted: boolean }>(tabId, 0, { type: 'record-mode', mode }, 1_000).catch(() => undefined);
+    return answer?.painted === true;
   }
 
   async claim(tabId: number, nonce: string, timeoutMs: number, signal?: AbortSignal): Promise<Frame | undefined> {
