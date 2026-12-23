@@ -89,8 +89,7 @@ export interface TabState {
   };
   /** What the page did after its receipt, for the next tool result. */
   late?: {
-    navigated?: true | 'same-document'; url?: string; title?: string;
-    modal?: Modal; popups?: { tabId: number; url: string }[]; requests?: ReceiptRequest[];
+    navigated?: true | 'same-document'; modal?: Modal; popups?: { tabId: number; url: string }[]; requests?: ReceiptRequest[];
   };
 }
 
@@ -216,7 +215,7 @@ export class Engine {
         const left = () => state.events.some(({ seq, method }) => seq > mark && /^Page\.frame(Navigated|Detached)$/.test(method));
         await this.until(250, left);
         if (left()) {
-          fail('PAGE_NAVIGATED', 'The page navigated while the tool was at work, so part of it may have been done. Take a browser_snapshot to see the page before you go on.');
+          fail('PAGE_NAVIGATED', 'The page or one of its frames navigated while the tool was at work, so part of it may have been done. Take a browser_snapshot to see the page before you go on.');
         }
       }
       throw error;

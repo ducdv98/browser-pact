@@ -15,7 +15,7 @@ const QUIET_MS = 120;
 const SETTLE_LIMIT_MS = 1_500;
 /** Settling waits only for animations that end within this time. */
 const ANIMATION_LIMIT_MS = 500;
-/** How much longer than its own waits a page may take to answer before a tool goes on without it. */
+/** How long a page may take to answer before a tool goes on without it. Settling gets this on top of its own limit. */
 const ANSWER_MS = 3_000;
 
 export interface PagePlace { url: string; title: string; modal: Modal | null }
