@@ -98,7 +98,7 @@ function reportMouse({ clientX, clientY }: MouseEvent) {
   const inside = clientX >= 0 && clientY >= 0 && clientX < innerWidth && clientY < innerHeight;
   if (!shield || !inside || performance.now() - mouseReportedAt < MOUSE_REPORT_MS) return;
   mouseReportedAt = performance.now();
-  send({ type: 'mouse-in-frame' });
+  send({ type: 'mouse-moved' });
 }
 
 function filterInput(event: Event) {
@@ -122,7 +122,7 @@ function filterInput(event: Event) {
   // The Agent and the Person share one mouse pointer, so a move after the Agent's press can be the Person's.
   if (event instanceof MouseEvent && !(event.type === 'pointermove' ? agentPoint : agentInput) && !fromTouch(event)) {
     dockPointer?.track(event);
-    if (!topFrame && event.type === 'pointermove') reportMouse(event);
+    if (event.type === 'pointermove') reportMouse(event);
     if (overDock) gate.notePerson(event);
   } else if (event.type === 'keydown' && shield && !agentInput && performance.now() - keyReportedAt > KEY_REPORT_MS) {
     keyReportedAt = performance.now();

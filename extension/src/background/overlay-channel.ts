@@ -23,6 +23,7 @@ export class OverlayChannel {
   private readonly humanButtons = new Set<number>();
   /** The Person's mouse on the Dock of each tab, until its document goes away. */
   private readonly docks = new Map<number, DockPointer & { overAt: number; pressedAt: number }>();
+  private readonly movedAt = new Map<number, number>();
   private readonly typing = new Map<number, ReturnType<typeof setTimeout>>();
   private readonly dockWatchers = new Map<number, () => void>();
   private readonly recordingMode: (tabId: number) => RecordingMode;
@@ -40,7 +41,7 @@ export class OverlayChannel {
     port.onDisconnect.addListener(() => {
       if (frames.get(frameId) === port) {
         frames.delete(frameId);
-        if (frameId === 0) this.setDock(tabId);
+        if (frameId === 0) { this.setDock(tabId); this.movedAt.delete(tabId); }
       }
       if (!frames.size && this.frames.get(tabId) === frames) this.frames.delete(tabId);
       for (const request of this.pending.values()) {
@@ -70,7 +71,7 @@ export class OverlayChannel {
 
   dock(tabId: number) {
     const dock = this.docks.get(tabId) ?? { over: false, pressed: false, overAt: 0, pressedAt: 0 };
-    return { ...dock, over: dock.over && (dock.pressed || !this.typing.has(tabId)) };
+    return { ...dock, over: dock.over && (dock.pressed || !this.typing.has(tabId)), movedAt: this.movedAt.get(tabId) ?? -Infinity };
   }
 
   /** Calls back when the Person's mouse comes to or leaves the Dock, or uses it. Returns what ends that. */
@@ -98,6 +99,9 @@ export class OverlayChannel {
       setTimeout(() => this.claims.delete(key), CLAIM_LIFETIME_MS);
     } else if (message.type === 'human-button') {
       this.humanButtons.add(tabId);
+    } else if (message.type === 'mouse-moved') {
+      this.movedAt.set(tabId, performance.now());
+      if (frameId !== 0) this.post(tabId, 0, { type: 'mouse-in-frame' });
     } else if (message.type === 'human-key') {
       clearTimeout(this.typing.get(tabId));
       this.typing.set(tabId, setTimeout(() => {

@@ -300,10 +300,11 @@ export function createGate(options: {
 
   function report(): PermitReport {
     const current = permit;
+    const canDrag = !!dragPress && !dragPress.defaultPrevented;
     const judged = !!current && (current.kind === 'mouse' && current.press === 'down' ? true : current.kind === 'key');
     return {
       saw, seenSinceArm, refusedLate: refusedLate && !admitted, clicked, pressTarget, releaseTarget, humanButtons, lateOverlay,
-      dragSpoiled: humanMoved && !!dragPress && !dragPress.defaultPrevented,
+      canDrag, dragSpoiled: humanMoved && canDrag,
       judged: judged && !!current,
     };
   }

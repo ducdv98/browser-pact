@@ -68,14 +68,12 @@ export function registerPersonControls(registry: SpaceRegistry, recovered: Promi
     });
     port.onMessage.addListener((request: OverlayRequest | null) => {
       if (request?.type === 'gate-reply' || request?.type === 'claimed' || request?.type === 'human-button'
-        || request?.type === 'dock-pointer' || request?.type === 'human-key') {
+        || request?.type === 'dock-pointer' || request?.type === 'human-key' || request?.type === 'mouse-moved') {
         channel.handle(tabId, sender.frameId ?? 0, port, request);
       } else if (request?.type === 'heartbeat') {
         send(port, { type: 'state', state: stateFor(tabId) });
       } else if (request?.type === 'dock-focus') {
         channel.post(tabId, 0, { type: 'dock-focus', backward: request.backward === true });
-      } else if (request?.type === 'mouse-in-frame') {
-        channel.post(tabId, 0, { type: 'mouse-in-frame' });
       } else if (request?.type === 'foreign-frame-removed') {
         const tab = registry.byTab(tabId);
         if (tab) {

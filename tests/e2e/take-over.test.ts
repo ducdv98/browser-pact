@@ -233,10 +233,10 @@ test('cleanup after Take over does not open the input gate of the next action', 
     await worker.evaluate('void (globalThis.gate = [])');
     // The reply can take longer than the test's wire waits, so the gate itself shows when the action is done.
     void batch(moves({ x: 2, y: 2 }, 40)).catch(() => undefined);
-    const gate = await waitFor(() => worker.evaluate<boolean[]>('gate'), (entries) => entries.length >= 160,
+    const gate = await waitFor(() => worker.evaluate<boolean[]>('gate'), (entries) => entries.length >= 162,
       'The next action should finish');
-    // Closed, then opened and closed for each of the 40 steps and the 39 times between them, and opened at the end.
-    assert.deepEqual(gate, Array.from({ length: 160 }, (_, index) => index % 2 === 0));
+    // Closed, then opened and closed for each of the 40 steps and the time before it, and opened at the end.
+    assert.deepEqual(gate, Array.from({ length: 162 }, (_, index) => index % 2 === 0));
   });
 });
 

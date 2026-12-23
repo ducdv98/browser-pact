@@ -40,7 +40,9 @@ export interface PermitReport {
   pressTarget?: string;
   releaseTarget?: string;
   humanButtons: number;
-  /** The Agent pressed something that the page lets one drag, a Person's mouse moved since, and no drag has started. */
+  /** The Agent pressed something that Chrome's own drag can start from, and none has started. */
+  canDrag: boolean;
+  /** The same, and a Person's mouse moved since, which prevents that drag. */
   dragSpoiled: boolean;
   /** The document may not report blocked input (injected late). */
   lateOverlay: boolean;
@@ -75,6 +77,8 @@ export type DockFocus = { type: 'dock-focus'; backward: boolean };
 
 /** The Person's mouse is in a frame, so not on the Dock. Chrome does not always tell the top document that it left. */
 export type MouseInFrame = { type: 'mouse-in-frame' };
+/** The Person's mouse moves over this document. Sent at most every 50 ms. */
+export type MouseMoved = { type: 'mouse-moved' };
 
 /** Where the Agent's own pointer goes next, in the top document. It is not the Person's, whichever document gets it. */
 export type AgentPoint = { type: 'agent-point'; x: number; y: number };
@@ -94,7 +98,7 @@ export type OverlayRequest =
   | { type: 'action'; action: DockAction }
   | { type: 'position-get' }
   | DockFocus
-  | MouseInFrame
+  | MouseMoved
   | { type: 'position'; position: DockPosition }
   | { type: 'claimed'; nonce: string }
   /** A Person pressed or released a button while the Agent held one. */

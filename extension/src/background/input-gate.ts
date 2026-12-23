@@ -46,6 +46,8 @@ const BUTTONS: Record<string, number> = { left: 0, middle: 1, right: 2, back: 3,
 const MAX_FRAME_DEPTH = 10;
 /** How long an action waits, in all, for the Person's mouse on the Dock. */
 const DOCK_HOLD_MS = 1_000;
+/** A mouse that has not moved for this long has come to rest. */
+const MOUSE_REST_MS = 100;
 const DRAG_MARK = 'application/x-browser-pact-drag';
 
 function isPoint({ x, y }: JsonObject): boolean {
@@ -209,11 +211,13 @@ export class InputGate {
     let movesHeld = 0;
     /** The press and the release of a click stay together. The Person's press waits for the few ms between them. */
     const dockHoldMs = (step: InputStep) => {
-      const { over, overAt, pressed, pressedAt } = this.channel.dock(tabId);
-      // Chrome drops all mouse input during a native drag, so a drag also waits for a mouse that has just come.
-      const since = pressed ? pressedAt : over && dragging && isPress(step) ? overAt : undefined;
-      if (since === undefined || (state.pressed && !dragging)) return 0;
-      return Math.max(0, Math.min(DOCK_HOLD_MS - held, since + DOCK_HOLD_MS - performance.now(), deadline.remainingMs()));
+      const { over, overAt, pressed, pressedAt, movedAt } = this.channel.dock(tabId);
+      if (state.pressed && !dragging) return 0;
+      let until = pressed ? pressedAt + DOCK_HOLD_MS : 0;
+      // The gate is closed while a drag starts, and Chrome drops all mouse input during a native drag. So a drag also
+      // waits for a mouse that has just come, or that is on its way.
+      if (!pressed && dragging && isPress(step)) until = over ? overAt + DOCK_HOLD_MS : movedAt + MOUSE_REST_MS;
+      return Math.max(0, Math.min(DOCK_HOLD_MS - held, until - performance.now(), deadline.remainingMs()));
     };
     /** Lets the Person finish their click on the Dock, which most often ends this action. */
     const waitForDock = async (step: InputStep) => {
@@ -237,6 +241,8 @@ export class InputGate {
       attachment ??= this.sessions.attachment(tab);
       ignoreFailure(native.want('dock', atDock()));
       await native.begin(open);
+      // The first permit is still to come, and on a busy machine that takes long enough for a mouse to reach the Dock.
+      ignoreFailure(native.want('gap', true));
       const kept = this.held.get(tab);
       if (kept && kept.attachment === attachment) {
         const present = ({ frame }: HeldDestination) => this.channel.frame(tabId, frame.frameId).document === frame.document;
@@ -373,10 +379,10 @@ export class InputGate {
         }
         // No permit is left, so the Shield takes whatever the Person does, and the overlay sees their mouse come to the
         // Dock. Not in the middle of a click, which a press of theirs could spoil, nor before the page has had the moves
-        // that start a drag, which any move of theirs prevents.
+        // that start Chrome's own drag, which any move of theirs prevents.
         movesHeld = state.pressed && !isPress(step) ? movesHeld + 1 : 0;
         dragSpoiled = report?.dragSpoiled ?? dragSpoiled;
-        if (index + 1 < steps.length && !frameNavigated && (!state.pressed || (dragging && movesHeld > 1))) ignoreFailure(native.want('gap', true));
+        if (index + 1 < steps.length && !frameNavigated && (!state.pressed || (dragging && (movesHeld > 1 || report?.canDrag === false)))) ignoreFailure(native.want('gap', true));
         if (dialogOpen) {
           // What the step started is as far as the input goes; the rest waits for the dialog to be answered.
           progress.total = progress.dispatched;
