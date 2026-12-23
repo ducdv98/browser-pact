@@ -40,7 +40,7 @@ let leaseUntil = 0;
 let expiry: number | undefined;
 /** What had the focus in this frame when Tab led to the Dock. Chrome clears it when another frame takes the focus. */
 let frameFocus: Element | null = null;
-let agentPressedDock = false;
+const agentPointers = new Set<number>();
 let heartbeat: number | undefined;
 
 const inputEvents = [
@@ -92,10 +92,11 @@ function filterInput(event: Event) {
   const keyInput = event instanceof KeyboardEvent || (event instanceof MouseEvent && event.type === 'click' && event.detail === 0);
   if (event instanceof PointerEvent && event.type === 'pointerdown') {
     // A touch permit does not know the place of the touch.
-    agentPressedDock = overDock && (gate.isAgentInput(event) || (gate.touching && event.pointerType === 'touch'));
+    if (overDock && (gate.isAgentInput(event) || (gate.touching && event.pointerType === 'touch'))) agentPointers.add(event.pointerId);
+    else agentPointers.delete(event.pointerId);
   }
   // The Dock refuses the Agent's press, and the release that Chrome gets afterwards has no permit.
-  const agentClick = agentPressedDock && !keyInput;
+  const agentClick = event instanceof PointerEvent && agentPointers.has(event.pointerId);
   if (overDock && (gate.isAgentInput(event) || agentClick || (gate.armed && keyInput))) {
     event.stopImmediatePropagation();
     if (event.type !== 'pointerdown') event.preventDefault();

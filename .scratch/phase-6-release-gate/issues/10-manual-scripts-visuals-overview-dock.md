@@ -32,7 +32,7 @@ Tests are in `dock-persistence`.
 
 ## Changes in the overlay (for the ticket on Dock mouse input)
 
-- `overlay.ts`, `filterInput`: a click with `detail` 0 counts as on the Dock when the Dock has the focus. While the gate is armed, keys and such clicks on the Dock are refused. `agentPressedDock` is set at each `pointerdown` and refuses the rest of an Agent's press. Keys on the Dock do not go on to the page, and a held key does not press again. The Person's Tab goes to `dock.moveFocus()`; a frame sends `dock-focus` through the worker.
+- `overlay.ts`, `filterInput`: a click with `detail` 0 counts as on the Dock when the Dock has the focus. While the gate is armed, keys and such clicks on the Dock are refused. `agentPointers` holds the pointers that the Agent pressed on the Dock, and refuses the rest of such a press; another pointer is not affected. Keys on the Dock do not go on to the page, and a held key does not press again. The Person's Tab goes to `dock.moveFocus()`; a frame sends `dock-focus` through the worker.
 - `overlay-dock.ts`: remembers the page's focus (`cameFrom`), gives it back at `gate-focus` and when the Dock hides, and keeps the focus in the Dock when its buttons change. Its buttons have `tabIndex` -1 while the Agent drives or is paused, so the Agent's own Tab passes them.
 - `overlay-gate.ts`, `hit`: a point on the Dock belongs to the top document, not to the frame below.
 - A mouse press on the Dock still does not take the focus.
