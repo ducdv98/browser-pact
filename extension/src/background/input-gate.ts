@@ -52,6 +52,8 @@ const MOUSE_REST_MS = 100;
 const PAINTED_GAP_MS = 100;
 /** A moving mouse sends at least one event in this time. */
 const MOUSE_EVENT_MS = 16;
+/** How long the gaps of one action stay open, in all, for a mouse that moves. */
+const MOUSE_FOLLOW_MS = 1_000;
 const DRAG_MARK = 'application/x-browser-pact-drag';
 
 function isPoint({ x, y }: JsonObject): boolean {
@@ -233,6 +235,18 @@ export class InputGate {
     const nativeDrag = () => state.dragData !== undefined && !state.dropped;
     const atDock = () => this.channel.dock(tabId).over && !nativeDrag();
     let dockChanged = Promise.withResolvers<void>();
+    let followed = 0;
+    const pause = () => new Promise((resolve) => setTimeout(resolve, MOUSE_EVENT_MS));
+    /** Keeps a gap open while the Person's mouse moves. It could reach the Dock and stop before the next gap. */
+    const followMouse = async () => {
+      const from = performance.now();
+      const before = followed;
+      while (followed < MOUSE_FOLLOW_MS && performance.now() - this.channel.dock(tabId).movedAt < MOUSE_REST_MS
+        && !atDock() && !this.channel.pressingBeside(tabId) && !frameNavigated && !signal?.aborted && !deadline.expired) {
+        await pause();
+        followed = before + performance.now() - from;
+      }
+    };
     /** Lets the Person's mouse in while no permit is there. Only with the blocker up: a page can remove the listeners of a frame. */
     const openGap = async () => {
       if (unpainted || this.channel.pressingBeside(tabId)) return;
@@ -243,11 +257,12 @@ export class InputGate {
         try { await setCovered(true, paint); } catch { return; }
         if (unpainted || frameNavigated || nativeDrag()) return;
         await native.want('gap', true).catch(() => undefined);
-        if (paint) await new Promise((resolve) => setTimeout(resolve, MOUSE_EVENT_MS));
-        return;
+        if (paint) await pause();
+      } else {
+        // Waits, so that the next step does not take the opening back before Chrome has got it.
+        await native.want('gap', true).catch(() => undefined);
       }
-      // Waits, so that the next step does not take the opening back before Chrome has got it.
-      await native.want('gap', true).catch(() => undefined);
+      await followMouse();
     };
     const unwatch = this.channel.watchDock(tabId, () => {
       if (this.channel.pressingBeside(tabId)) ignoreFailure(native.want('gap', false));
