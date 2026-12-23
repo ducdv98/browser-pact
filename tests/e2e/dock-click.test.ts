@@ -466,6 +466,7 @@ test('one click works on the Dock when the page has captured the mouse, and the 
     for (let time = 0; time < 3; time++) {
       const work = keepDoing(opened, 'drag', () => ({ from: '#pointer', to: '#drop' }));
       await delay(400 + time * 50);
+      await waitFor(() => page.evaluate<number>('captures'), (count) => count > time, 'The page should capture the mouse for its drags');
       assert.ok(work.running, 'The Agent should be busy');
       await page.clickOnce(await point('Pause'));
       await waitFor(control, (value) => value === 'AGENT_PAUSED', `Click ${time + 1}`);
@@ -474,7 +475,5 @@ test('one click works on the Dock when the page has captured the mouse, and the 
       await page.moveMouse(away);
     }
     assert.deepEqual(await page.evaluate('personEvents'), []);
-    const captures = await page.evaluate<number>('captures');
-    assert.ok(captures >= 3, `The page should have captured the mouse for its drags, it did ${captures} times`);
   });
 });
