@@ -30,6 +30,8 @@ export class ToolCall {
   error?: ProtocolFailure;
   /** The action is done; only its receipt is missing. */
   acted = false;
+  /** The page or its field is being changed without input, so nobody knows whether that is done when the call ends. */
+  changing = false;
   private readonly sent: SentInput[] = [];
   private readonly ending = Promise.withResolvers<never>();
 
@@ -71,6 +73,7 @@ export class ToolCall {
     });
     const sent = counts.some((count) => count.sent) ? `Already sent to the page: ${counts.map(({ text }) => text).join(', ')}.` : '';
     if (this.acted) return `${sent} The action is done; only its result is missing. Do not repeat it; check the page.`.trim();
+    if (this.changing) return `${sent} The change of the field can have been made. Check the page before you go on.`.trim();
     if (!known) return `${sent} More of the last input can have gone out. Check the page before you go on.`.trim();
     return sent ? `${sent} Check the page before you go on.` : 'No click, key or text was sent to the page.';
   }

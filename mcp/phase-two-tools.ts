@@ -540,6 +540,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       return found;
     }, ({ point, document }) => engine.inputBatch(args.tabId, [{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: point.x, y: point.y, button: 'none', buttons: 0 } }],
       { label: labelFor(args.label, 'Selecting'), documents: [page, document], aimed: true }), look);
+    if (broker.toolCall) broker.toolCall.changing = true;
     const wanted = Array.isArray(args.values) ? args.values : [args.values];
     const chosen = await engine.callOn<string[] | { missing: string }>(args.tabId, resolved.objectId!, declaration(function (this: HTMLSelectElement, values: string[]) {
       const options = Array.from(this.options);
@@ -680,6 +681,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     const isInput = await engine.callOn<boolean>(tabId, resolved.objectId!,
       'function() { return this instanceof HTMLInputElement && this.type === "file"; }', [], resolved.sessionId);
     if (isInput) {
+      if (broker.toolCall) broker.toolCall.changing = true;
       await engine.cdp(tabId, 'DOM.setFileInputFiles', { files: paths, objectId: resolved.objectId! }, resolved.sessionId);
       return { uploaded: paths.length, via: 'input' };
     }
@@ -695,6 +697,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       const chooser = await opened as { backendNodeId?: number; frameId?: string };
       if (chooser.backendNodeId === undefined) fail('CDP_ERROR', 'Chrome did not say which input opened the chooser.');
       const frame = (await engine.frames(tabId)).find((item) => item.frameId === chooser.frameId);
+      if (broker.toolCall) broker.toolCall.changing = true;
       await engine.cdp(tabId, 'DOM.setFileInputFiles', { files: paths, backendNodeId: chooser.backendNodeId }, frame?.sessionId);
     } finally {
       chooserWait.abort();
