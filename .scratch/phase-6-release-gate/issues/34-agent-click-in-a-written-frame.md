@@ -33,6 +33,12 @@ The `INPUT_BLOCKED` of a click in a written top document, found by ticket 35, do
 - `overlay-gate.ts`: a same-origin frame gets its nonce through a function of its own overlay in the isolated world, without a message. For a frame of another origin the claim holds its place in the frame tree. Without that place, the test in which a page passes the message on to another frame fails: the click is reported as done, although the frame did not get it.
 - No change in `extension/src/background/`.
 
+## Final runs
+
+On 3476fce, after the merge of tickets 27 and 29: all 727 unit tests without `check-g0`; `written-page` 5 of 5; `acceptance`, `dock-click`, `take-over`, `iframes`, `kept-page`, `human-input-race` and `navigate-input` once each, all passed. Not run: `check-g0`, the other end-to-end files, hosted CI, macOS.
+
+Before the merge `iframes` failed once: "clicks land where they are aimed..." read the address of a frame that had not loaded yet. The test now waits for the address of every frame; the file has passed all three runs since.
+
 ## Decisions for the owner to review
 
 - **The Agent may act in a frame of another origin that writes itself**, although that frame can read its own nonce. The nonce is used once and is worth nothing elsewhere. If the frame stops the message, the Agent gets `TIMEOUT` ("did not answer") and nothing is sent. Alternative: refuse every such frame, which does not keep it from reading the message either. Undo: do not put the `message` listener back in `overlay-gate.ts`.
