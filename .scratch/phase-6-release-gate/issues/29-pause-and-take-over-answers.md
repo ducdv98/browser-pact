@@ -33,3 +33,4 @@
 - The test for the 120 s pause was first run together with the fix, so it was not seen to fail alone. The first test showed that a paused typing ended at once with `USER_IN_CONTROL`, which rules that answer out.
 - The test takes two real minutes in the suite.
 - A press or a text without a target goes to what has the focus when it is sent, as before, if the pause came before its first key.
+- `tests/e2e/dock-click.test.ts` (ticket 23) expected that Pause ends a `browser_type`. It now expects the whole text after Resume, with nothing lost or typed twice, and the page that is slow gets a Take over after Resume. No check of a click on the Dock was removed.
