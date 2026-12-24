@@ -198,16 +198,24 @@ export class TabOperations {
       return receipt;
     },
       { method: 'input.batch', deadlineMs: deadlineMs + 3_000, queuedSignal, notAfterPause: args.aimed === true }).catch((error: unknown) => {
-      const code = errorCode(error);
-      if (error instanceof Error && (code === 'USER_IN_CONTROL' || code === 'STOPPED' || code === 'AGENT_PAUSED_TIMEOUT')
-        && (error as ProtocolFailure).data?.dispatched === undefined) {
-        throw new ProtocolFailure({ code, message: error.message, data: { dispatched: progress.dispatched } });
-      }
       // The queue ends an action that waits for Chrome too long, and does not know what has gone out.
       if (errorCode(error) === 'TIMEOUT' && !(error instanceof ProtocolFailure)) {
         if (progress.receipt) return progress.receipt;
         const outcome = inputOutcome({ ...progress, error: { code: 'TIMEOUT', message: 'Chrome did not answer in time.' } });
         if (!outcome.ok) throw new ProtocolFailure(outcome.error);
+      }
+      // Stop, Take over or a closed tab ends the action at once, before the gate can say how far it came.
+      if (error instanceof ProtocolFailure && progress.dispatched && error.data?.dispatched === undefined) {
+        const { message, data } = error;
+        throw new ProtocolFailure({
+          code: error.code, message: `${message} ${progress.dispatched} of ${progress.total} input step(s) were dispatched before that.`,
+          data: { ...data, dispatched: progress.dispatched },
+        });
+      }
+      const code = errorCode(error);
+      if (error instanceof Error && (code === 'USER_IN_CONTROL' || code === 'STOPPED' || code === 'AGENT_PAUSED_TIMEOUT')
+        && (error as ProtocolFailure).data?.dispatched === undefined) {
+        throw new ProtocolFailure({ code, message: error.message, data: { dispatched: progress.dispatched } });
       }
       throw error;
     });

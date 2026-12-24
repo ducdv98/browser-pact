@@ -622,11 +622,15 @@ export class DebuggerSessions {
     }
   }
 
-  /** Internal commands of the input gate; the CDP policy does not apply because only the extension sends them. */
-  async gate<T = unknown>(tab: SpaceTab, method: string, params: JsonObject, signal: AbortSignal, sessionId?: string) {
+  /**
+   * Internal commands of the input gate; the CDP policy does not apply because only the extension sends them.
+   * `sending` is called right before the command goes out, after any wait for the debugger, and can still refuse it.
+   */
+  async gate<T = unknown>(tab: SpaceTab, method: string, params: JsonObject, signal: AbortSignal, sessionId?: string, sending?: () => void) {
     const session = await interruptible(this.attach(tab, signal), signal);
     try {
       signal.throwIfAborted();
+      sending?.();
       // Chrome answers an input only after the page took it, which a page that hangs never does.
       return await interruptible(this.send<T>(session, method, params, sessionId), signal);
     } catch (error) {
