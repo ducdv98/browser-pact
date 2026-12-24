@@ -84,6 +84,11 @@ test('the Agent works in a page that writes itself again, and the Person\'s inpu
       const go = await center(page, '#page-go');
       await duringAction(opened, async () => { await page.click(go); await page.keys({ key: 'q', code: 'KeyQ', text: 'q' }); });
       assert.deepEqual(await page.evaluate("[got, document.querySelector('#page-field').value]"), [[], 'written']);
+      // Enter on the first button of the Dock, which no pointer event can stand in for.
+      await page.keys({ key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+      await page.keys({ key: 'Enter', code: 'Enter', text: '\r', windowsVirtualKeyCode: 13 });
+      await waitFor(async () => (await readSpace())?.control, (now) => now === 'USER_CONTROL', 'Enter on Take over should work');
+      await click('Give back', 'AGENT_CONTROL');
       await click('Pause', 'AGENT_PAUSED');
       await click('Resume', 'AGENT_CONTROL');
       await click('Take over', 'USER_CONTROL');
