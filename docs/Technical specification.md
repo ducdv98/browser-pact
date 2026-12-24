@@ -655,9 +655,9 @@ While the Space is in `AGENT_CONTROL` or `AGENT_PAUSED`, the overlay in every fr
 
 ### Layer 2: the native gate (during an agent burst)
 
-The engine sends an `input.batch`. The service worker, at the head of the Space’s queue:
-
 **The document of an input.** A burst can wait in the queue behind an action that navigates. So the engine names, by frame and `loaderId`, the page’s document when the call came and the document each target was found in (for a target in a frame, the frame’s). Once a step has its destination document, and before anything is sent to it, the worker asks Chrome whether the named documents are still there; if not, the step fails with `PAGE_NAVIGATED` (`INPUT_INTERRUPTED` once input went out). The question goes out together with the request for the permit and only once for each destination document: the permit holds for one document, so a later one gets nothing. Coordinates, and keys and text without a target, have only the page’s document. Raw input through `browser_cdp` names none and goes to whatever page is there. A route change through the History API keeps the document.
+
+The engine sends an `input.batch`. The service worker, at the head of the Space’s queue:
 
 1. Closes Chrome’s native gate (`Input.setIgnoreInputEvents(true)`) and has the top document acknowledge making its blocker inert. With iframes on the page, the overlay waits for one paint (at most 500 ms) before acknowledging, because Chrome routes input to cross-site frames by the last painted hit-test data.
 2. For each step:
