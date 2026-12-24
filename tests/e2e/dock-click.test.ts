@@ -576,6 +576,43 @@ for (const site of ['main', 'localhost'] as const) {
   });
 }
 
+test('one click works on the Dock when the page stands still while the mouse is on its way', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, tabId, batch } = await openBrokerPage(harness, 'Stands still', `${harness.urls.main}/input.html`);
+    const worker = await extensionWorker(harness);
+    await focusWindow(harness, await worker.evaluate<number>(`chrome.tabs.get(${tabId}).then(({ windowId }) => windowId)`));
+    const dock = dockOn(page);
+    const button = await dock.center(await dock.button('Take over'));
+    const closings = await countClosings(harness);
+    const mouse = (type: string, buttons: number) => ({
+      method: 'Input.dispatchMouseEvent' as const, params: { type, x: 2, y: 2, button: 'left' as const, buttons, clickCount: 1 },
+    });
+    await page.evaluate("{ window.agentPresses = 0; addEventListener('mousedown', () => agentPresses++, true); }");
+    // With its button held, the Agent does not ask the page where a move goes. So the page does not hold it up.
+    void batch([mouse('mouseMoved', 0), mouse('mousePressed', 1),
+      ...Array.from({ length: 1_000 }, () => ({ ...mouse('mouseMoved', 1), drag: 'pointer' as const })),
+      { ...mouse('mouseReleased', 0), drag: 'pointer' as const }], 60_000).catch(() => undefined);
+    await waitFor(() => page.evaluate<number>('agentPresses'), (count) => count === 1, 'The Agent should hold its button');
+    let step = 0;
+    const wander = async () => {
+      await closings();
+      for (let move = 0; move < 5; move++) { void page.moveMouse({ x: away.x + step++, y: away.y }); await delay(12); }
+      return closings();
+    };
+    await waitFor(wander, (count) => count === 0, 'The gate should follow the mouse');
+    void page.evaluate('{ const end = performance.now() + 400; while (performance.now() < end); }');
+    for (let move = 1; move <= 10; move++) {
+      void page.moveMouse({ x: away.x + (button.x - away.x) * move / 10, y: away.y + (button.y - away.y) * move / 10 });
+      await delay(12);
+    }
+    await delay(150);
+    void page.pressMouse(button);
+    await delay(80);
+    void page.releaseMouse(button);
+    await dock.button('Give back');
+  });
+});
+
 test("the Agent's moves that a slow page handles late do not hide the mouse on the Dock", async () => {
   await withHarness({}, async (harness) => {
     const { page, tabId, batch } = await openBrokerPage(harness, 'Late moves', `${harness.urls.main}/input.html`);
