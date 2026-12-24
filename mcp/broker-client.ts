@@ -11,6 +11,8 @@ import { PAUSE_TIMEOUT_MS } from '../shared/executor.ts';
 import { resolveStateFolder } from '../shared/identity.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 import { PROTOCOL_VERSION } from '../shared/protocol.ts';
+import { isControlError } from './tool-call.ts';
+import type { ToolCall } from './tool-call.ts';
 import type {
   AgentEvent, BrokerToClient, Hello, Operation, OperationArgs, Welcome,
 } from '../shared/protocol.ts';
@@ -23,7 +25,7 @@ const unavailable = {
 } as const;
 const pausable = new Set<Operation>([
   'spaces.close', 'spaces.rename', 'spaces.switch', 'tabs.list', 'tabs.create',
-  'tabs.close', 'tabs.adopt', 'tabs.activate', 'tabs.navigate', 'cdp', 'input.batch', 'capabilities',
+  'tabs.close', 'tabs.adopt', 'tabs.activate', 'tabs.navigate', 'cdp', 'input.batch', 'capabilities', 'screenshot',
 ]);
 
 interface Pending {
@@ -45,6 +47,7 @@ interface RunContext {
 
 export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
   private readonly run = new AsyncLocalStorage<RunContext>();
+  private readonly call = new AsyncLocalStorage<ToolCall>();
   readonly home = resolveStateFolder(homedir(), process.env);
   readonly agentName = process.env.BROWSER_PACT_AGENT_NAME ?? `claude-code-${process.pid}`;
   private connection?: Connection;
@@ -72,8 +75,18 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
     return this.run.getStore();
   }
 
+  /** Runs what must go on although the run or the tool call around it has ended. */
   outsideRun<T>(call: () => T): T {
-    return this.run.exit(call);
+    return this.run.exit(() => this.call.exit(call));
+  }
+
+  /** Ties all requests of a tool call to it: one that is refused ends the call, and an ended call sends nothing more. */
+  inCall<T>(call: ToolCall, run: () => T): T {
+    return this.call.run(call, run);
+  }
+
+  get toolCall() {
+    return this.call.getStore();
   }
 
   async cancelRun(runId: string) {
@@ -85,10 +98,12 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
     op: Op, args: OperationArgs[Op] & { runId?: string }, timeoutMs = 60_000, signal?: AbortSignal,
   ): Promise<Result> {
     const run = this.run.getStore();
+    const call = this.call.getStore();
+    if (call?.error) return Promise.reject(call.error);
     const cancellation = run && signal ? AbortSignal.any([run.signal, signal]) : signal ?? run?.signal;
     if (this.connection?.socket.destroyed) this.connectionLost(this.connection);
     if (cancellation?.aborted) return Promise.reject(cancellation.reason);
-    const connection = this.connection ?? this.run.exit(() => this.connect());
+    const connection = this.connection ?? this.outsideRun(() => this.connect());
     const id = ++this.nextId;
     const replyBudget = timeoutMs + (pausable.has(op) ? PAUSE_TIMEOUT_MS : 0);
     return new Promise((resolve, reject) => {
@@ -96,6 +111,7 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
         clearTimeout(timer);
         cancellation?.removeEventListener('abort', abort);
         connection.pending.delete(id);
+        if (isControlError(error)) call?.end(error);
         if (error) reject(error);
         else resolve(result as Result);
       };

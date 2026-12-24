@@ -1,5 +1,6 @@
 import { isLocalUrl, LOCAL_URL_MESSAGE } from '../../../shared/local-url.ts';
-import { inputOutcome } from '../../../shared/input-deadline.ts';
+import { pausableTimer } from '../../../shared/executor.ts';
+import { inputOutcome, inputPaused } from '../../../shared/input-deadline.ts';
 import type { InputProgress } from '../../../shared/input-deadline.ts';
 import { ProtocolFailure } from '../../../shared/protocol-error.ts';
 import type { OperationArgs } from '../../../shared/protocol.ts';
@@ -77,9 +78,13 @@ export class TabOperations {
 
   private async onTab<T>(agent: Agent, tabId: number, run: (tab: SpaceTab, signal: AbortSignal) => Promise<T>, options: {
     method?: string; deadlineMs?: number; allowUnmanaged?: boolean; recoverLocal?: boolean; queuedSignal?: AbortSignal;
+    /** Fails if the Person pauses the Agent before the command starts. */
+    notAfterPause?: boolean;
   } = {}) {
     const tab = await this.registry.getTab(tabId, agent);
     const { space } = tab;
+    const { executor } = space.queue;
+    const { paused, pauses } = executor;
     return space.queue.run(() => {
       const decision = this.registry.decision(space, agent);
       if (space.summary.owner === agent.agentKey && space.ownerProof === agent.reconnectProof) {
@@ -89,6 +94,7 @@ export class TabOperations {
           throw localFailure();
         }
       }
+      if (options.notAfterPause && decision.kind !== 'reject' && (paused || executor.pauses !== pauses)) throw inputPaused(0);
       return decision;
     }, async (deadline) => {
       const signals = [deadline, space.commands.signal, tab.lifetime.signal];
@@ -191,7 +197,12 @@ export class TabOperations {
       this.registry.recordActivity(tab.space);
       return receipt;
     },
-      { method: 'input.batch', deadlineMs: deadlineMs + 3_000, queuedSignal }).catch((error: unknown) => {
+      { method: 'input.batch', deadlineMs: deadlineMs + 3_000, queuedSignal, notAfterPause: args.aimed === true }).catch((error: unknown) => {
+      const code = errorCode(error);
+      if (error instanceof Error && (code === 'USER_IN_CONTROL' || code === 'STOPPED' || code === 'AGENT_PAUSED_TIMEOUT')
+        && (error as ProtocolFailure).data?.dispatched === undefined) {
+        throw new ProtocolFailure({ code, message: error.message, data: { dispatched: progress.dispatched } });
+      }
       // The queue ends an action that waits for Chrome too long, and does not know what has gone out.
       if (errorCode(error) === 'TIMEOUT' && !(error instanceof ProtocolFailure)) {
         if (progress.receipt) return progress.receipt;
@@ -238,7 +249,11 @@ export class TabOperations {
 
     return this.onTab(agent, tabId, async (tab, commandSignal) => {
       const deadline = new AbortController();
-      const timeout = setTimeout(() => deadline.abort(failure('TIMEOUT', 'Navigation did not finish before the deadline. Check the tab before retrying.')), timeoutMs);
+      const timeout = pausableTimer(timeoutMs, () => deadline.abort(failure('TIMEOUT', 'Navigation did not finish before the deadline. Check the tab before retrying.')));
+      const { executor } = tab.space.queue;
+      const followPause = () => { if (executor.paused) timeout.pause(); else timeout.resume(); };
+      followPause();
+      tab.space.controlChanges.addEventListener('change', followPause);
       const signal = AbortSignal.any([deadline.signal, commandSignal]);
       const events = waitUntil === 'none' && waitFor === undefined ? undefined
         : topNavigation(tab, signal, waitUntil === 'none' ? 'commit' : waitUntil);
@@ -282,7 +297,8 @@ export class TabOperations {
           ...(waitFor === undefined ? {} : { waitFor: { selector: waitFor, matched: true } }) };
       } finally {
         events?.dispose();
-        clearTimeout(timeout);
+        tab.space.controlChanges.removeEventListener('change', followPause);
+        timeout.clear();
       }
     }, { deadlineMs: timeoutMs + 1_000, recoverLocal: true, queuedSignal });
   }

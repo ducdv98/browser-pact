@@ -105,6 +105,7 @@ export const e2eAreas: Record<string, readonly string[]> = {
   'Spaces and control': [
     'close-space',
     'isolation',
+    'pause',
     'spaces-create',
     'take-over',
   ],

@@ -1,7 +1,8 @@
 // Page-side focus checks. The functions are self-contained so they can be stringified and run in a page.
 
 export interface FocusDocument { activeElement: any }
-export type FocusCheck = { ok: true; description: string } | { ok: false; description: string };
+/** `same`: the element still holds the focus, whether or not text can go into it. */
+export type FocusCheck = { ok: boolean; same: boolean; description: string };
 
 export function findFocusedElement(doc: FocusDocument): any {
   let element = doc.activeElement;
@@ -33,6 +34,6 @@ export function isEditable(element: any): boolean {
 export function checkTypingFocus(doc: FocusDocument, expected: any): FocusCheck {
   const active = findFocusedElement(doc);
   const description = describeElement(active);
-  const ok = active !== null && active === expected && expected.isConnected !== false && isEditable(active);
-  return { ok, description };
+  const same = active !== null && active === expected && expected.isConnected !== false;
+  return { ok: same && isEditable(active), same, description };
 }
