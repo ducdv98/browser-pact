@@ -55,6 +55,10 @@ Read as a fresh reviewer: the hole in the blocker, the hold for a press on the D
 - **`:hover` stays visible to the page during a pointer step.** Hiding it needs the blocker up during the step, and then the Agent's own mouse does not reach the page. Evidence: 33 of 182 samples in ticket 23.
 - **The same key at the same moment stays admitted.** Nothing in the event tells who pressed it. Harm is left only if the Agent's step then does not go out at all, within the same few milliseconds.
 
+## A test of another ticket
+
+`claude-session` "Claude Code works through the installed release ..." failed once on this branch: Take over was not used, although the stand-in for Claude went on for a minute. It opened one page after the other without a pause, and the test clicks once. The likely cause is that the page navigated away under that click; it was not traced, and there is no comparison with the code before this ticket. The stand-in now waits 3 s after each page, as a model that thinks. After that the file passed 3 of 3 runs.
+
 ## Left as it is
 
 - A move of the Person within 1.5 px of one of the Agent's last places is taken for the Agent's, so a cut by it is not told.
