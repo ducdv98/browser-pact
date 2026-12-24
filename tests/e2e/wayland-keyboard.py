@@ -15,7 +15,7 @@ bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 
 
 def call(path, interface, method, arguments=None):
-    return bus.call_sync(NAME, path, interface, method, arguments, None, Gio.DBusCallFlags.NONE, 5000, None)
+    return bus.call_sync(NAME, path, interface, method, arguments, None, Gio.DBusCallFlags.NONE, 20000, None)
 
 
 session = call('/org/gnome/Mutter/RemoteDesktop', NAME, 'CreateSession').unpack()[0]
