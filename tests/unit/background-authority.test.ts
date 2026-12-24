@@ -166,6 +166,24 @@ test('cleanup of the input gate never uses a later debugger attachment', async (
   assert.deepEqual(calls, ['Input.setIgnoreInputEvents']);
 });
 
+test('a gate command that had to wait for a new debugger can still be refused before it goes out', async (t) => {
+  const { registry, tab, space, calls, debuggerApi } = fixture(t);
+  const sessions = new DebuggerSessions(registry);
+  const { signal } = space.commands;
+  await sessions.gate(tab, 'Input.setIgnoreInputEvents', { ignore: true }, signal);
+  await sessions.detach(tab.tabId, failure('DEBUGGER_DETACHED', 'The debugger went away.'));
+  const attached = Promise.withResolvers<void>();
+  debuggerApi.attach = () => attached.promise;
+  let expired = false;
+  const step = sessions.gate(tab, 'Input.dispatchMouseEvent', {}, signal, undefined, () => {
+    if (expired) throw failure('TIMEOUT', 'The input deadline passed.');
+  });
+  expired = true;
+  attached.resolve();
+  await assert.rejects(step, { code: 'TIMEOUT' });
+  assert.ok(!calls.includes('Input.dispatchMouseEvent'));
+});
+
 test('a paused local navigation aborts the command and denies the request before blanking or detaching', async (t) => {
   const { registry, tab, debuggerApi, webNavigation, calls, events } = fixture(t);
   const sessions = new DebuggerSessions(registry);

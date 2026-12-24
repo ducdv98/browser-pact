@@ -88,14 +88,14 @@ async function* nativeFrames(output: Readable): AsyncGenerator<Message> {
   assert.equal(pending.length, 0, 'broker stdout closed with an incomplete native frame');
 }
 
-async function receive(messages: AsyncGenerator<Message>, type?: string): Promise<Message> {
+async function receive(messages: AsyncGenerator<Message>, type?: string, ms?: number): Promise<Message> {
   return within((async () => {
     for (;;) {
       const message = await messages.next();
       assert.equal(message.done, false, `wire closed while waiting for ${type ?? 'a message'}`);
       if (type === undefined || message.value.t === type) return message.value;
     }
-  })(), `wire message ${type ?? ''}`.trim());
+  })(), `wire message ${type ?? ''}`.trim(), ms);
 }
 
 export function nativePeer(output: Readable, input: Writable) {
@@ -138,7 +138,7 @@ export function jsonLines(socket: Socket) {
         else resolve();
       })), 'socket write');
     },
-    receive: (type?: string) => receive(messages, type),
+    receive: (type?: string, ms?: number) => receive(messages, type, ms),
   };
 }
 

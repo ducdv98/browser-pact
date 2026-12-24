@@ -198,6 +198,14 @@ export class TabOperations {
         const outcome = inputOutcome({ ...progress, error: { code: 'TIMEOUT', message: 'Chrome did not answer in time.' } });
         if (!outcome.ok) throw new ProtocolFailure(outcome.error);
       }
+      // Stop, Take over or a closed tab ends the action at once, before the gate can say how far it came.
+      if (error instanceof ProtocolFailure && progress.dispatched && error.data?.dispatched === undefined) {
+        const { code, message, data } = error;
+        throw new ProtocolFailure({
+          code, message: `${message} ${progress.dispatched} of ${progress.total} input step(s) were dispatched before that.`,
+          data: { ...data, dispatched: progress.dispatched },
+        });
+      }
       throw error;
     });
   }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { toolResult, waitFor } from './g1-tools.ts';
 import { openPage } from './g2-tools.ts';
-import { focusWindow, inspectOverlay, overlayHook, overlayNode, spaces } from './g3-tools.ts';
+import { extensionWorker, focusWindow, inspectOverlay, overlayHook, overlayNode, spaces } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 import { dockOn } from './person.ts';
 import { missingFeature } from './placeholder.ts';
@@ -130,8 +130,20 @@ test("the Agent's keys and clicks never press a Dock button", async () => {
 
     // The Agent clicks where the Dock covers the page, and then where it covers a frame.
     const { x, y } = await dock.center(await dock.button('Take over'));
+    const worker = await extensionWorker(harness);
+    await worker.evaluate(`{
+      globalThis.presses = [];
+      const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+      chrome.debugger.sendCommand = async (target, method, params) => {
+        const result = await send(target, method, params);
+        if (params?.type === 'mousePressed') presses.push([params.x, params.y]);
+        return result;
+      };
+    }`);
     const clickDock = async () => {
+      await worker.evaluate('void (presses.length = 0)');
       await call('click', { target: `${Math.round(x)},${Math.round(y)}` });
+      assert.deepEqual(await worker.evaluate('presses'), [[Math.round(x), Math.round(y)]], 'The Agent should have pressed there');
       assert.equal(await control(), 'AGENT_CONTROL', "The Agent's click should not press Take over");
     };
     await clickDock();

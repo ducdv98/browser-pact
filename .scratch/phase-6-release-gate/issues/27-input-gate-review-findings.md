@@ -23,3 +23,39 @@
 
 - Chrome refusing to detach while a foreign extension frame remains. Ticket 01 checked it with a real frame: Chrome ends the session itself, and the Person's clicks land.
 - `TIMEOUT` with "safe to retry" after an earlier batch of the same tool call. It is in ticket 04. The case where a long earlier command uses up the reply time is recorded in ticket 03.
+
+## Review of what ticket 23 added
+
+Read as a fresh reviewer: the hole in the blocker, the hold for a press on the Dock, and the steps that go again after it.
+
+- **Hole:** between two steps no permit is there, so the listeners of each document refuse a click or key at that spot too. The shape is taken away when the action ends. What is left are documents without the listeners: a page that puts its own listener on the window in the same task as `document.open()` (known), and frames that no extension can enter, such as Chrome's PDF viewer. During a pointer step the whole blocker is down there anyway, so the hole adds little. It is now in the limits of the specification. By reading, not reproduced.
+- **Hold and steps that go again:** the count and the note of the held button change only when a step really goes out, and a step that waits for the Dock has not gone out. A press cannot be held between the press and the release of a click. A key or text goes again only if its document says that it refused it. No case found where a step goes twice or is lost.
+
+## Findings
+
+| Point | Verdict |
+| --- | --- |
+| Same key at the same moment | The page gets one of the two keys, never both, so the text is what the Agent asked for. But the permit did not look at the modifiers: Control+A of a Person passed for the Agent's "a", and the Agent's was refused. Fixed. `human-input-race`: "a Person event that Chrome took before the permit, or of another kind ..." |
+| The Dock moves under a routed press | Does not use the Dock (ticket 23). But the Agent was told that the click worked, although no document got it. It now gets `INPUT_INTERRUPTED`. `human-input-race`: "a press of the Agent that lands on the Dock, because the Dock moved ..." |
+| A step after the deadline | Possible only if Chrome ended the debugger in the middle of an action, because the step then waits for a new one. Control, navigation, deadline and permit are now checked right before the command. Unit test in `background-authority`: "a gate command that had to wait for a new debugger ..." |
+| Stop or a closed tab hides the count | Fixed. The code stays (`STOPPED`, `TAB_CLOSED`), the message and `data` have the count. `take-over`: "an action that Stop or a closed tab ends after a press ..." |
+| Tests that could pass without their fix | Each now proves what it relies on: that the frame was not asked, that the page around the frame got the release, that the press on the Dock went out, and that the held button was let go after a press that Chrome really took |
+| 0.4 s to spare | The test waits up to 10 s for that reply |
+| A mouse move cuts a pointer drag | Detected. See below. `human-input-race`: "a Person's mouse move that cuts a drag ..." |
+| `:hover` | A limit in the specification |
+| A frame written with `document.open()` | `acceptance`: "a Person's clicks and keys stay off a frame that the page wrote itself ..." |
+
+**The cut drag.** One mouse move without a button makes Chrome forget the held button. Measured with one move at a chosen step: a captured pointer, a slider, a selection in text or in a field, a scrollbar and a resize handle all stop there, and each was reported as done. A page that follows the mouse with its own listeners gets the whole drag. So the document of the press says whether Chrome follows the mouse there, and the worker whether the Person's mouse moved between the press and the release. Only both together give `INPUT_INTERRUPTED`. This also covers a press in a frame while the mouse moves over the page around it.
+
+## Decisions for the owner to review
+
+- **A cut drag is reported, not prevented.** Alternative: keep Chrome's gate closed while the Agent holds a button. Then a click of the Person on the Dock during a drag is lost, which ticket 23 fixed. Undo: the `personMoved` check in `input-gate.ts`.
+- **A drag from selectable text counts as one that Chrome follows,** because Chrome starts a selection there. A page that drags such an element with its own listeners, without stopping the selection, gives `INPUT_INTERRUPTED` if the Person's mouse moved, although the drag may have worked. The message asks to check the page. Alternative: leave selections out, and report a cut selection as done. Undo: `selects` in `overlay-gate.ts`.
+- **Stop, Take over and a closed tab keep their code** and only add the count. Alternative: `INPUT_INTERRUPTED`, as the table of the specification said for a session end. The Agent would then not see that it was stopped.
+- **`:hover` stays visible to the page during a pointer step.** Hiding it needs the blocker up during the step, and then the Agent's own mouse does not reach the page. Evidence: 33 of 182 samples in ticket 23.
+- **The same key at the same moment stays admitted.** Nothing in the event tells who pressed it. Harm is left only if the Agent's step then does not go out at all, within the same few milliseconds.
+
+## Left as it is
+
+- A move of the Person within 1.5 px of one of the Agent's last places is taken for the Agent's, so a cut by it is not told.
+- Raw `Input.dispatchMouseEvent` commands that make up a drag one at a time do not tell of a cut.
