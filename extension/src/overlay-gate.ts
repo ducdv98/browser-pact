@@ -132,7 +132,8 @@ export function createGate(options: {
   let humanButtons = 0;
   /** The Agent's press on something that can be dragged, until a drag starts. */
   let dragPress: Event | undefined;
-  let humanMoved = false;
+  /** The Agent's last press, and whether Chrome itself, not only the page, follows the mouse from it. */
+  let press: { path: EventTarget[]; pointerId: number; down?: Event; selects?: Event; followed: boolean } | undefined;
   /** The last place of the Agent's native drag here, until its drop. The Person's mouse can move that drag too. */
   let dragAt: { event: DragEvent; agent: boolean } | undefined;
   /** The place of the Agent's last step of a native drag here. */
@@ -157,6 +158,25 @@ export function createGate(options: {
     return !!dragPoint && near(event.clientX, dragPoint.x) && near(event.clientY, dragPoint.y);
   }
 
+  /**
+   * Whether Chrome follows the mouse for what the Agent pressed: a captured pointer, a slider, a selection, a scrollbar
+   * or a handle to resize. It stops at the first move without a button, which can only be the Person's.
+   */
+  function followed() {
+    if (!press || press.followed) return !!press;
+    const { path: [target], path, pointerId, down, selects } = press;
+    if (path.some((node) => node instanceof Element && node.hasPointerCapture(pointerId))) press.followed = true;
+    else if (selects && !selects.defaultPrevented) press.followed = true;
+    else if (down instanceof MouseEvent && !down.defaultPrevented && target instanceof Element) {
+      // A scrollbar lies outside the client area, which for the root is the viewport.
+      const [x, y] = target === document.documentElement ? [down.clientX, down.clientY] : [down.offsetX, down.offsetY];
+      press.followed = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
+        || getComputedStyle(target).resize !== 'none'
+        || (target.clientWidth > 0 && (x >= target.clientWidth || y >= target.clientHeight));
+    }
+    return press.followed;
+  }
+
   function matches(event: Event, active: Permit) {
     if (MOUSE_TYPES.has(event.type) && event instanceof MouseEvent) {
       // A tap also makes pointer, mouse and click events.
@@ -171,8 +191,10 @@ export function createGate(options: {
       return active.kind === 'wheel' && near(event.clientX, active.x) && near(event.clientY, active.y);
     }
     if (event instanceof KeyboardEvent) {
+      // The same key means something else with Control.
+      const modifiers = (event.altKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.metaKey ? 4 : 0) | (event.shiftKey ? 8 : 0);
       return active.kind === 'key' && KEY_TYPES[active.press === 'up' ? 'up' : 'down'].has(event.type)
-        && (active.key === undefined || event.key === active.key);
+        && (active.key === undefined || event.key === active.key) && (active.modifiers === undefined || modifiers === active.modifiers);
     }
     if (event.type === 'beforeinput') return active.kind === 'text' || active.kind === 'key';
     if (TOUCH_TYPES.has(event.type) && event instanceof TouchEvent) {
@@ -192,11 +214,9 @@ export function createGate(options: {
     return event.type === 'mousedown' || event.type === 'mouseup' || event.type === 'pointerdown' || event.type === 'pointerup';
   }
 
-  /** Notes what the Person's mouse does while the Agent holds a button, also on the Dock. */
+  /** Notes what the Person does with a button while the Agent holds one, also on the Dock. */
   function notePerson(event: Event) {
     if (!agentButtonDown) return;
-    // Chrome forgets a held button when the mouse moves without one, and then starts no drag.
-    if (event instanceof MouseEvent && MOUSE_TYPES.has(event.type)) humanMoved = true;
     if (!human(event)) return;
     // The page may be too busy to report it when the worker asks.
     if (!humanButtons) options.humanButton();
@@ -254,7 +274,13 @@ export function createGate(options: {
     admitted = true;
     // The text of the key comes right after it.
     if (endAwaited) setTimeout(() => endAwaited?.());
+    if (event instanceof PointerEvent && event.type === 'pointerdown') {
+      press = { path: event.composedPath(), pointerId: event.pointerId, followed: false };
+      // A move of the Person can take the pointer away again before the worker asks.
+      setTimeout(followed);
+    }
     if (event.type === 'mousedown') {
+      if (press) press.down = event;
       agentButtonDown = true; pressTarget = describe(event.target);
       dragPress = startsDrag(event.composedPath()[0]) ? event : undefined;
       pressOrigin = { x: (event as MouseEvent).clientX, y: (event as MouseEvent).clientY };
@@ -340,8 +366,8 @@ export function createGate(options: {
     const canDrag = !!dragPress && !dragPress.defaultPrevented;
     const judged = !!current && (current.kind === 'mouse' && current.press === 'down' ? true : current.kind === 'key');
     return {
-      saw, seenSinceArm, refusedLate: refusedLate && !admitted, clicked, pressTarget, releaseTarget, humanButtons, lateOverlay,
-      canDrag, dragSpoiled: humanMoved && canDrag, dropMissing: !!dragAt && (!dragAt.agent || dragAt.event.type === 'dragenter' || accepted(dragAt.event)),
+      saw, seenSinceArm, pressed: taken.has('pointerdown') || taken.has('mousedown'), refusedLate: refusedLate && !admitted, clicked, pressTarget, releaseTarget, humanButtons, lateOverlay,
+      canDrag, followed: followed(), dropMissing: !!dragAt && (!dragAt.agent || dragAt.event.type === 'dragenter' || accepted(dragAt.event)),
       judged: judged && !!current,
     };
   }
@@ -399,7 +425,7 @@ export function createGate(options: {
         if (!message.inert) endAwaited?.();
         armed = message.inert;
         cover(!message.inert || !!message.covered);
-        if (!message.inert) { agentButtonDown = false; dragSecret = undefined; permit = undefined; humanMoved = false; dragPress = undefined; dragAt = undefined; dragPoint = undefined; }
+        if (!message.inert) { agentButtonDown = false; dragSecret = undefined; permit = undefined; press = undefined; dragPress = undefined; dragAt = undefined; dragPoint = undefined; }
         else seenSinceArm = 0;
         if (message.inert && message.paint) void nextPaint().then(() => options.reply(message.id));
         else options.reply(message.id);
@@ -412,7 +438,7 @@ export function createGate(options: {
         if (message.permit.kind === 'mouse' && message.permit.x !== undefined && message.permit.y !== undefined) places = [{ x: message.permit.x, y: message.permit.y }, ...places.slice(0, 4)];
         taken.clear();
         saw = 0; seenSinceArm = 0; admitted = false; refusedLate = false; clicked = false;
-        if (message.permit.press === 'down') { humanButtons = 0; humanMoved = false; dragPress = undefined; pressTarget = undefined; releaseTarget = undefined; }
+        if (message.permit.press === 'down') { humanButtons = 0; press = undefined; dragPress = undefined; pressTarget = undefined; releaseTarget = undefined; }
         if (message.permit.secret) dragSecret = message.permit.secret;
         else if (message.permit.kind !== 'drag' && !agentButtonDown) pressOrigin = undefined;
         options.reply(message.id);
@@ -451,6 +477,9 @@ export function createGate(options: {
     event.stopImmediatePropagation();
     options.claim(`${nonce}:${placeOf(window)}`);
   }, { capture: true });
+
+  listen(window, 'gotpointercapture', () => { if (press) press.followed = true; }, { capture: true });
+  listen(window, 'selectstart', (event) => { if (press && event.isTrusted) press.selects = event; }, { capture: true });
 
   return {
     setAgentPoint(point: AgentPoint) { agentPoint = point; },

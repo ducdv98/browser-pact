@@ -8,6 +8,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
 // An unknown option ends the real command, and this one.
@@ -61,7 +62,10 @@ for await (const task of createInterface({ input: process.stdin })) {
     let error: unknown;
     while (!error) {
       await open('/product/mugs').catch((reason: unknown) => { error = reason; });
-      if (!error) console.log('working');
+      if (error) break;
+      console.log('working');
+      // The model thinks here. A page that navigates all the time takes the Dock away under the Person's click.
+      await delay(3_000);
     }
     console.log(`stopped ${String(error)}`);
     await call('space_wait_for_control', { spaceId: space!.spaceId, timeoutMs: 30_000 });

@@ -1,4 +1,4 @@
-import { askTimeoutMs, createInputDeadline, inputOutcome, permitHasTime, PERMIT_ASK_TOTAL_MS, PERMIT_LIFETIME_MS, PERMIT_REASK_MS } from '../../../shared/input-deadline.ts';
+import { askTimeoutMs, createInputDeadline, inputOutcome, inputPaused, isInputPaused, permitHasTime, PERMIT_ASK_TOTAL_MS, PERMIT_LIFETIME_MS, PERMIT_REASK_MS } from '../../../shared/input-deadline.ts';
 import type { InputDeadline, InputProgress } from '../../../shared/input-deadline.ts';
 import { ProtocolFailure } from '../../../shared/protocol-error.ts';
 import type { InputStep, JsonObject, OperationArgs } from '../../../shared/protocol.ts';
@@ -37,7 +37,7 @@ interface Held {
   touch?: HeldDestination & { points: Point[] };
 }
 type Ask = <T>(frame: Frame, message: Parameters<OverlayChannel['request']>[2], timeout?: number) => Promise<T>;
-type Command = <T = unknown>(method: string, params: JsonObject, sessionId?: string) => Promise<T>;
+type Command = <T = unknown>(method: string, params: JsonObject, sessionId?: string, sending?: () => void) => Promise<T>;
 
 /** Requests about a step that has gone out. The deadline ends no such request. */
 const AFTER_STEP = new Set(['gate-revoke', 'gate-seen', 'gate-mark']);
@@ -92,6 +92,9 @@ export class InputGate {
   /** What a burst left held. Raw commands press, move and release in bursts of their own. */
   private readonly held = new WeakMap<SpaceTab, Held & { attachment?: object }>();
 
+  /** The document that had the focus when a pause cut typing short. */
+  private readonly pausedFocus = new WeakMap<SpaceTab, Frame['document']>();
+
   constructor(registry: SpaceRegistry, sessions: DebuggerSessions, channel: OverlayChannel) {
     this.registry = registry;
     this.sessions = sessions;
@@ -142,6 +145,10 @@ export class InputGate {
       if (method === 'Page.javascriptDialogOpening' && !source.sessionId) { dialogOpen = true; dialogOpened.resolve(); }
     };
     chrome.debugger.onEvent.addListener(onDebugger);
+    /** Chrome or the page can forget a button or key that is held through a pause, so what has begun ends first. */
+    const keysHeld = new Set<unknown>();
+    let pressing = false;
+    let next = 0;
     const results: JsonObject[] = [];
     let sendingAgain = false;
     let failureError: unknown;
@@ -169,7 +176,7 @@ export class InputGate {
     };
     chrome.webNavigation.onCommitted.addListener(onCommitted);
 
-    const command: Command = (method, params, sessionId) => this.sessions.gate(tab, method, params, signal, sessionId);
+    const command: Command = (method, params, sessionId, sending) => this.sessions.gate(tab, method, params, signal, sessionId, sending);
     // Cleanup also runs after Take over, which has ended the action's own signal and its debugger.
     const undo = (method: string, params: JsonObject, own: AbortSignal) => this.sessions.undoGate(tab, attachment, method, params, own);
     // An unanswered request is asked again every 400 ms, for about 3 s and never past the deadline.
@@ -199,7 +206,7 @@ export class InputGate {
       signal.throwIfAborted();
       const decision = this.registry.decision(space, agent);
       if (decision.kind === 'reject') throw failure(decision.code, decision.message);
-      if (decision.kind === 'wait') throw failure('USER_IN_CONTROL', 'The Person paused the agent.');
+      if (decision.kind === 'wait' && !pressing && !keysHeld.size && !state.pressed && !state.touch) throw inputPaused(progress.confirmed);
       if (navigated) throw failure('PAGE_NAVIGATED', 'The page navigated during the input.');
     };
 
@@ -302,7 +309,11 @@ export class InputGate {
     });
     let held = 0;
     let delayed = -1;
-    let dragSpoiled = false;
+    let pressedAt = 0;
+    /** What the last press can still turn into, and whether a move of the Person's mouse came before its release. */
+    let canDrag = false;
+    let follows = false;
+    let personMoved = false;
     let movesHeld = 0;
     /** The press and the release of a click stay together. The Person's press waits for the few ms between them. */
     const dockHoldMs = (step: InputStep) => {
@@ -359,6 +370,7 @@ export class InputGate {
       }
       for (let index = 0; index < steps.length; index += 1) {
         let step = steps[index];
+        next = index;
         requireControl();
         if (deadline.expired) break;
         if (step.drag === 'native' || (step.drag === 'pointer' && state.dragData)) {
@@ -400,6 +412,14 @@ export class InputGate {
               `Focus moved to ${check.description} before typing${progress.dispatched ? ' (the field was already cleared)' : ''}. Nothing was typed by this step; check the page and retry.`);
           }
         }
+        if (step.focus?.resumed) {
+          await requireTargets(frame);
+          const check = this.pausedFocus.get(tab) === frame.document ? await ask<{ same?: boolean; description: string }>(frame, { type: 'gate-check' }) : undefined;
+          if (!check?.same) {
+            throw failure('ELEMENT_NOT_ACTIONABLE',
+              `While the agent was paused the focus moved${check ? ` to ${check.description}` : ''}, so the rest of the input was not sent.`);
+          }
+        }
         const judged = isPress(step) || printable(step);
         if (judged && this.channel.frameIds(tabId).length > 1) {
           await Promise.all(this.channel.frameIds(tabId).map((frameId) => ask({ frameId }, { type: 'gate-reset' }).catch(() => undefined)));
@@ -436,16 +456,23 @@ export class InputGate {
             if (deadline.expired) break;
             // The Person pressed a button of the Dock since. Their click comes first, and then this step again.
             if (dockHoldMs(step)) { held += performance.now() - started; index -= 1; continue; }
-            if (!permitHasTime(installedAt + permit.lifetimeMs, performance.now())) {
-              throw failure('TIMEOUT', 'The input permit expired before the step was sent.');
-            }
-            if (!sendingAgain) progress.dispatched += 1;
-            sendingAgain = false;
             if (isPress(step)) this.channel.takeHumanButton(tabId);
             // The page judges an event by when Chrome took it, so a step cannot bring a time of its own.
             const { timestamp: _timestamp, ...params } = step.params;
-            this.hold(state, step, destination);
-            const sent = command(step.method, params, step.sessionId).then(() => {
+            const sent = command(step.method, params, step.sessionId, () => {
+              // Chrome may have ended the debugger since the last command, and then this one had to wait for a new one.
+              requireControl();
+              if (deadline.expired) throw failure('TIMEOUT', 'The input deadline passed.');
+              if (!permitHasTime(installedAt + permit.lifetimeMs, performance.now())) {
+                throw failure('TIMEOUT', 'The input permit expired before the step was sent.');
+              }
+              if (!sendingAgain) progress.dispatched += 1;
+              sendingAgain = false;
+              this.hold(state, step, destination);
+              // From here on, a pause waits until what has begun is over.
+              if (isPress(step)) { pressing = true; pressedAt = performance.now(); canDrag = follows = personMoved = false; }
+              if (step.method === 'Input.dispatchKeyEvent' && step.params.type !== 'keyUp') keysHeld.add(step.params.code ?? step.params.key);
+            }).then(() => {
               if (isRelease(step)) state.pressed = undefined;
               if (step.params.type === 'touchEnd' || step.params.type === 'touchCancel') state.touch = undefined;
               if (step.params.type === 'drop') state.dropped = true;
@@ -488,7 +515,9 @@ export class InputGate {
               gapNext && !this.sessions.hasCrossSiteFrames(tab) && setCovered(true, false).catch(() => undefined)]);
             unreported = !reported;
             // The other document can have got the release, but only the first knows of the press.
-            report = other && (other.saw || other.refusedLate) ? { ...other, pressTarget: reported?.pressTarget ?? other.pressTarget } : reported;
+            report = other && (other.saw || other.refusedLate) ? { ...other, ...(reported && {
+              pressTarget: reported.pressTarget ?? other.pressTarget, canDrag: reported.canDrag, followed: reported.followed,
+            }) } : reported;
           }
         }
         if (detached && !report?.saw) throw detached;
@@ -496,7 +525,9 @@ export class InputGate {
         // Dock. Not in the middle of a click, which a press of theirs could spoil, nor before the page has had the moves
         // that start Chrome's own drag, which any move of theirs prevents.
         movesHeld = state.pressed && !isPress(step) ? movesHeld + 1 : 0;
-        dragSpoiled = report?.dragSpoiled ?? dragSpoiled;
+        canDrag = report?.canDrag ?? canDrag;
+        follows ||= !!report?.followed;
+        if (isRelease(step)) personMoved = this.channel.dock(tabId).movedAt > pressedAt;
         if (index + 1 < steps.length && !unshielded.size && !nativeDrag() && (!state.pressed || (dragging && (movesHeld > 1 || report?.canDrag === false))) && !dialogOpen) await openGap();
         if (dialogOpen) {
           // What the step started is as far as the input goes; the rest waits for the dialog to be answered.
@@ -527,6 +558,7 @@ export class InputGate {
         }
         if (step.drag === 'pointer') await new Promise((resolve) => setTimeout(resolve, 15));
         if (step.focus?.mark) await ask(frame, { type: 'gate-mark' }).catch(() => undefined);
+        if (step.params.type === 'keyUp') keysHeld.delete(step.params.code ?? step.params.key);
         progress.confirmed += 1;
         results.push({});
       }
@@ -534,12 +566,17 @@ export class InputGate {
         // A drag the page started late, or one that never reached its drop, is cancelled.
         throw failure('ELEMENT_NOT_ACTIONABLE', 'The page started a drag that could not be dropped there.');
       }
-      if (dragging && dragSpoiled && !state.dragData) {
-        throw interrupted('The page did not start its drag, because a Person\'s mouse moved at that moment.');
+      // Chrome forgets a held button when the mouse moves without one.
+      if (dragging && personMoved && !state.dragData && (canDrag || follows)) {
+        throw interrupted(canDrag ? 'The page did not start its drag, because a Person\'s mouse moved at that moment.'
+          : 'A Person\'s mouse moved during the drag, so Chrome most likely ended it on the way.');
       }
       if (inputOutcome(progress).ok) progress.receipt = { dispatched: progress.dispatched, kind: state.kind };
     } catch (error) {
       failureError = error;
+      if (isInputPaused(error) && progress.confirmed && canSendAgain(steps[next])) {
+        await this.rememberFocus(tab, steps[next], ask, deadline, signal).catch(() => { this.pausedFocus.delete(tab); });
+      }
     } finally {
       clearTimeout(timer);
       ended = true;
@@ -585,6 +622,13 @@ export class InputGate {
     const outcome = inputOutcome(progress);
     if (!outcome.ok) throw new ProtocolFailure(outcome.error);
     return { dispatched: progress.dispatched, kind: state.kind };
+  }
+
+  /** Notes which element has the focus, so that the rest of the typing goes there or nowhere. */
+  private async rememberFocus(tab: SpaceTab, step: InputStep, ask: Ask, deadline: InputDeadline, signal: AbortSignal) {
+    const { frame } = await this.route(tab, step, {}, ask, deadline, signal);
+    await ask(frame, { type: 'gate-mark' });
+    this.pausedFocus.set(tab, frame.document);
   }
 
   /** Notes what a step presses before it goes to Chrome, which can take it and never answer. */
@@ -659,7 +703,7 @@ export class InputGate {
           ...base, kind: 'mouse', button: BUTTONS[String(params.button)],
           press: params.type === 'mousePressed' ? 'down' : params.type === 'mouseReleased' ? 'up' : 'move',
         };
-      case 'Input.dispatchKeyEvent': return { lifetimeMs: PERMIT_LIFETIME_MS, kind: 'key', press: params.type === 'keyUp' ? 'up' : 'down', key: typeof params.key === 'string' ? params.key : undefined };
+      case 'Input.dispatchKeyEvent': return { lifetimeMs: PERMIT_LIFETIME_MS, kind: 'key', press: params.type === 'keyUp' ? 'up' : 'down', key: typeof params.key === 'string' ? params.key : undefined, modifiers: Number(params.modifiers ?? 0) & 15 };
       case 'Input.insertText':
       case 'Input.imeSetComposition': return { lifetimeMs: PERMIT_LIFETIME_MS, kind: 'text' };
       case 'Input.dispatchTouchEvent': return { ...base, kind: 'touch', touches: points };
@@ -749,6 +793,14 @@ export class InputGate {
           data: { dispatched: progress.dispatched },
         });
       }
+    }
+    // Every other document refuses the press, and so does the Dock.
+    if (isPress(step) && !report.pressed && destination.interactive && !report.lateOverlay) {
+      throw new ProtocolFailure({
+        code: 'INPUT_INTERRUPTED',
+        message: `The press did not arrive where it was aimed, most likely because something moved or opened there at that moment. Check the page before retrying (${progress.dispatched} step(s) dispatched).`,
+        data: { dispatched: progress.dispatched },
+      });
     }
     const release = isRelease(step) && step.params.button === 'left' && !step.drag && report.pressTarget !== undefined;
     if (release && !report.clicked) {

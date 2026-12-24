@@ -196,6 +196,8 @@ export interface OperationArgs {
     steps: InputStep[]; label?: string; deadlineMs?: number;
     /** The documents that the targets were found in. If one is not there any more, no step goes to a document that came since. */
     documents?: InputDocument[];
+    /** The input was made for the page as it is now. If a pause comes before it, it fails instead of going out after Resume. */
+    aimed?: boolean;
   };
   screenshot: TabIdArgs & JsonObject;
   'record.state': TabIdArgs & { mode: 'live' | 'clean' | null };

@@ -32,7 +32,7 @@ export async function openBrokerPage(harness: Harness, name: string, url: string
   await waitFor(() => page.evaluate('document.readyState'), (value) => value === 'complete', 'The fixture should load');
   return {
     broker, tabId, page,
-    batch: (steps: InputStep[], deadlineMs = 8_000) => broker.request('input.batch', { tabId, steps, deadlineMs }),
+    batch: (steps: InputStep[], deadlineMs = 8_000, waitMs?: number) => broker.request('input.batch', { tabId, steps, deadlineMs }, waitMs),
   };
 }
 

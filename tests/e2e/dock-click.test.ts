@@ -29,6 +29,13 @@ const typed = ({ page }: Opened) => page.evaluate<number>('observed.keys.length'
 const typing = (opened: Opened) => waitFor(() => typed(opened), (count) => count > 6, 'The Agent should be typing');
 const editor = ({ page }: Opened) => page.evaluate<string>("document.querySelector('#editor').value");
 
+/** The Person's Resume lets the Agent finish what it was typing. */
+async function finishes(opened: Opened, action: Promise<unknown>, value: string) {
+  await opened.page.clickOnce(await opened.point('Resume'));
+  assert.equal(toolResult<{ value: string }>(await action).value, value);
+  assert.equal(await opened.control(), 'AGENT_CONTROL');
+}
+
 /** Repeats one tool until the Person's control ends it. */
 function keepDoing({ call }: Opened, tool: string, args: (round: number) => Record<string, unknown>) {
   let stopped = false;
@@ -79,8 +86,9 @@ test('one click works on each Dock button while the Agent types', async () => {
       await typing(opened);
       await page.clickOnce(await point(label));
       await waitFor(control, (value) => value === wanted, `One click on ${label}`);
-      expectToolError(await running, wanted === 'STOPPED' ? 'STOPPED' : 'USER_IN_CONTROL');
-      if (next) await page.clickOnce(await point(next));
+      if (label === 'Pause') await finishes(opened, running, text.repeat(3));
+      else expectToolError(await running, wanted === 'STOPPED' ? 'STOPPED' : 'USER_IN_CONTROL');
+      if (next === 'Give back') await page.clickOnce(await point(next));
     }
   });
 });
@@ -106,7 +114,7 @@ for (const [name, path, tool, args] of [
         // The page is as the Agent left it: an action that ended leaves no button held.
         await page.clickOnce(await point('Resume'));
         await work.stop();
-        assert.ok(work.errors.every((error) => /^(USER_IN_CONTROL|INPUT_INTERRUPTED)/.test(error)), work.errors.join());
+        assert.ok(work.errors.every((error) => /^INPUT_INTERRUPTED/.test(error)), work.errors.join());
         await page.moveMouse(away);
       }
     });
@@ -150,9 +158,13 @@ test('one click works on the Dock when the page is slow', async () => {
       await typing(opened);
       await page.clickOnce(await point('Pause'));
       await waitFor(control, (value) => value === 'AGENT_PAUSED', `Click ${time + 1}`);
-      expectToolError(await action, 'USER_IN_CONTROL');
+      const before = await typed(opened);
       await page.clickOnce(await point('Resume'));
-      await waitFor(control, (value) => value === 'AGENT_CONTROL', 'Resume');
+      await waitFor(() => typed(opened), (count) => count > before, 'The Agent should go on typing');
+      await page.clickOnce(await point('Take over'));
+      expectToolError(await action, 'USER_IN_CONTROL');
+      await page.clickOnce(await point('Give back'));
+      await waitFor(control, (value) => value === 'AGENT_CONTROL', 'Give back');
       await page.moveMouse(away);
     }
   });
@@ -176,9 +188,7 @@ test('one click works on the Dock after a frame of the page has loaded during th
       })`);
       await page.clickOnce(await point('Pause'));
       await waitFor(control, (value) => value === 'AGENT_PAUSED', `Click ${time + 1}`);
-      expectToolError(await action, 'USER_IN_CONTROL');
-      await page.clickOnce(await point('Resume'));
-      await waitFor(control, (value) => value === 'AGENT_CONTROL', 'Resume');
+      await finishes(opened, action, text.repeat(2));
       await page.moveMouse(away);
     }
   });
@@ -197,10 +207,8 @@ test('one click works on the Dock right after a click on the page', async () => 
       await page.click(human);
       await page.clickOnce(button);
       await waitFor(control, (value) => value === 'AGENT_PAUSED', `Click ${time + 1}`);
-      expectToolError(await action, 'USER_IN_CONTROL');
+      await finishes(opened, action, text.repeat(2));
       assert.deepEqual(await page.evaluate("observed.mouse.filter(({ id }) => id === 'human')"), []);
-      await page.clickOnce(await point('Resume'));
-      await waitFor(control, (value) => value === 'AGENT_CONTROL', 'Resume');
       await page.moveMouse(away);
     }
   });
@@ -220,15 +228,14 @@ for (const pointer of ['nothing', 'hover', 'click'] as const) {
         if (pointer !== 'nothing') toolResult(await call(pointer, { target: pointer === 'click' ? '#editor' : '#agent' }));
         await delay(200);
         await page.evaluate('observed.keys.length = 0');
+        await page.evaluate("document.querySelector('#editor').value = ''");
         const action = call('type', { text, slowly: true });
         await typing(opened);
         void page.pressMouse(button);
         await delay(80);
         void page.releaseMouse(button);
         await waitFor(control, (value) => value === 'AGENT_PAUSED', `Press ${time + 1}`);
-        await action;
-        await page.clickOnce(await point('Resume'));
-        await waitFor(control, (value) => value === 'AGENT_CONTROL', 'Resume');
+        await finishes(opened, action, text);
         await page.moveMouse(away);
       }
     });
@@ -252,7 +259,7 @@ test("the Person's mouse is noticed on the Dock where the Agent's pointer was la
     await delay(80);
     void page.releaseMouse({ x, y });
     await waitFor(control, (value) => value === 'AGENT_PAUSED', 'The press');
-    await action;
+    await finishes(opened, action, text);
   });
 });
 
@@ -275,7 +282,7 @@ test('one click works on a Dock over a modal dialog, and only the mouse on it ho
     await typing(opened);
     await page.clickOnce(await point('Pause'));
     await waitFor(control, (value) => value === 'AGENT_PAUSED', 'One click on Pause');
-    expectToolError(await action, 'USER_IN_CONTROL');
+    await finishes(opened, action, text.repeat(2));
   });
 });
 

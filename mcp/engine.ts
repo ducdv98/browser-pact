@@ -1,3 +1,5 @@
+import { PAUSE_TIMEOUT_MS } from '../shared/executor.ts';
+import { isInputPaused } from '../shared/input-deadline.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 import type { AgentEvent, ErrorCode, InputDocument, InputStep, JsonObject, SpaceSummary } from '../shared/protocol.ts';
 import { maskCredentials } from '../shared/credential-mask.ts';
@@ -11,6 +13,7 @@ import { ambiguousTarget, checkSelectorSyntax, coveredTarget, notFoundTarget, re
 import type { TargetError } from './selector-errors.ts';
 import { buildSnapshot, createSnapshotRefs } from './snapshot.ts';
 import type { DomInfo, SnapshotDocument, SnapshotRefs } from './snapshot.ts';
+import { isControlError, isPointerMove, ToolCall } from './tool-call.ts';
 import { emulationCommands, matchRule } from './emulation.ts';
 import type { Emulation, InterceptRule } from './emulation.ts';
 
@@ -25,6 +28,10 @@ export const NAVIGATION_START_MS = 100;
 /** Tools that wait for the page, which answers nothing while a JavaScript dialog is open. */
 const PAGE_TOOLS = new Set(['click', 'type', 'press', 'select', 'drag', 'hover', 'scroll', 'upload', 'snapshot', 'screenshot',
   'wait', 'evaluate', 'emulate', 'run'].map((name) => `browser_${name}`));
+/** Tools that also end at once when their tab or Space goes away. The others learn that from their next request. */
+const WATCHING_TOOLS = new Set(['click', 'type', 'press', 'select', 'drag', 'wait'].map((name) => `browser_${name}`));
+/** Tools whose answer says what the page has got when the Person ends them. */
+const INPUT_TOOLS = new Set(['click', 'type', 'press', 'select', 'drag', 'hover', 'scroll', 'upload'].map((name) => `browser_${name}`));
 /** Tools that run code or commands of the Agent, which can navigate the page as well as the page itself can. */
 const NAVIGATING_TOOLS = new Set(['browser_evaluate', 'browser_cdp', 'browser_debug']);
 /** Chrome hands any other URL, such as a mail address, to another program, and the page stays. */
@@ -79,6 +86,10 @@ export interface TabState {
   emulation?: Emulation;
   rules: InterceptRule[];
   control?: string;
+  /** Since when the Person has paused the Agent, how often they have, and how long the ended pauses took. */
+  pausedAt?: number;
+  pauses: number;
+  pausedMs: number;
   applying?: Promise<void>;
   ruleCounter: number;
   windowOpens: number;
@@ -202,7 +213,7 @@ export class Engine {
     if (!state) {
       state = {
         tabId, refs: createSnapshotRefs(), net: new Map(), console: [], events: [], frameSessions: new Map(),
-        navigations: 0, sameDocument: 0, popups: [], controlChanged: 0, extra: new Map(), rules: [], ruleCounter: 0, windowOpens: 0,
+        navigations: 0, sameDocument: 0, popups: [], controlChanged: 0, pauses: 0, pausedMs: 0, extra: new Map(), rules: [], ruleCounter: 0, windowOpens: 0,
         actedAt: 0, byTool: { navigations: 0, sameDocument: 0 },
       };
       this.tabs.set(tabId, state);
@@ -226,8 +237,54 @@ export class Engine {
     if (!READ_TOOLS.has(name)) state.actedAt = performance.now();
   }
 
-  /** Runs a tool on the page of a tab. If its document or frame goes away meanwhile, it fails with that instead of Chrome's own words. */
+  /**
+   * Runs a tool on the page of a tab. It ends at once when the Person takes over or stops the Agent, whatever it is
+   * doing. A pause holds its requests back until Resume.
+   */
   async onPage<T>(name: string, tabId: number, run: () => Promise<T>): Promise<T> {
+    // A script watches for itself and says where it stopped.
+    if (name === 'browser_run' || !(PAGE_TOOLS.has(name) || name === 'browser_navigate')) return this.onDocument(name, tabId, run);
+    const call = new ToolCall();
+    const watch = this.watchControl(tabId, { allowPause: true });
+    void watch.failed.catch((error: ProtocolFailure) => {
+      if (isControlError(error) || WATCHING_TOOLS.has(name)) call.end(error);
+    });
+    try {
+      return await Promise.race([this.broker.inCall(call, () => this.onDocument(name, tabId, run)), call.ended]);
+    } catch (error) {
+      if (isControlError(error)) call.end(error);
+      const reason = call.error ?? error;
+      throw isControlError(reason) && INPUT_TOOLS.has(name) ? await call.told(reason) : reason;
+    } finally {
+      watch.dispose();
+    }
+  }
+
+  /** A clock that stands still while the Agent is paused. */
+  time({ pausedAt, pausedMs }: TabState) {
+    return (pausedAt ?? performance.now()) - pausedMs;
+  }
+
+  /** For waits that send no request: throws once the call has ended or the pause is too long. */
+  goOn({ pausedAt }: TabState) {
+    const call = this.broker.toolCall;
+    if (call?.error) throw call.error;
+    if (pausedAt !== undefined && performance.now() - Math.max(pausedAt, call?.startedAt ?? 0) >= PAUSE_TIMEOUT_MS) {
+      fail('AGENT_PAUSED_TIMEOUT', `The human paused the agent and did not resume within ${PAUSE_TIMEOUT_MS} ms.`);
+    }
+  }
+
+  /** Waits for Resume. */
+  async resumed(state: TabState) {
+    do {
+      this.goOn(state);
+      await sleep(25);
+    } while (state.pausedAt !== undefined);
+    this.goOn(state);
+  }
+
+  /** If the document or frame of a tool goes away meanwhile, it fails with that instead of Chrome's own words. */
+  private async onDocument<T>(name: string, tabId: number, run: () => Promise<T>): Promise<T> {
     this.beforeTool(name, tabId);
     const before = this.tabs.get(tabId);
     // A page that is leaving because of the last action is not the one the tool is meant for.
@@ -320,6 +377,13 @@ export class Engine {
           if (!state) continue;
           const returned = event.space.control === 'AGENT_CONTROL' && state.control !== undefined && state.control !== 'AGENT_CONTROL';
           state.control = event.space.control;
+          if (state.control === 'AGENT_PAUSED') {
+            if (state.pausedAt === undefined) state.pauses += 1;
+            state.pausedAt ??= performance.now();
+          } else if (state.pausedAt !== undefined) {
+            state.pausedMs += performance.now() - state.pausedAt;
+            state.pausedAt = undefined;
+          }
           // Emulation and interception are lifted while the Person drives; put them back when control returns.
           if (returned) void this.reapply(state);
         }
@@ -348,10 +412,10 @@ export class Engine {
   }
 
   /** Watches the Space holding this tab, including control changes during a run with no pending browser request. */
-  watchControl(tabId: number, options: { spaceId?: number; allowPause?: boolean } = {}): { failed: Promise<never>; dispose: () => void } {
+  watchControl(tabId: number, options: { spaceId?: number; allowPause: boolean }): { failed: Promise<never>; dispose: () => void } {
     const run = this.broker.runContext;
     const spaceId = options.spaceId ?? run?.spaceId;
-    const allowPause = options.allowPause ?? run !== undefined;
+    const { allowPause } = options;
     let listener!: (event: AgentEvent) => void;
     const failed = new Promise<never>((_, reject) => {
       listener = (event) => {
@@ -615,13 +679,14 @@ export class Engine {
   async waitForEvent(tabId: number, method: string, timeoutMs: number, signal?: AbortSignal): Promise<JsonObject> {
     const state = this.tab(tabId);
     const mark = this.seq;
-    const deadline = performance.now() + timeoutMs;
+    const deadline = this.time(state) + timeoutMs;
     for (;;) {
       signal?.throwIfAborted();
+      this.goOn(state);
       this.requireCurrent(state);
       const found = state.events.find((event) => event.seq > mark && event.method === method);
       if (found) return found.params;
-      if (performance.now() > deadline) fail('TIMEOUT', `Chrome did not report ${method} in time.`);
+      if (this.time(state) > deadline) fail('TIMEOUT', `Chrome did not report ${method} in time.`);
       await sleep(25);
     }
   }
@@ -904,19 +969,60 @@ export class Engine {
     return `@${state.refs.allocate(resolved.sessionId ?? '', backendNodeId, described.node.nodeName?.toLowerCase() ?? 'element', '')}`;
   }
 
-  /** `documents`: where the targets were found. Chrome's queue can hold the input until another page has come. */
-  async inputBatch(tabId: number, steps: InputStep[], { label, deadlineMs, record = true, documents = [] }: {
-    label?: string; deadlineMs?: number; record?: boolean; documents?: (InputDocument | undefined)[];
+  /**
+   * `documents`: where the targets were found. Chrome's queue can hold the input until another page has come.
+   * What a pause cuts short goes on after Resume, where it stopped. With `aimed`, input that a pause has held back
+   * before more than pointer moves went out fails instead (`isInputPaused`), so that the caller can look at the page again.
+   */
+  async inputBatch(tabId: number, steps: InputStep[], { label, deadlineMs, record = true, documents = [], aimed = false }: {
+    label?: string; deadlineMs?: number; record?: boolean; documents?: (InputDocument | undefined)[]; aimed?: boolean;
   } = {}) {
     const state = this.tab(tabId);
     const known = documents.filter((document, index) => document !== undefined
-      && documents.findIndex((other) => other?.loaderId === document.loaderId) === index);
+      && documents.findIndex((other) => other?.loaderId === document.loaderId) === index) as InputDocument[];
+    const finished = Promise.withResolvers<void>();
+    const input = this.broker.toolCall?.input(steps, finished.promise);
+    let sent = 0;
+    const count = (dispatched: number) => {
+      sent += dispatched;
+      if (input) input.dispatched = sent;
+    };
     state.actedAt = performance.now();
-    const result = await this.broker.request<{ dispatched: number; kind?: 'pointer' | 'html5' }>('input.batch',
-      { tabId, steps, label, deadlineMs, ...(known.length ? { documents: known } : {}) }, (deadlineMs ?? 10_000) + 8_000)
-      .finally(() => { state.actedAt = performance.now(); });
-    if (record && result.dispatched > 0) this.recordingHooks?.recordInput(tabId, steps, label);
-    return result;
+    try {
+      for (;;) {
+        const from = sent;
+        const [next, ...others] = steps.slice(from);
+        try {
+          const result = await this.broker.request<{ dispatched: number; kind?: 'pointer' | 'html5' }>('input.batch', {
+            tabId, steps: [from && !isPointerMove(next) ? { ...next, focus: { resumed: true } } : next, ...others], label, deadlineMs,
+            ...(known.length ? { documents: known } : {}), ...(aimed && !from ? { aimed } : {}),
+          }, (deadlineMs ?? 10_000) + 8_000);
+          count(result.dispatched);
+          if (record && sent > 0) this.recordingHooks?.recordInput(tabId, steps, label);
+          return { ...result, dispatched: sent };
+        } catch (error) {
+          if (error instanceof ProtocolFailure) count(Number(error.data?.dispatched ?? 0));
+          if (!isInputPaused(error)) throw from ? this.cutShort(error, sent, steps.length) : error;
+          if (aimed && steps.slice(0, sent).every(isPointerMove)) throw error;
+        }
+      }
+    } finally {
+      state.actedAt = performance.now();
+      finished.resolve();
+    }
+  }
+
+  /** The error of input whose first part went out before a pause. The rest does not know of that part. */
+  private cutShort(error: unknown, sent: number, total: number) {
+    const refused: boolean = isControlError(error);
+    if (refused || !(error instanceof ProtocolFailure)) return error;
+    const reason = error.code === 'PAGE_NAVIGATED' ? 'The page navigated while the agent was paused, so the rest of the input was not sent.'
+      : error.code === 'TIMEOUT' ? 'Chrome did not take the rest of the input in time after the pause.' : error.message;
+    return new ProtocolFailure({
+      code: error.code === 'PAGE_NAVIGATED' || error.code === 'TIMEOUT' ? 'INPUT_INTERRUPTED' : error.code,
+      message: `${reason} In all, ${sent} of ${total} input step(s) were dispatched. Check the page before you retry.`,
+      data: { dispatched: sent },
+    });
   }
 
   async sleep(ms: number, signal?: AbortSignal) {

@@ -649,6 +649,7 @@ export class SpaceRegistry {
     }
     summary.ownerName = next.owner === null ? null : ownerName;
     if (next.owner === null) space.ownerProof = undefined;
+    space.queue.executor.setPaused(next.control === 'AGENT_PAUSED');
     space.queue.executor.notify();
     space.controlChanges.dispatchEvent(new Event('change'));
     if (previousOwner && previousOwner !== this.owner(space)) {

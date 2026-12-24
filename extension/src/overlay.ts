@@ -109,7 +109,8 @@ function isOverDock(x: number, y: number) {
 function reportMouse({ clientX, clientY, timeStamp }: MouseEvent) {
   // While a button is held, Chrome can send a frame the mouse that is outside it.
   const inside = clientX >= 0 && clientY >= 0 && clientX < innerWidth && clientY < innerHeight;
-  if (!shield || !inside || performance.now() - mouseReportedAt < MOUSE_REPORT_MS) return;
+  // During an action each move counts: one is enough to cut a drag of the Agent.
+  if (!shield || !inside || (!gate.armed && performance.now() - mouseReportedAt < MOUSE_REPORT_MS)) return;
   mouseReportedAt = performance.now();
   send({ type: 'mouse-moved', at: performance.timeOrigin + timeStamp });
 }

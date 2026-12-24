@@ -221,8 +221,11 @@ test('raw touches and held buttons stay with the frame they started in, one comm
       await mouse('mouseMoved', outside, 1);
       // The press and the release are apart, so there is no click, whichever document reports.
       expectToolError(await call('cdp', { method: 'Input.dispatchMouseEvent', params: { type: 'mouseReleased', ...outside, button: 'left', buttons: 0, clickCount: 1 } }), 'INPUT_INTERRUPTED');
-      const seen = [...await child.evaluate<string[]>(events), ...await page.evaluate<string[]>(events)];
+      const inChild = await child.evaluate<string[]>(events);
+      const seen = [...inChild, ...await page.evaluate<string[]>(events)];
       assert.deepEqual(seen, ['mousedown', 'mouseup'], selector);
+      // Only a release in the other document shows that the first one is still asked about the press.
+      if (selector === 'button') assert.deepEqual(inChild, ['mousedown'], 'The page around the frame should get this release');
     }
   });
 });
