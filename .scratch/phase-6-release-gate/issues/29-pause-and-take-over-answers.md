@@ -2,7 +2,7 @@
 
 **What to build:** An action that the Person pauses continues at Resume, as the Technical specification says, and the Agent gets `USER_IN_CONTROL` whenever the Person took over.
 
-**Blocked by:** 23 (One click on the Dock works while the Agent types), 25 (Tool calls do not wait longer than they need)
+**Blocked by:** 25 (Tool calls do not wait longer than they need; merged)
 
 **Status:** ready-for-agent
 
