@@ -199,40 +199,73 @@ export function openModal(): Modal | null {
   return { name, buttons };
 }
 
-/** How often a text can be seen in the document, its open shadow roots and same-origin iframes. */
-export function countText(needle: string) {
+/** What a text was found in: text nodes with their data, and the hosts and iframes around them. */
+export type TextHolders = Map<Node, string | null>;
+
+/** How often a text can be seen in the document, its open shadow roots and same-origin iframes. Adds what holds it to `holders`. */
+export function countText(needle: string, holders?: TextHolders) {
   const collapse = (value: string) => value.replace(/\s+/g, ' ');
   const wanted = collapse(needle);
   const count = (root: Element | ShadowRoot | null, depth: number): number => {
     let total = 0;
     let content = '';
+    let space = false;
+    const pieces: { from: number; node: Text }[] = [];
+    const inside = (element: Element, root: Element | ShadowRoot | null) => {
+      const found = count(root, depth + 1);
+      if (found) holders?.set(element, null);
+      total += found;
+    };
     const read = (parent: Element | ShadowRoot) => {
       let shown: boolean | undefined;
       for (const child of parent.childNodes) {
         if (child.nodeType === Node.TEXT_NODE) {
           const { data } = child as Text;
           shown ??= !data.trim() || parent.nodeType !== Node.ELEMENT_NODE ? undefined : getComputedStyle(parent as Element).visibility === 'visible';
-          if (shown !== false) content += data;
+          if (shown === false) continue;
+          const collapsed = collapse(data);
+          const piece = space && collapsed.startsWith(' ') ? collapsed.slice(1) : collapsed;
+          if (!piece) continue;
+          pieces.push({ from: content.length, node: child as Text });
+          content += piece;
+          space = piece.endsWith(' ');
         } else if (child.nodeType === Node.ELEMENT_NODE) {
           const element = child as Element;
           // An element with `display: contents` has no box, but what is in it can be seen.
           if (!element.checkVisibility() && getComputedStyle(element).display !== 'contents') continue;
           read(element);
           if (depth === 5) continue;
-          if (element.shadowRoot) total += count(element.shadowRoot, depth + 1);
+          if (element.shadowRoot) inside(element, element.shadowRoot);
           if (element.localName === 'iframe') {
             // Null for a cross-site frame.
-            total += count((element as HTMLIFrameElement).contentDocument?.body ?? null, depth + 1);
+            inside(element, (element as HTMLIFrameElement).contentDocument?.body ?? null);
           }
         }
       }
     };
     if (root) read(root);
-    content = collapse(content);
-    for (let at = content.indexOf(wanted); at >= 0; at = content.indexOf(wanted, at + 1)) total += 1;
+    let first = 0;
+    for (let at = content.indexOf(wanted); at >= 0; at = content.indexOf(wanted, at + 1)) {
+      total += 1;
+      if (!holders) continue;
+      while (pieces[first + 1]?.from <= at) first += 1;
+      for (let next = first; pieces[next]?.from < at + wanted.length; next += 1) holders.set(pieces[next].node, pieces[next].node.data);
+    }
     return total;
   };
   return count(document.body, 0);
+}
+
+/** Whether all that held a text is still there, unchanged and to be seen. Costs little on a large page. */
+export function stillHeld(holders: TextHolders) {
+  const rendered = (element: Element | null): boolean => !element || element.checkVisibility()
+    || (getComputedStyle(element).display === 'contents' && rendered(element.parentElement));
+  return Array.from(holders).every(([node, data]) => {
+    if (!node.isConnected || node.nodeValue !== data) return false;
+    if (node.nodeType === Node.ELEMENT_NODE) return rendered(node as Element);
+    const parent = node.parentElement;
+    return rendered(parent) && (!parent || getComputedStyle(parent).visibility === 'visible');
+  });
 }
 
 export interface Toggles { checked?: boolean; pressed?: boolean; expanded?: boolean; selected?: boolean }

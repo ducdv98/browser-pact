@@ -17,14 +17,15 @@ export const isControlError = (error: unknown): error is ProtocolFailure =>
 
 interface SentInput {
   steps: InputStep[];
-  dispatched: number;
+  /** Undefined while nobody has said how many steps went out. */
+  dispatched?: number;
   /** The release or the drop of a drag went out. Chrome's own drag skips steps, so their number does not tell. */
   dragged?: boolean;
   done: Promise<unknown>;
 }
 
 /** What the Agent understands as one input: a click or a drag once the button is released, a key once it is down. */
-function countInput({ steps, dispatched, dragged }: SentInput) {
+function countInput({ steps, dispatched = 0, dragged }: SentInput) {
   const sent = steps.slice(0, dispatched);
   const count = (matches: (step: InputStep) => boolean) => ({ sent: sent.filter(matches).length, total: steps.filter(matches).length });
   const mouse = (type: string) => count(({ method, params }) => method === 'Input.dispatchMouseEvent' && params.type === type);
@@ -65,7 +66,7 @@ export class ToolCall {
   }
 
   input(steps: InputStep[], done: Promise<unknown>) {
-    const input: SentInput = { steps, dispatched: 0, done };
+    const input: SentInput = { steps, done };
     this.sent.push(input);
     return input;
   }
@@ -83,17 +84,19 @@ export class ToolCall {
     // That one says itself that the action ran.
     if (!(error instanceof ProtocolFailure) || (this.acted && error.code === 'TIMEOUT' && !error.data?.noReply)) return error;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const known = await Promise.race([
+    const answered = await Promise.race([
       Promise.allSettled(this.sent.map(({ done }) => done)).then(() => true),
       new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), LAST_INPUT_MS); }),
     ]);
     clearTimeout(timer);
+    // A lost connection ends an input without a count.
+    const known = answered && this.sent.every(({ dispatched }) => dispatched !== undefined);
     let { code, message } = error;
     const { data } = error;
     // Chrome held the last step back.
     const blocked = code === 'INPUT_BLOCKED' ? this.sent.at(-1) : undefined;
-    const inputs = this.sent.map((input) => (input === blocked ? { ...input, dispatched: Math.max(0, input.dispatched - 1) } : input));
-    const some = inputs.some(({ steps, dispatched }) => steps.slice(0, dispatched).some((step) => !isPointerMove(step)));
+    const inputs = this.sent.map((input) => (input === blocked ? { ...input, dispatched: Math.max(0, (input.dispatched ?? 0) - 1) } : input));
+    const some = inputs.some(({ steps, dispatched = 0 }) => steps.slice(0, dispatched).some((step) => !isPointerMove(step)));
     if (blocked) message = inputBlockedMessage(some);
     if (code === 'TIMEOUT' && some) {
       code = 'INPUT_INTERRUPTED';

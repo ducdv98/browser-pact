@@ -984,6 +984,8 @@ export class Engine {
       && documents.findIndex((other) => other?.loaderId === document.loaderId) === index) as InputDocument[];
     const finished = Promise.withResolvers<void>();
     const call = this.broker.toolCall;
+    // Nothing of this input goes out, and the error can hold the count of another one.
+    if (call?.error) throw call.error;
     const input = call?.input(steps, finished.promise);
     state.actedAt = performance.now();
     try {
@@ -996,7 +998,7 @@ export class Engine {
     } catch (error) {
       if (input && isInputPaused(error)) call!.forget(input);
       else if (input && error instanceof ProtocolFailure) {
-        Object.assign(input, { dispatched: Number(error.data?.dispatched ?? 0), dragged: error.data?.dragged === true });
+        Object.assign(input, { dispatched: error.data?.dispatched, dragged: error.data?.dragged === true });
       }
       throw this.unanswered(error);
     } finally {

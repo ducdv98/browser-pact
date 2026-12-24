@@ -106,6 +106,41 @@ test('waitForText waits for visible text that the action brings, also where the 
   });
 });
 
+test('waitForText notices old text that goes for a moment, also in a shadow root or iframe, and stops when the call ends', { timeout: 90_000 }, async () => {
+  await withHarness({}, async (harness) => {
+    const { page, call, action } = await openPage(harness, 'Old text for a moment', `${harness.urls.main}/results.html`);
+    const worker = await extensionWorker(harness);
+    await worker.evaluate(`{
+      const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+      globalThis.asked = [];
+      chrome.debugger.sendCommand = (target, method, params) => {
+        if (method === 'Runtime.callFunctionOn') asked.push(params.functionDeclaration);
+        return send(target, method, params);
+      };
+    }`);
+    await page.evaluate(`void (() => {
+      document.querySelector('main').insertAdjacentHTML('beforeend', '<p id="split">Held <b>in\\n two</b> parts</p>');
+      const host = document.createElement('div');
+      host.id = 'host';
+      host.attachShadow({ mode: 'open' }).innerHTML = '<p>Held in a shadow</p>';
+      const frame = document.createElement('iframe');
+      frame.id = 'frame';
+      frame.srcdoc = '<p>Held in a frame</p>';
+      document.body.append(host, frame);
+      document.querySelector('#noop').onclick = () => { const gone = document.querySelector(window.goes); if (gone) { gone.hidden = true; setTimeout(() => { gone.hidden = false; }, 20); } };
+    })()`);
+    await waitFor(() => page.evaluate("document.querySelector('#frame').contentDocument.body?.textContent"), (text) => text === 'Held in a frame', 'The frame should load');
+    for (const [goes, text] of [['#split', 'Held in two parts'], ['#host', 'Held in a shadow'], ['#frame', 'Held in a frame']]) {
+      await page.evaluate(`void (window.goes = ${JSON.stringify(goes)})`);
+      await action('click', { target: '#noop', waitForText: text });
+      await page.evaluate("void (window.goes = 'nothing')");
+      assert.match(expectToolError(await call('click', { target: '#noop', waitForText: text, waitTimeoutMs: 300 }), 'TIMEOUT'), /The action ran/);
+    }
+    await waitFor(() => worker.evaluate<string[]>('asked'), (asked) => asked.filter((code) => /\.forget\(/.test(code)).length === 6,
+      'Each call should end its wait in the page, also after an error');
+  });
+});
+
 test('a receipt waits for a page that reacts, and what opens later is told with the next result', async () => {
   await withHarness({}, async (harness) => {
     const { page, tabId, call, reply, action, readSpace } = await openPage(harness, 'Late reactions', `${harness.urls.main}/results.html`);

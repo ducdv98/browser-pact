@@ -242,6 +242,25 @@ test('each pause gives a request its whole time again, and one that is given up 
   assert.partialDeepStrictEqual(cancel, { op: 'run.cancel', args: { runId: cancelId } });
 });
 
+test('the arguments of a request reach the wire unchanged, with the id that cancels it beside them', async (t) => {
+  const { firstConnection, request } = await fixture(t);
+  const report = { requestId: 'from the panel', id: 3, op: 'x', runs: [{ runId: 'inner', cancelId: 'inner' }], text: 'a\u2028b' };
+  const sent = [['panel.report', { tabId: 41, report }], ['input.batch', { tabId: 41, steps: [], label: 'Typing' }], ['run.cancel', { runId: 'one' }]] as const;
+  const asked = request(...sent[0]);
+  const socket = await firstConnection;
+  welcome(socket, await socket.receive());
+  for (const [index, [op, args]] of sent.entries()) {
+    const answer = index ? request(op, args) : asked;
+    const wire = await socket.receive('req');
+    const { cancelId, ...rest } = wire.args as Message;
+    assert.equal(wire.op, op);
+    assert.deepEqual(rest, args);
+    assert.equal(typeof cancelId, 'string');
+    reply(socket, wire, {});
+    await answer;
+  }
+});
+
 test('fails in-flight calls on a drop and reconnects on the next request with the same identity', async (t) => {
   const { client, firstConnection, nextConnection, request, connections } = await fixture(t);
   const firstCall = request();
