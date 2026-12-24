@@ -405,6 +405,8 @@ export class InputGate {
         const { under } = destination;
         let report: PermitReport | undefined;
         let unreported = false;
+        /** Only for this step: the native gate can stay open after it. */
+        let sending = false;
         try {
           // An unanswered request may still have installed a permit, so these are revoked too.
           // Asked together: the gate is closed meanwhile, and a slow page takes long for each answer.
@@ -414,8 +416,9 @@ export class InputGate {
           if (!permitHasTime(installedAt + permit.lifetimeMs, performance.now())) {
             throw failure('TIMEOUT', 'The input permit expired before the step was sent.');
           }
-          if (takesFocus(step)) await focusClient.keepFocusThroughPress(space.windowId, () => space.summary.control === 'AGENT_CONTROL', () => nativeOpen, dragging ? () => !!state.pressed : undefined);
+          if (takesFocus(step)) await focusClient.keepFocusThroughPress(space.windowId, () => space.summary.control === 'AGENT_CONTROL', () => sending, dragging ? () => !!state.pressed : undefined);
           requireControl();
+          sending = true;
           try {
             await native.want('step', true);
             requireControl();
@@ -449,6 +452,7 @@ export class InputGate {
               }
             }
           } finally {
+            sending = false;
             await native.want('step', false);
           }
           // Chrome answers a touch move that the page cannot cancel before the page gets it, with its next drawing.
