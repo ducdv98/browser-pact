@@ -86,12 +86,12 @@ jobs:
             add('linux-x64-headless', 'ubuntu-24.04', 'headless', 'pinned', 3);
             add('linux-x64-openbox', 'ubuntu-24.04', 'openbox', 'pinned', 3);
             add('linux-x64-wayland', 'ubuntu-24.04', 'wayland', 'pinned', 3);
-            add('macos', 'macos-15', 'native');
+            add('macos', 'macos-15', 'native', 'pinned', 2);
             if (process.env.FULL_CI === 'true') {
               add('linux-arm64-headless', 'ubuntu-24.04-arm', 'headless', 'pinned', 2);
               add('linux-x64-xvfb', 'ubuntu-24.04', 'xvfb', 'pinned', 3);
-              add('linux-brave', 'ubuntu-24.04', 'headless', 'brave');
-              add('macos-brave', 'macos-15', 'native', 'brave');
+              add('linux-brave', 'ubuntu-24.04', 'headless', 'brave', 2);
+              add('macos-brave', 'macos-15', 'native', 'brave', 2);
             }
             if (process.env.NIGHTLY_CI === 'true') {
               add('linux-chrome-stable', 'ubuntu-24.04', 'headless', 'stable');

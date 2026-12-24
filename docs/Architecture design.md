@@ -159,8 +159,8 @@ Create tests first, then build until they pass. A test is never loosened to get 
 
 | Tier | Runs |
 | --- | --- |
-| Every pull request (14 jobs) | Typecheck and unit on macOS and Linux; e2e Linux x86\_64 headless, Xvfb + openbox and GNOME Wayland, each in 3 shards; e2e macOS |
-| Full (nightly, manual, `full-ci` label; 21–22 jobs) | Adds arm64, bare Xvfb, Brave on Linux and macOS |
+| Every pull request (15 jobs) | Typecheck and unit on macOS and Linux; e2e Linux x86\_64 headless, Xvfb + openbox and GNOME Wayland, each in 3 shards; e2e macOS in 2 shards |
+| Full (nightly, manual, `full-ci` label; 24–25 jobs) | Adds arm64, bare Xvfb, Brave on Linux and macOS, each in 2 shards |
 | Benchmark (manual, with `run=benchmark`) | Typecheck and generated-file checks on Linux, then only `npm run benchmark` on the benchmark machine; its evidence is kept as an artifact |
 | Release (tag `vX.Y.Z`) | build → attest (Sigstore provenance) → verify + smoke in headless Chrome → publish |
 

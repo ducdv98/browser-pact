@@ -1271,7 +1271,7 @@ The harness launches the installed Chrome with a temporary profile (never the pe
 
 | Tier | Jobs |
 | --- | --- |
-| Every pull request | Typecheck + unit on macOS and Linux; e2e on Linux x86\_64 headless, Xvfb + openbox, GNOME Wayland (headless mutter), each split into 3 shards by measured duration; e2e on macOS |
+| Every pull request | Typecheck + unit on macOS and Linux; e2e on Linux x86\_64 headless, Xvfb + openbox, GNOME Wayland (headless mutter), each split into 3 shards by measured duration; e2e on macOS in 2 shards |
 | Full (nightly, manual, `full-ci` label) | Adds Linux arm64, bare Xvfb, Brave on Linux and on macOS |
 | Benchmark (manual, with `run=benchmark`) | Typecheck and generated-file checks on Linux, then only the scripted benchmark, on Linux x86\_64 headless with the pinned Chrome; uploads its evidence |
 | Release tag | build → attest → verify + smoke → publish |
