@@ -136,9 +136,15 @@ test('a page that answers only after the deadline gets its shield back', async (
     await waitFor(blocker, (attributes) => attributes.includes('blocker'), 'The page should have a shield');
     // The first action attaches the debugger, which waits for the page too.
     brokerResult(await batch([keyStep('keyUp', 'a')]));
-    await page.evaluate('void setTimeout(() => { const end = Date.now() + 1200; while (Date.now() < end); })');
+    // The page says when it is busy: a timer can also start after the input has arrived.
+    let busy = false;
+    harness.browser.onEvent = ({ method }) => { if (method === 'Runtime.consoleAPICalled') busy = true; };
+    await page.command('Runtime.enable');
+    const block = page.evaluate("{ console.log('busy'); const end = Date.now() + 1200; while (Date.now() < end); }");
+    await waitFor(async () => busy, Boolean, 'The page should be busy');
+    harness.browser.onEvent = undefined;
     brokerError(await batch([keyStep('keyDown', 'a'), keyStep('keyUp', 'a')], 500), 'TIMEOUT');
-    await page.evaluate('1');
+    await block;
     await delay(200);
     const attributes = await blocker();
     assert.match(attributes, /blocker/);

@@ -79,6 +79,12 @@ test('the Agent works and the Person\'s input stays out on a page that comes bac
       assert.deepEqual(await page.evaluate("[observed.mouse.filter(({ type, id }) => type === 'click' && id === 'agent').length, document.querySelector('#editor').value]"),
         [2, text]);
     };
+    /**
+     * Chrome tells its debuggers of a kept page some 10 to 50 ms after the page is back, and a call before that is
+     * refused, because it was meant for the page before. A result that tells of the navigation shows that it is over.
+     */
+    const heard = (path: string) => waitFor(async () => JSON.stringify(await reply('evaluate', { expression: '1' })),
+      (result) => result.includes('navigated') && result.includes(path), 'The Agent should hear of the page that came back');
     let forward = 0;
     for (let round = 1; round <= 3; round += 1) {
       await untilKept(async () => {
@@ -109,10 +115,12 @@ test('the Agent works and the Person\'s input stays out on a page that comes bac
 
       if (await step(page, 1, '/input-next.html')) {
         forward += 1;
+        await heard('/input-next.html');
         await action('type', { target: '#fresh', text: 'new', clear: true });
         assert.equal(await page.evaluate("document.querySelector('#fresh').value"), 'new');
       }
       await step(page, -1, '/input.html');
+      await heard('/input.html');
       await works(`round ${round} again`);
     }
     assert.ok(forward > 0, 'A step forward should lead to a kept page at least once');

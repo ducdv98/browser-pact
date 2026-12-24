@@ -82,10 +82,12 @@ export async function makeEnvironment(directory: string) {
     mkdir(path, { recursive: true })
   )));
   if (brave) {
-    // Brave asks where to save each download and before it closes a window with several tabs; Chrome does not.
+    // Brave asks where to save each download, before it closes a window with several tabs, and before a link opens the
+    // mail program; Chrome does not.
     await mkdir(join(profile, 'Default'), { recursive: true });
     await writeFile(join(profile, 'Default/Preferences'), JSON.stringify({
       download: { prompt_for_download: false }, brave: { enable_window_closing_confirm: false },
+      protocol_handler: { allowed_origin_protocol_pairs: { [`http://127.0.0.1:${process.env.E2E_SITE_PORT ?? 8765}`]: { mailto: true } } },
     }));
   }
   return { profile, hostDir, env };
