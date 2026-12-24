@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { PAUSE_TIMEOUT_MS } from '../shared/executor.ts';
 import { isInputPaused } from '../shared/input-deadline.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
@@ -254,7 +255,10 @@ export class Engine {
     } catch (error) {
       if (isControlError(error)) call.end(error);
       const reason = call.error ?? error;
-      throw isControlError(reason) && INPUT_TOOLS.has(name) ? await call.told(reason) : reason;
+      if (!INPUT_TOOLS.has(name)) throw reason;
+      if (isControlError(reason)) throw await call.told(reason);
+      // A scroll says itself what became of the wheel.
+      throw name === 'browser_scroll' ? reason : await call.corrected(reason);
     } finally {
       watch.dispose();
     }
@@ -973,9 +977,10 @@ export class Engine {
    * `documents`: where the targets were found. Chrome's queue can hold the input until another page has come.
    * What a pause cuts short goes on after Resume, where it stopped. With `aimed`, input that a pause has held back
    * before more than pointer moves went out fails instead (`isInputPaused`), so that the caller can look at the page again.
+   * `typing` joins a click on a field and the text for it.
    */
-  async inputBatch(tabId: number, steps: InputStep[], { label, deadlineMs, record = true, documents = [], aimed = false }: {
-    label?: string; deadlineMs?: number; record?: boolean; documents?: (InputDocument | undefined)[]; aimed?: boolean;
+  async inputBatch(tabId: number, steps: InputStep[], { label, deadlineMs, record = true, documents = [], aimed = false, typing = randomUUID() }: {
+    label?: string; deadlineMs?: number; record?: boolean; documents?: (InputDocument | undefined)[]; aimed?: boolean; typing?: string;
   } = {}) {
     const state = this.tab(tabId);
     const known = documents.filter((document, index) => document !== undefined
@@ -994,7 +999,7 @@ export class Engine {
         const [next, ...others] = steps.slice(from);
         try {
           const result = await this.broker.request<{ dispatched: number; kind?: 'pointer' | 'html5' }>('input.batch', {
-            tabId, steps: [from && !isPointerMove(next) ? { ...next, focus: { resumed: true } } : next, ...others], label, deadlineMs,
+            tabId, steps: [from && !isPointerMove(next) ? { ...next, focus: { resumed: true } } : next, ...others], label, deadlineMs, typing,
             ...(known.length ? { documents: known } : {}), ...(aimed && !from ? { aimed } : {}),
           }, (deadlineMs ?? 10_000) + 8_000);
           count(result.dispatched);
@@ -1002,7 +1007,7 @@ export class Engine {
           return { ...result, dispatched: sent };
         } catch (error) {
           if (error instanceof ProtocolFailure) count(Number(error.data?.dispatched ?? 0));
-          if (!isInputPaused(error)) throw from ? this.cutShort(error, sent, steps.length) : error;
+          if (!isInputPaused(error)) throw from ? this.cutShort(error, sent, steps.length) : this.unanswered(error);
           if (aimed && steps.slice(0, sent).every(isPointerMove)) throw error;
         }
       }
@@ -1010,6 +1015,14 @@ export class Engine {
       state.actedAt = performance.now();
       finished.resolve();
     }
+  }
+
+  /** TIMEOUT tells the Agent that nothing reached the page, which nobody knows when no answer came. */
+  private unanswered(error: unknown) {
+    if (!(error instanceof ProtocolFailure) || error.code !== 'TIMEOUT' || !error.data?.noReply) return error;
+    return new ProtocolFailure({
+      code: 'INPUT_INTERRUPTED', message: `${error.message} The page can have got some of the input or all of it. Check the page before you retry.`, data: error.data,
+    });
   }
 
   /** The error of input whose first part went out before a pause. The rest does not know of that part. */

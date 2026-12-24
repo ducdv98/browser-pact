@@ -76,6 +76,24 @@ function transformOf(element: Element) {
   return matrix;
 }
 
+/** Whether a point of the viewport is on a scrollbar or the border of an element, and not on what is inside. */
+function besideContent(element: Element, x: number, y: number) {
+  const view = document.scrollingElement;
+  if (element === view || element === document.documentElement) return !!view && (x >= view.clientWidth || y >= view.clientHeight);
+  if (!(element instanceof HTMLElement)) return false;
+  const { offsetWidth, offsetHeight, clientLeft, clientTop, clientWidth, clientHeight } = element;
+  // An inline element has no client area.
+  if (!clientWidth || !clientHeight || (clientWidth === offsetWidth && clientHeight === offsetHeight)) return false;
+  const rect = element.getBoundingClientRect();
+  const { a, b, c, d } = transformOf(element);
+  // Back from the viewport to the element's own box, from the middle of both. CSS zoom shows in the size of the bounding box.
+  const across = (x - rect.left - rect.width / 2) * (Math.abs(a) * offsetWidth + Math.abs(c) * offsetHeight) / rect.width;
+  const down = (y - rect.top - rect.height / 2) * (Math.abs(b) * offsetWidth + Math.abs(d) * offsetHeight) / rect.height;
+  const left = (d * across - c * down) / (a * d - b * c) + offsetWidth / 2 - clientLeft;
+  const top = (a * down - b * across) / (a * d - b * c) + offsetHeight / 2 - clientTop;
+  return left < 0 || top < 0 || left >= clientWidth || top >= clientHeight;
+}
+
 /** Whether a press there and a move start Chrome's own drag, unless the page prevents it. */
 function startsDrag(target: EventTarget | undefined) {
   for (let node = target; node instanceof Node; node = node.parentNode ?? (node instanceof ShadowRoot ? node.host : undefined)) {
@@ -281,7 +299,11 @@ export function createGate(options: {
     }
     if (event.type === 'mousedown') {
       if (press) press.down = event;
-      agentButtonDown = true; pressTarget = describe(event.target);
+      agentButtonDown = true;
+      // Chrome makes no click of a press on a scrollbar.
+      const [target] = event.composedPath();
+      const { clientX, clientY } = event as MouseEvent;
+      pressTarget = target instanceof Element && besideContent(target, clientX, clientY) ? undefined : describe(event.target);
       dragPress = startsDrag(event.composedPath()[0]) ? event : undefined;
       pressOrigin = { x: (event as MouseEvent).clientX, y: (event as MouseEvent).clientY };
     }
@@ -339,7 +361,7 @@ export function createGate(options: {
     const element = deepElementAt(x, y, host);
     if (!element) return { kind: 'none' };
     if (element instanceof HTMLIFrameElement || element instanceof HTMLFrameElement) return frameResult(element);
-    return { kind: 'page', tag: element.localName, interactive: !INPUT_NOT_JUDGED.test(element.localName) };
+    return { kind: 'page', tag: element.localName, interactive: !INPUT_NOT_JUDGED.test(element.localName) && !besideContent(element, x, y) };
   }
 
   function focusOwner(): HitResult {

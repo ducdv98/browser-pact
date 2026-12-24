@@ -198,6 +198,8 @@ export interface OperationArgs {
     documents?: InputDocument[];
     /** The input was made for the page as it is now. If a pause comes before it, it fails instead of going out after Resume. */
     aimed?: boolean;
+    /** The action whose text the batch belongs to. The focus that one action noted does not count for another. */
+    typing?: string;
   };
   screenshot: TabIdArgs & JsonObject;
   'record.state': TabIdArgs & { mode: 'live' | 'clean' | null };

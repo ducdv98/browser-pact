@@ -19,6 +19,8 @@ const ANIMATION_LIMIT_MS = 500;
 const ANSWER_MS = 3_000;
 
 export interface PagePlace { url: string; title: string; modal: Modal | null }
+/** How often a text was in a document, which is known by the time it began. */
+export interface TextSeen { count: number; document: number }
 export interface Reaction {
   /** How long to wait although nothing shows that the page reacts, because that could not be seen. */
   allowMs: number;
@@ -40,6 +42,9 @@ function watchPage(quietMs: number, settleLimitMs: number, animationLimitMs: num
   let seen = 0;
   let lookedAt = 0;
   let inputAt = 0;
+  /** The text that the action waits for, and the least often that it has been in the page since the action began. */
+  let wanted: string | undefined;
+  let least = 0;
   let wake: (() => void) | undefined;
   const ownOverlay = (node: Node) => (node as Element).localName === 'browser-pact-overlay';
   new MutationObserver((records) => {
@@ -48,6 +53,8 @@ function watchPage(quietMs: number, settleLimitMs: number, animationLimitMs: num
     if (!page) return;
     lastChange = performance.now();
     changes += 1;
+    // The old text can go and come again before anybody asks.
+    if (least > 0) least = Math.min(least, countText(wanted!));
     wake?.();
   }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
 
@@ -74,10 +81,24 @@ function watchPage(quietMs: number, settleLimitMs: number, animationLimitMs: num
   };
 
   return {
-    look(text: string | null) {
+    /** Chrome gives the page no `null`, so without a text it is undefined. */
+    look(text?: string | null) {
       seen = changes;
       lookedAt = performance.now();
-      return { ...place(), count: text === null ? 0 : countText(text) };
+      wanted = text ?? undefined;
+      least = wanted === undefined ? 0 : countText(wanted);
+      return { ...place(), text: { count: least, document: performance.timeOrigin } };
+    },
+    /** Whether text has come that was not there at the look `before` the action. Another document had none of it then. */
+    appeared(text: string, before?: TextSeen) {
+      if (wanted !== text) {
+        wanted = text;
+        least = before?.document === performance.timeOrigin ? before.count : 0;
+      }
+      const count = countText(text);
+      if (count <= least) { least = count; return false; }
+      least = 0;
+      return true;
     },
     async react({ allowMs, fromNow }: Reaction, modalBefore: boolean) {
       // Lets the tasks that the action queued run first.
@@ -232,7 +253,11 @@ export async function takeLate(engine: Engine, state: TabState): Promise<string[
 }
 
 export const lookAtPage = (engine: Engine, state: TabState, text?: string) =>
-  ask<PagePlace & { count: number }>(engine, state, 'look', [text ?? null]);
+  ask<PagePlace & { text?: TextSeen }>(engine, state, 'look', [text ?? null]);
+
+/** Whether the text of an action has appeared since the look `before` it. */
+export const textAppeared = (engine: Engine, state: TabState, text: string, before: TextSeen | undefined, deadlineMs: number) =>
+  ask<boolean>(engine, state, 'appeared', [text, before], deadlineMs);
 
 /** For tools that are no actions: looks for what the page did after the last receipt, if none has looked late enough. */
 export async function lookForMore(engine: Engine, state: TabState) {

@@ -32,6 +32,62 @@ test('typing refuses a target that redirects focus before input', async () => {
   });
 });
 
+test('text goes only into the field that was cleared for it', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, call, action } = await openPage(harness, 'Focus moved by clearing', `${harness.urls.main}/input.html`);
+    const values = () => page.evaluate('[document.querySelector("#editor").value, document.querySelector("#other").value]');
+    for (const slowly of [false, true]) {
+      await page.evaluate(`void (() => {
+        const field = document.querySelector('#editor');
+        field.value = 'old';
+        field.addEventListener('input', () => document.querySelector('#other').focus(), { once: true });
+      })()`);
+      const error = expectToolError(await call('type', { target: '#editor', text: 'private', clear: true, slowly }), 'INPUT_INTERRUPTED');
+      assert.match(error, /focus moved to input#other.*cleared.*check the page/i);
+      assert.doesNotMatch(error, /private/);
+      assert.deepEqual(await values(), ['', '']);
+    }
+
+    // Without a target, the field is the one that has the focus now, not the one of an earlier action.
+    await action('type', { target: '#editor', text: 'first' });
+    await page.evaluate("void (document.querySelector('#other').value = 'old', document.querySelector('#other').focus())");
+    await action('type', { text: 'second', clear: true });
+    assert.deepEqual(await values(), ['first', 'second']);
+
+    // The focus can also go to another document.
+    await page.evaluate(`new Promise((resolve) => {
+      const frame = document.createElement('iframe');
+      frame.srcdoc = '<input id="inner" value="old" oninput="parent.document.querySelector(\\'#other\\').focus()">';
+      frame.onload = resolve;
+      document.querySelector('main').prepend(frame);
+    })`);
+    const error = expectToolError(await call('type', { target: '#inner', text: 'private', clear: true }), 'INPUT_INTERRUPTED');
+    assert.match(error, /cleared/);
+    assert.deepEqual(await values(), ['first', 'second']);
+  });
+});
+
+test('text does not go to the field of another action that clicked in between', async () => {
+  await withHarness({}, async (harness) => {
+    const { broker, tabId, page } = await openBrokerPage(harness, 'Two fields at once', `${harness.urls.main}/input.html`);
+    const send = (typing: string, steps: InputStep[]) => broker.request('input.batch', { tabId, typing, steps, deadlineMs: 8_000 });
+    const click = async (typing: string, selector: string) => {
+      const point = await center(page, selector);
+      brokerResult(await send(typing, [
+        { method: 'Input.dispatchMouseEvent', params: { type: 'mousePressed', ...point, button: 'left', buttons: 1, clickCount: 1 } },
+        { method: 'Input.dispatchMouseEvent', params: { type: 'mouseReleased', ...point, button: 'left', buttons: 0, clickCount: 1 }, focus: { mark: true } },
+      ]));
+    };
+    const text = (value: string): InputStep[] => [{ method: 'Input.insertText', params: { text: value }, focus: { check: true } }];
+    await click('first', '#editor');
+    await click('second', '#other');
+    const error = brokerError(await send('first', text('aaaa')), 'ELEMENT_NOT_ACTIONABLE');
+    assert.match(error.message, /another action.*Nothing was typed/);
+    brokerResult(await send('second', text('bbbb')));
+    assert.deepEqual(await page.evaluate('[document.querySelector("#editor").value, document.querySelector("#other").value]'), ['', 'bbbb']);
+  });
+});
+
 /** Notes the trusted input that each document of the tab gets, with the query of its URL. The notes outlive the document. */
 const noteInput = `for (const type of ['mousedown', 'click', 'keydown', 'input', 'wheel']) {
   addEventListener(type, (event) => {
