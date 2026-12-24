@@ -318,7 +318,7 @@ Two derived predicates: `shieldActive` = AGENT or PAUSED (block the person’s p
 - At the head, the gate decides: run; wait (paused) until state changes or the paused deadline (default 120 s from when the job first waited) passes, then `AGENT_PAUSED_TIMEOUT` “The human paused the agent and did not resume within N ms.”; or reject with the gate’s code. A control change calls `notify()` to re-check the head.
 - `cancelQueued(code, message)` rejects every job not yet started. Take over, hand-off, stop, disconnect and Space close call it.
 - `exclusive(run)` runs the extension’s own short work between commands, ahead of the queue, without the gate.
-- **Deadline:** every queued command has 45 s by default, raisable by the caller up to 300 s (`deadlineMs`, clamped to 1–300 s). A command that hits it fails `TIMEOUT` and the queue moves on, so a hung CDP call never wedges a Space.
+- **Deadline:** every queued command has 45 s by default, raisable by the caller up to 300 s (`deadlineMs`, clamped to 1–300 s). A command that hits it fails `TIMEOUT` and the queue moves on, so a hung CDP call never wedges a Space. The time of a pause does not count, but a pause longer than 120 s ends a running command with `AGENT_PAUSED_TIMEOUT`.
 - **Bypass:** these CDP methods skip the queue (still ownership-checked), because the command at the head may be waiting on them: `Fetch.continueRequest`, `Fetch.continueWithAuth`, `Fetch.continueResponse`, `Fetch.fulfillRequest`, `Fetch.failRequest`, `Debugger.resume`, `Debugger.stepOver/Into/Out`, `Debugger.evaluateOnCallFrame`, `Page.handleJavaScriptDialog`, `Runtime.getProperties`, `Runtime.terminateExecution`.
 - The MCP engine also keeps its own mutex per Space, and input actions on one tab run strictly one after another in the MCP server, so one action’s waited text, modal or requests are never credited to another.
 
@@ -327,8 +327,17 @@ Two derived predicates: `shieldActive` = AGENT or PAUSED (block the person’s p
 | Change | Effects |
 | --- | --- |
 | Take over, hand-off, stop, owner disconnect | Reject queued commands; run `Fetch.disable` on the tab and each cross-site iframe session (lift request interception so nothing hangs); lift device emulation (size, touch, user agent, media, network conditions); lower the shield; broadcast `control` |
-| Pause | Nothing is lifted. Person’s input stays blocked; the action in flight continues at Resume on the same page |
+| Pause | Nothing is lifted. Person’s input stays blocked; the action in flight continues at Resume on the same page (see An action that is paused) |
 | Give back, resume, reclaim | Raise the shield; the engine re-applies the emulation it remembers (from `browser_emulate` or the same commands sent raw) |
+
+**An action that is paused** goes on at Resume and does nothing twice:
+
+- **When the pause begins:** A click, a double click, a drag and a key that is down are finished first, because Chrome forgets a button that is held while the Person moves the mouse. Everything else waits.
+- **Input that has not gone out:** The page can change during the pause. So nothing keeps an old place: the target is found and checked again after Resume. The page’s document must still be the one of the call, else `PAGE_NAVIGATED`.
+- **Typing and pressing cut short:** The burst ends with the number of its steps that the page got, and the MCP server sends the rest after Resume. The rest goes only to the element that had the focus at the pause. If another one has it, the tool fails with `ELEMENT_NOT_ACTIONABLE`; if the page navigated, with `INPUT_INTERRUPTED`. Both say how much was sent.
+- **Limits:** The time of a pause does not count for the deadlines of commands and navigations, `browser_wait`, `waitForText` and the wait for a file chooser.
+- **A pause longer than 120 s** ends the tool with `AGENT_PAUSED_TIMEOUT`. For an input tool the message also says what the page has already got (`Already sent to the page: 1 of 1 clicks, 12 of 40 keys.`), that nothing was sent, or that only the result is missing. Nothing more is sent after that, also not at a later Resume.
+- **Take over and Stop**, also during a pause, end the tool at once with `USER_IN_CONTROL` or `STOPPED`, whatever it was doing, with the same words about what was sent.
 
 The emulation lift waits for any screenshot capture in flight on the tab (up to 5 s), because Chrome restores the view size a capture started with. If a capture ends while the person has control, the lift is run again. Before each command of a delayed lift the extension checks the person still has the page, so it never undoes a re-apply made after control came back. A debugger detach also waits up to 5 s for a capture in flight.
 
@@ -622,7 +631,7 @@ With `snapshot: true` a snapshot follows as a second text block, or `snapshot sk
 ### Input actions
 
 - **Click:** resolve, check, then one `input.batch`: a move to the point (or, with `humanlike`, real moves along a curved path), then press and release per click count (40 ms between clicks). The overlay animates the cursor regardless. Default label `click <desc>` (60 chars).
-- **Type:** with a target, click it first (to focus). Then check the field holds the focus; if the page moved focus elsewhere or removed the field, nothing is typed (`ELEMENT_NOT_ACTIONABLE` naming what has focus; retry is safe). `clear` selects the field’s content and sends Backspace. Text is one `Input.insertText` (or, with `slowly`, per-key events 25 ms apart). `submit` presses Enter. Each typing step carries a `focus` check run right before it is sent. The receipt has no `value` if the field was a password field before the text was typed, even if the page shows it as text afterwards.
+- **Type:** with a target, click it first (to focus). Then check the field holds the focus; if the page moved focus elsewhere or removed the field, nothing is typed (`ELEMENT_NOT_ACTIONABLE` naming what has focus; retry is safe). `clear` selects the field’s content and sends Backspace. Text is one `Input.insertText` (or, with `slowly`, per-key events 25 ms apart). `submit` presses Enter. A `focus` check runs right before the first typing step, and before the first step after a pause. The receipt has no `value` if the field was a password field before the text was typed, even if the page shows it as text afterwards.
 - **Select:** same checks as a click, cursor moves there, then the choice is set in the page with `input` and `change` events (the native option popup is drawn outside the page and does not take CDP input). Not a `<select>` → “... is a \<div>, not a \<select>. For a custom dropdown, click it, then click the option.”
 - **Press:** Playwright key syntax: names like `Enter`, `Tab`, `ArrowDown`, `Escape`, `F5`, chords with `+` and modifiers `Shift`, `Control`, `Alt`, `Meta`, `ControlOrMeta` (Meta on macOS). `repeat` 1–50.
 - **Scroll:** the pointer moves to the target or viewport centre, the target is located again if that moved it, then one `mouseWheel` event goes there; returns once scrolling stopped (positions unchanged), not after a fixed delay. `moved` lists every scroller around the point that moved, innermost first, as `{element, dx, dy}`; the document is `page`, or `frame` inside an iframe. `scrolled` is true only if the nearest scroller with room in that direction moved that way, so it is false when something else moved instead. For a target in an iframe with no room left, the page around it counts. With coordinates or without a target, scrolling inside an iframe is not seen.
@@ -1183,7 +1192,7 @@ Tarball `manifest.json`: `{"name": "browser-pact", "version": "X.Y.Z", "protocol
 One file per module, pure where possible. `tests/areas.ts` names the test files of each area below and of each end-to-end area. A test checks that every area has its files, that every test file has an area, and that the documents state the real number of files.
 
 - **Control transitions:** Every cell of the transition table.
-- **Executor:** Order, pause wait and timeout, cancel, exclusive.
+- **Executor:** Order, pause wait and timeout, deadlines that stand still during a pause, cancel, exclusive.
 - **Broker:** Auth, protocol, agentKey rules, size limits, events routing; runs the real broker against a fake extension over stdio.
 - **Broker client:** Connection to the broker, matching replies, reconnect.
 - **CDP policy:** Deny-list, site scope per method, trace config, known methods snapshot.
@@ -1230,7 +1239,7 @@ The harness launches the installed Chrome with a temporary profile (never the pe
 | Area | What the tests prove |
 | --- | --- |
 | Acceptance | Create a Space, snapshot, click, type, navigate, take over, give back, pause, stop, hand-off; 10,000+ human clicks during a typing burst land nowhere while all agent keys land |
-| Spaces and control | Two Agents stay in their own Spaces, new windows stay in the background, take over, give back and stop, badge and shortcut, close Space |
+| Spaces and control | Two Agents stay in their own Spaces, new windows stay in the background, take over, give back and stop, an action goes on after a pause, badge and shortcut, close Space |
 | Input | Navigation during input, a page that comes back from the browser’s memory (also its dock and frames), human input racing agent clicks, blocked input, one click on the Dock during each kind of agent input, input deadlines, drags |
 | Selectors and iframes | Search order, refs across snapshots, cross-site frames, shadow roots, `text=` rules |
 | Results | Receipts: requests, modals, same-document navigation, url/title only when changed, waitForText |

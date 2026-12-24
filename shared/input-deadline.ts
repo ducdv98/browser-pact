@@ -1,3 +1,4 @@
+import { ProtocolFailure } from './protocol-error.ts';
 import type { ErrorCode, JsonObject } from './protocol.ts';
 
 export const PERMIT_LIFETIME_MS = 1_500;
@@ -31,6 +32,13 @@ export function askTimeoutMs(askedMs: number, timeoutMs: number, remainingMs: nu
   if (askedMs > 0 && askedMs + timeoutMs > PERMIT_ASK_TOTAL_MS) return 0;
   return Math.max(0, Math.min(timeoutMs, remainingMs));
 }
+
+/** Says that a pause held input back after `dispatched` steps. The MCP server sends the rest after Resume. */
+export const inputPaused = (dispatched: number) => new ProtocolFailure({
+  code: 'USER_IN_CONTROL', message: 'The Person paused the agent.', data: { dispatched, paused: true },
+});
+export const isInputPaused = (error: unknown): error is ProtocolFailure & { data: { dispatched: number } } =>
+  error instanceof ProtocolFailure && error.data?.paused === true;
 
 export interface InputProgress {
   dispatched: number;

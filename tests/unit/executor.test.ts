@@ -180,6 +180,31 @@ test('a paused command times out 120 s after it first waits at the head', async 
   });
 });
 
+test('a pause stops the deadline of a running command and ends it after 120 s', async (context) => {
+  const executor = new SpaceExecutor({ gate: checkOwner });
+  const command = executor.enqueue({ agent: owner, deadlineMs: 10_000, run: () => new Promise(() => undefined) });
+  const settled = observeSettlement(command);
+  await nextTurn();
+  await advanceClock(context, 9_000);
+  for (const pauseMs of [100_000, 119_999]) {
+    executor.setPaused(true);
+    await advanceClock(context, pauseMs);
+    executor.setPaused(false);
+  }
+  await advanceClock(context, 999);
+  assert.equal(settled(), false);
+  await advanceClock(context, 1);
+  await assert.rejects(command, { code: 'TIMEOUT' });
+
+  const paused = executor.enqueue({ agent: owner, deadlineMs: 10_000, run: () => new Promise(() => undefined) });
+  void paused.catch(() => undefined);
+  await nextTurn();
+  executor.setPaused(true);
+  await advanceClock(context, 120_000);
+  await assert.rejects(paused, { code: 'AGENT_PAUSED_TIMEOUT', message: 'The human paused the agent and did not resume within 120000 ms.' });
+  assert.equal(executor.pauses, 3);
+});
+
 test('cancelQueued rejects every waiting command with the supplied error', async () => {
   const executor = new SpaceExecutor({ gate: checkOwner });
   const active = Promise.withResolvers<string>();
