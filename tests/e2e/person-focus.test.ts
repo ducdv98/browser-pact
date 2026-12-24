@@ -19,6 +19,33 @@ const desktop = process.env.E2E_HEADLESS !== '1' && (platform === 'x11' || platf
 const letterCount = (page: { evaluate<T>(expression: string): Promise<T> }) =>
   page.evaluate<number>('document.querySelector("textarea").value.length');
 
+/** Looks until it is so, for a second. Tells whether it became so. */
+async function soon(check: () => Promise<boolean>) {
+  for (const end = performance.now() + 1_000; !await check();) {
+    if (performance.now() > end) return false;
+    await delay(20);
+  }
+  return true;
+}
+
+/**
+ * The Person goes to a window. On a busy machine Chrome can still report the focus of a moment ago, and the
+ * shortcut that changes windows can act late, so only a letter that arrives shows that they are there.
+ */
+async function settle(page: { evaluate<T>(expression: string): Promise<T> }, there: () => Promise<boolean>, go: () => Promise<unknown>) {
+  await waitFor(async () => {
+    if (!await there()) {
+      await go();
+      // A second shortcut would lead away again, so the first gets its time.
+      if (!await soon(there)) return false;
+    }
+    const before = await letterCount(page);
+    // Mutter drops keys of a keyboard that was only just plugged in.
+    await typeLetter();
+    return await soon(async () => await letterCount(page) > before || !await there()) && await there() && await letterCount(page) > before;
+  }, Boolean, 'A letter should arrive in the window that the Person went to');
+}
+
 /** The page of the Person, and what they type in it through the display server. */
 function typist(page: { evaluate<T>(expression: string): Promise<T> }) {
   let sent = 0;
@@ -31,13 +58,8 @@ function typist(page: { evaluate<T>(expression: string): Promise<T> }) {
     }
   };
   return {
-    /** Mutter drops keys of a keyboard that was only just plugged in. */
-    async ready() {
-      await waitFor(async () => {
-        await typeLetter();
-        await delay(200);
-        return arrived();
-      }, (count) => count > 0, 'The first letter should arrive');
+    /** From here on, letters count. */
+    async start() {
       sent = await arrived();
     },
     lost: async () => sent - await arrived(),
@@ -64,9 +86,11 @@ async function ownWindow(harness: Harness) {
   const windowId = await harness.person.extension.evaluate<number>(
     'chrome.tabs.query({}).then((tabs) => tabs.find(({ url }) => url.endsWith("/notes.html")).windowId)');
   await own.command('Page.bringToFront');
-  await focusWindow(harness, windowId);
   await own.evaluate('document.querySelector("textarea").focus()');
-  return { own, windowId };
+  /** The Person goes to this window, and a letter arrives there. */
+  const goTo = () => settle(own, async () => (await harness.person.window(windowId)).focused, () => focusWindow(harness, windowId));
+  await goTo();
+  return { own, windowId, goTo };
 }
 
 const hasFocus = (harness: Harness, windowId: number) =>
@@ -145,7 +169,7 @@ test('a Person who types in another window of the browser gets the focus back af
     }
     const { own, windowId } = await ownWindow(harness);
     const person = typist(own);
-    await person.ready();
+    await person.start();
     await person.allArrive('Before the Agent works');
     const space = await agentWork(harness, async (name, action) => {
       await person.during(action);
@@ -186,9 +210,9 @@ test('a Person who goes to another program while the Agent clicks steadily types
   if (!desktop) return;
   await withHarness({}, async (harness) => {
     const editor = await otherProgram(t, `${harness.urls.main}/notes.html`);
-    const { own, windowId } = await ownWindow(harness);
+    const { own, windowId, goTo } = await ownWindow(harness);
     const person = typist(own);
-    await person.ready();
+    await person.start();
     const { agent } = await steadyAgent(harness);
     await agent.clicks(3);
     let before = 0;
@@ -200,10 +224,8 @@ test('a Person who goes to another program while the Agent clicks steadily types
     await person.during(agent.clicks(8));
     await agent.stop();
     // Keys arrive in order. So once a letter typed in the own window is there, no earlier one is still on its way.
-    await focusWindow(harness, windowId);
-    await own.evaluate('document.querySelector("textarea").focus()');
-    await typeLetter();
-    assert.equal(await waitFor(() => letterCount(own), (count) => count > before, 'A letter in the own window should arrive'), before + 1);
+    await goTo();
+    assert.equal(await letterCount(own), before + 1);
   });
 });
 
@@ -212,7 +234,7 @@ test('a Person who types in another program while the Agent works loses no lette
   await withHarness({}, async (harness) => {
     const editor = await otherProgram(t, `${harness.urls.main}/notes.html`);
     const person = typist(editor);
-    await person.ready();
+    await person.start();
     await person.allArrive('Before the Agent works');
     await agentWork(harness, (_name, action) => person.during(action));
     await delay(300);
@@ -238,24 +260,13 @@ async function otherProgram(t: TestContext, url: string) {
   });
   const page = await browser.open(url);
   await page.command('Page.bringToFront');
-  await waitFor(async () => {
-    if (await page.evaluate('document.hasFocus()')) return true;
-    if (platform === 'wayland') await switchWaylandWindow();
-    await delay(300);
-    return page.evaluate('document.hasFocus()');
-  }, Boolean, 'The other program should have the focus');
   await page.evaluate('document.querySelector("textarea").focus()');
+  // A new window gets the focus by itself, but not at once.
+  await soon(() => page.evaluate<boolean>('document.hasFocus()'));
+  await goToProgram(page);
   return page;
 }
 
-/** The Person goes back to a program that is already open. Only a letter that arrives shows that they are there. */
-async function goToProgram(page: Awaited<ReturnType<typeof otherProgram>>) {
-  const before = await letterCount(page);
-  await waitFor(async () => {
-    if (platform === 'wayland') await switchWaylandWindow();
-    else await page.command('Page.bringToFront');
-    await typeLetter();
-    await delay(100);
-    return letterCount(page);
-  }, (count) => count > before, 'The Person should be in the other program');
-}
+/** The Person goes to a program that is already open. */
+const goToProgram = (page: Awaited<ReturnType<ChromePipe['open']>>) =>
+  settle(page, () => page.evaluate<boolean>('document.hasFocus()'), () => platform === 'wayland' ? switchWaylandWindow() : page.command('Page.bringToFront'));

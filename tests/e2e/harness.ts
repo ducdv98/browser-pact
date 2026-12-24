@@ -298,7 +298,8 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
       const agent = new Client({ name: 'browser-pact-e2e', version: '0.0.0' });
       const transport = new StdioClientTransport({ ...mcpServer, cwd: directory, stderr: 'inherit' });
       clients.push(agent);
-      await agent.connect(transport, { timeout: 10_000 });
+      // On a busy machine a new process can take as long to start as the browser.
+      await agent.connect(transport, { timeout: startTimeout });
       if (!transport.pid) throw new Error('Agent exited during setup');
       agentPids.push(transport.pid);
     }
