@@ -1,6 +1,6 @@
 /** Runs Claude Code once without interaction, with only the browser-pact tools, inside fixed limits. */
 import { execFile, spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -101,13 +101,29 @@ function signalIfPresent(id: number, signal: NodeJS.Signals) {
   }
 }
 
-/** Whether a process inherited the Agent's environment, which names its folder. Only Linux shows this. */
+/** Whether a process inherited the Agent's environment, which names its folder. macOS hides this for its own programs. */
 function inherited(pid: number, directory: string) {
   try {
     return process.platform === 'linux' && readFileSync(`/proc/${pid}/environ`, 'utf8').includes(`=${directory}/`);
   } catch {
     return false; // It has ended, or belongs to another user.
   }
+}
+
+/** On macOS, the processes that work in the Agent's folder, as each one does that it starts and that does not leave it. */
+async function workingIn(directory: string) {
+  if (process.platform !== 'darwin') return new Set<number>();
+  // lsof also fails when it could not look at every process, and has printed the others.
+  const { stdout } = await promisify(execFile)('/usr/sbin/lsof', ['-w', '-a', '-u', String(process.getuid!()), '-d', 'cwd', '-F', 'pn'],
+    { timeout: 5_000, maxBuffer: 16 * 1024 * 1024 }).catch((error: { stdout?: string }) => ({ stdout: error.stdout ?? '' }));
+  const folder = `${realpathSync(directory)}/`;
+  const found = new Set<number>();
+  let pid = 0;
+  for (const line of stdout.split('\n')) {
+    if (line.startsWith('p')) pid = Number(line.slice(1));
+    else if (line.startsWith('n') && `${line.slice(1)}/`.startsWith(folder)) found.add(pid);
+  }
+  return found;
 }
 
 /**
@@ -117,10 +133,10 @@ function inherited(pid: number, directory: string) {
 function watchFamily(agent: number | undefined, directory: string) {
   const seen = new Map<number, string>();
   async function look() {
-    const all = await processes();
+    const [all, inFolder] = await Promise.all([processes(), workingIn(directory)]);
     const alive = new Set(all.filter(({ pid, group, command }) =>
       pid === agent || group === agent || command.includes(`${directory}/`) ||
-      seen.get(pid) === command || inherited(pid, directory)).map(({ pid }) => pid));
+      seen.get(pid) === command || inFolder.has(pid) || inherited(pid, directory)).map(({ pid }) => pid));
     for (let size = 0; size !== alive.size;) {
       size = alive.size;
       for (const { pid, parent } of all) if (alive.has(parent)) alive.add(pid);
