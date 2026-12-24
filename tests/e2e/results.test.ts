@@ -67,6 +67,45 @@ test('action receipts show only relevant redacted requests, navigation, modals, 
   });
 });
 
+test('waitForText waits for visible text that the action brings, also where the same text was before', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, call, action } = await openPage(harness, 'Text of an action', `${harness.urls.main}/results.html`);
+    const onClick = (code: string) => page.evaluate(`void (document.querySelector('#noop').onclick = () => { ${code} })`);
+    const appears = (text: string) => action('click', { target: '#noop', waitForText: text });
+    const missing = async (text: string) => assert.match(
+      expectToolError(await call('click', { target: '#noop', waitForText: text, waitTimeoutMs: 300 }), 'TIMEOUT'), /The action ran/);
+
+    await onClick(`const line = document.querySelector('#existing'); line.textContent = '';
+      setTimeout(() => { line.textContent = 'Already saved'; }, 400);`);
+    await appears('Already saved');
+    // Gone and back before anybody could ask for it.
+    await onClick(`const line = document.querySelector('#existing'); line.hidden = true;
+      setTimeout(() => { line.hidden = false; }, 20);`);
+    await appears('Already saved');
+    await onClick('document.querySelector("#existing").title = "changed"');
+    await missing('Already saved');
+
+    await onClick('document.querySelector("main").insertAdjacentHTML("beforeend", "<p hidden>Payment taken</p><script>/* Payment taken */</script>")');
+    await missing('Payment taken');
+    await onClick('document.querySelector("p[hidden]").hidden = false');
+    await appears('Payment taken');
+    await action('click', { target: '#modal', waitForText: 'Review this order' });
+    await action('click', { target: 'text="Return to orders"' });
+
+    await onClick(`const host = document.createElement('div'); host.attachShadow({ mode: 'open' }).innerHTML = '<p>In a <b>shadow</b></p>'; document.body.append(host);`);
+    await appears('In a shadow');
+    await onClick(`const frame = document.createElement('iframe'); frame.srcdoc = '<p>In a frame</p>'; document.body.append(frame);`);
+    await appears('In a frame');
+
+    // A new page has none of the old text.
+    await page.evaluate('fetch("/input-next.html").then((page) => page.text()).then((html) => { document.querySelector("#existing").textContent = new DOMParser().parseFromString(html, "text/html").querySelector("h1").textContent; })');
+    const heading = await page.evaluate<string>('document.querySelector("#existing").textContent');
+    assert.ok(heading);
+    const { navigated } = await action<{ navigated: boolean }>('click', { target: '#finish', waitForText: heading });
+    assert.equal(navigated, true);
+  });
+});
+
 test('a receipt waits for a page that reacts, and what opens later is told with the next result', async () => {
   await withHarness({}, async (harness) => {
     const { page, tabId, call, reply, action, readSpace } = await openPage(harness, 'Late reactions', `${harness.urls.main}/results.html`);

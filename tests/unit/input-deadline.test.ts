@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 // @ts-ignore Input deadline accounting is added by a later ticket.
 import { askTimeoutMs, createInputDeadline, inputOutcome, permitHasTime } from '../../shared/input-deadline.ts';
+import { ProtocolFailure } from '../../shared/protocol-error.ts';
+import type { ErrorCode, InputStep, JsonObject } from '../../shared/protocol.ts';
+import type { BrokerClient } from '../../mcp/broker-client.ts';
+import { Engine } from '../../mcp/engine.ts';
+import { ToolCall } from '../../mcp/tool-call.ts';
 
 test('the timer and dispatch share the expired state', () => {
   let now = 1_000;
@@ -59,4 +64,52 @@ test('an unanswered request is asked again for about 3 s and never waits past th
   assert.equal(askTimeoutMs(400, 400, 150), 150);
   assert.equal(askTimeoutMs(0, 900, 0), 0);
   assert.equal(askTimeoutMs(0, 900, -5), 0);
+});
+
+const key = (type: string): InputStep => ({ method: 'Input.dispatchKeyEvent', params: { type, key: 'a' } });
+const mouse = (type: string): InputStep => ({ method: 'Input.dispatchMouseEvent', params: { type, x: 1, y: 1 } });
+const click = [mouse('mouseMoved'), mouse('mousePressed'), mouse('mouseReleased')];
+
+/** A call whose bursts sent this many of their steps before it failed. */
+async function failedCall(code: ErrorCode, bursts: [InputStep[], number][], data: JsonObject = {}) {
+  const call = new ToolCall();
+  for (const [steps, dispatched] of bursts) call.input(steps, Promise.resolve()).dispatched = dispatched;
+  const message = code === 'TIMEOUT' ? 'Late. Nothing was dispatched. It is safe to retry.' : 'Chrome dropped the input.';
+  const error = await call.corrected(new ProtocolFailure({ code, message, data: { dispatched: bursts.at(-1)![1], ...data } }));
+  assert.ok(error instanceof ProtocolFailure);
+  return error;
+}
+
+test('a timeout after an earlier burst of the same call does not promise that nothing was sent', async () => {
+  const alone = await failedCall('TIMEOUT', [[click, 0]]);
+  assert.equal(alone.code, 'TIMEOUT');
+  assert.match(alone.message, /safe to retry/);
+  // The pointer moves again with the next try.
+  assert.equal((await failedCall('TIMEOUT', [[click, 1], [click, 0]])).code, 'TIMEOUT');
+  const later = await failedCall('TIMEOUT', [[click, 3], [[key('keyDown'), key('keyUp')], 0]]);
+  assert.equal(later.code, 'INPUT_INTERRUPTED');
+  assert.match(later.message, /1 of 1 clicks, 0 of 1 keys\. Check the page/);
+  assert.doesNotMatch(later.message, /safe to retry|Nothing was dispatched/);
+});
+
+test('blocked input is safe to retry only if nothing but pointer moves went out before it', async () => {
+  const typing = [key('keyDown'), key('keyUp')];
+  for (const [bursts, retry] of [
+    [[[click, 2]], true], [[[typing, 1]], true], [[[click, 3], [typing, 1]], false], [[[[...typing, ...typing], 3]], false],
+  ] as [[InputStep[], number][], boolean][]) {
+    const { code, message } = await failedCall('INPUT_BLOCKED', bursts);
+    assert.equal(code, 'INPUT_BLOCKED');
+    assert.match(message, /hand off/i);
+    assert.equal(/check the page before retrying/.test(message), !retry, JSON.stringify(bursts));
+  }
+});
+
+test('input that nobody answered for is not reported as a timeout, which would be safe to retry', async () => {
+  const lost = new ProtocolFailure({ code: 'TIMEOUT', message: 'The Broker did not reply before the deadline.', data: { noReply: true } });
+  const engine = new Engine({ on() { /* no events */ }, request: () => Promise.reject(lost) } as unknown as BrokerClient);
+  await assert.rejects(engine.inputBatch(1, click), (error: ProtocolFailure) => {
+    assert.equal(error.code, 'INPUT_INTERRUPTED');
+    assert.match(error.message, /Check the page before you retry/);
+    return true;
+  });
 });

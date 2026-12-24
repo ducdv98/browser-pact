@@ -1,3 +1,4 @@
+import { inputBlockedMessage } from '../shared/input-blocked.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 import type { ErrorCode, InputStep } from '../shared/protocol.ts';
 
@@ -50,6 +51,25 @@ export class ToolCall {
     const input: SentInput = { steps, dispatched: 0, done };
     this.sent.push(input);
     return input;
+  }
+
+  /** Whether more than pointer moves went out. With `blocked`, apart from the last step, which Chrome held back. */
+  private sentInput(blocked = false) {
+    return this.sent.some(({ steps, dispatched }, index) => {
+      const last = blocked && index === this.sent.length - 1 ? 1 : 0;
+      return steps.slice(0, Math.max(0, dispatched - last)).some((step) => !isPointerMove(step));
+    });
+  }
+
+  /** Corrects an error that knows only of the last input of the call: whether a retry is safe depends on all of it. */
+  async corrected(error: unknown): Promise<unknown> {
+    if (!(error instanceof ProtocolFailure) || this.acted) return error;
+    if (error.code === 'INPUT_BLOCKED') {
+      return new ProtocolFailure({ code: error.code, message: inputBlockedMessage(this.sentInput(true)), data: error.data });
+    }
+    if (error.code !== 'TIMEOUT' || !this.sentInput()) return error;
+    const message = error.data?.dispatched === 0 ? 'The rest of the input did not go out in time.' : error.message;
+    return this.told(new ProtocolFailure({ code: 'INPUT_INTERRUPTED', message, data: error.data }));
   }
 
   /** The error for the Agent, with what the page has already got. */

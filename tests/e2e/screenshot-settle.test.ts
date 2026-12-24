@@ -134,6 +134,26 @@ test('screenshot waits for what the page cannot be asked about and for running a
   });
 });
 
+test('a full-page image has the whole document, with what lies outside the body', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, reply } = await openPage(harness, 'Whole document', `${harness.urls.main}/waits.html`);
+    await page.evaluate(`void (() => {
+      document.body.style.margin = '40px 0';
+      const corner = document.createElement('div');
+      corner.style.cssText = 'position:absolute;left:1900px;top:2000px;width:100px;height:100px;background:rgb(1, 200, 3)';
+      document.documentElement.append(corner);
+    })()`);
+    const answer = await reply('screenshot', { format: 'png', fullPage: true });
+    const { bytes, mimeType } = imageBlock(answer);
+    assert.deepEqual(pngSize(bytes), { width: 2000, height: 2100 });
+    assert.deepEqual(screenshotMeta(answer).contentSize, { width: 2000, height: 2100 });
+    assert.deepEqual(await imagePixels(harness, bytes, mimeType, [[1990, 2090]]), [[1, 200, 3, 255]]);
+
+    await page.evaluate('void document.documentElement.lastElementChild.remove()');
+    assert.equal(pngSize(imageBlock(await reply('screenshot', { format: 'png', fullPage: true })).bytes).height, 1680);
+  });
+});
+
 test('capture excludes the Dock for one image, supports clips and full pages, and honors file options', async () => {
   await withHarness({}, async (harness) => {
     const { page, call, reply } = await openPage(harness, 'Screenshot modes', `${harness.urls.main}/waits.html`);

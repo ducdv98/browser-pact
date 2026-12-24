@@ -199,25 +199,40 @@ export function openModal(): Modal | null {
   return { name, buttons };
 }
 
-/** How often a text occurs in the document, its open shadow roots and same-origin iframes. */
+/** How often a text can be seen in the document, its open shadow roots and same-origin iframes. */
 export function countText(needle: string) {
   const collapse = (value: string) => value.replace(/\s+/g, ' ');
-  const count = (root: Document | ShadowRoot, depth: number): number => {
+  const wanted = collapse(needle);
+  const count = (root: Element | ShadowRoot | null, depth: number): number => {
     let total = 0;
-    const body = root instanceof Document ? root.body : root;
-    const content = collapse((body as HTMLElement | ShadowRoot & { innerText?: string })?.textContent ?? '');
-    for (let at = content.indexOf(needle); at >= 0; at = content.indexOf(needle, at + 1)) total += 1;
-    if (depth < 5) {
-      for (const element of root.querySelectorAll('*')) {
-        if (element.shadowRoot) total += count(element.shadowRoot, depth + 1);
-        if (element instanceof HTMLIFrameElement) {
-          try { if (element.contentDocument) total += count(element.contentDocument, depth + 1); } catch { /* cross-site */ }
+    let content = '';
+    const read = (parent: Element | ShadowRoot) => {
+      let shown: boolean | undefined;
+      for (const child of parent.childNodes) {
+        if (child.nodeType === Node.TEXT_NODE) {
+          const { data } = child as Text;
+          shown ??= !data.trim() || parent.nodeType !== Node.ELEMENT_NODE ? undefined : getComputedStyle(parent as Element).visibility === 'visible';
+          if (shown !== false) content += data;
+        } else if (child.nodeType === Node.ELEMENT_NODE) {
+          const element = child as Element;
+          // An element with `display: contents` has no box, but what is in it can be seen.
+          if (!element.checkVisibility() && getComputedStyle(element).display !== 'contents') continue;
+          read(element);
+          if (depth === 5) continue;
+          if (element.shadowRoot) total += count(element.shadowRoot, depth + 1);
+          if (element.localName === 'iframe') {
+            // Null for a cross-site frame.
+            total += count((element as HTMLIFrameElement).contentDocument?.body ?? null, depth + 1);
+          }
         }
       }
-    }
+    };
+    if (root) read(root);
+    content = collapse(content);
+    for (let at = content.indexOf(wanted); at >= 0; at = content.indexOf(wanted, at + 1)) total += 1;
     return total;
   };
-  return count(document, 0);
+  return count(document.body, 0);
 }
 
 export interface Toggles { checked?: boolean; pressed?: boolean; expanded?: boolean; selected?: boolean }
