@@ -16,9 +16,13 @@
 - [x] The test in `take-over` needs one click, not many, and does not fail in 30 runs in a row
 - [x] The Technical specification describes the behaviour
 
-**Final runs:** on 9c5b6e4 all 45 end-to-end files passed once, with `acceptance` and `take-over`, and all 733 unit tests. `dock-click` was run 43 times there, three files at a time: 39 passed, 37 of them in a row at a load of about 13 to 22 on four cores; 2 lost a click in a drag in a frame (see "Left as it is"); 2 did not start, because runs ended by hand still held their port. So 40 in a row were not reached. After the merge of ticket 33, on e23ad7a: `dock-click`, `take-over`, `person-focus` and all 735 unit tests passed once. Not run: hosted CI, macOS, a real mouse. The changes after 6b9ef2e have had no independent review.
+**Final runs:** after the merge of tickets 27, 29, 33, 34 and 36, on 730a7be: "one click works on the Dock while the Agent drags" and "... drags in a frame" passed 40 of 40 times each, three at a time beside three busy loops (load about 10 to 14 on four cores), where a click was lost before. On 2df6fb1, which changes only one test: the whole `dock-click` file passed 10 of 10 times, up to three at a time, then `take-over`, `kept-page`, `pause`, `written-page` and `acceptance` once each, and 727 unit tests without `check-g0`. No port clash came back.
 
-**The open box:** proven for typing, clicks, pointer drags and scrolls, and on a slow page. A press that falls into a running native drag (HTML drag and drop) is still lost, because Chrome itself drops it. A drag waits for a mouse that has just come to the Dock, which makes this rare. A click during a pointer drag in a frame can also be lost, rarely (see "Left as it is"). Whether that is enough to close the ticket is for the lead or the owner.
+On 730a7be the whole file failed in both runs that got that far, before the series was stopped: "a press on the Dock during an action counts once ..." still expected Pause to end the action, but since ticket 29 the action goes on at Resume. The test now expects the whole text after Resume, as the other Dock tests do.
+
+Not run: `check-g0` and the other end-to-end files on this code (all 45 passed on 9c5b6e4), hosted CI, macOS, a real mouse. The changes after 6b9ef2e have had no independent review that is recorded here.
+
+**The open box:** proven for typing, clicks, pointer drags and scrolls, and on a slow page. A press that falls into a running native drag (HTML drag and drop) is still lost, because Chrome itself drops it. A drag waits for a mouse that has just come to the Dock, which makes this rare. The clicks that were lost during pointer drags had two causes, both found in traces and fixed (see "Defects found and fixed on the way"). A page that stands still for more than about 1 s can still lose one (see "Left as it is"). Whether that is enough to close the ticket is for the lead or the owner.
 
 ## Measured
 
