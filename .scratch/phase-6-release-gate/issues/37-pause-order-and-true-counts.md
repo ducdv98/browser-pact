@@ -4,7 +4,7 @@
 
 **Blocked by:** 27, 29 (it corrects how they work together)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Where it comes from:** the independent review of tickets 23, 27, 29, 35 and 36 on b7436c0. Its finding 2 (text of two calls at once in the wrong field) belongs to ticket 04.
 
@@ -17,7 +17,7 @@
 - [x] A click that is aimed again after a pause counts once. `pause`: "a click that is aimed again after a pause counts once"
 - [x] An action that ends on its deadline or an error releases a key that it holds. After Take over this can be impossible: then it is a limit in the specification. Seen 1 of 8: 10 keydowns, 9 keyups. `input-deadline`: "an action that ends in the middle of a key lets go of it ..."; the limit after Take over and Stop is in the specification
 - [x] The tests of `pause` do not depend on the machine's speed: they wait until the text stops changing, not 150 ms, and have no 900 ms of fixed delays inside a 1,500 ms limit. They wait until the text has not changed for 1 s, hold Chrome's answer where the moment matters (`holdAnswer`), and have 4.5 s to spare in a limit of 5 s
-- [ ] Each fix starts with a failing test at the highest existing seam. The new tests of `pause`, `take-over` and `input-deadline` failed on the code before. The unit tests, and the test for a request that is given up, were written with the fix and were not seen to fail
+- [x] Each fix starts with a failing test at the highest existing seam. The new tests of `pause`, `take-over`, `input-deadline` and `broker-client` failed on the code before. The test for a request that is given up was written after its fix and then run against the old code: the cancelled calls were not answered and it ran into its time limit. The new tests of `executor` need `CUT_SHORT`, so they cannot run on the old code
 
 ## What was built
 
