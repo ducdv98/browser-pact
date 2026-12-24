@@ -93,8 +93,11 @@ export class InputGate {
   /** What a burst left held. Raw commands press, move and release in bursts of their own. */
   private readonly held = new WeakMap<SpaceTab, Held & { attachment?: object }>();
 
-  /** The document whose overlay has noted the element that the text is meant for. */
-  private readonly typingFocus = new WeakMap<SpaceTab, Frame['document']>();
+  /**
+   * The document whose overlay has noted the element that a text is meant for, and the action of that text. Another
+   * action can come between a click on a field and its text. There is no document if the overlay did not answer.
+   */
+  private readonly typingFocus = new WeakMap<SpaceTab, { typing?: string; document?: Frame['document'] }>();
 
   constructor(registry: SpaceRegistry, sessions: DebuggerSessions, channel: OverlayChannel) {
     this.registry = registry;
@@ -408,7 +411,9 @@ export class InputGate {
         if (destination.crossOrigin && ((dragging && isPress(step)) || step.method === 'Input.dispatchDragEvent')) await this.refuseCrossSite(command, step.params);
         if (step.focus?.check) {
           const noted = this.typingFocus.get(tab);
-          const check = noted && noted !== frame.document ? { ok: false, same: false, description: 'another document' }
+          const elsewhere = noted && noted.typing !== args.typing ? 'the target of another action'
+            : noted?.document && noted.document !== frame.document ? 'another document' : undefined;
+          const check = elsewhere ? { ok: false, same: false, description: elsewhere }
             : await ask<{ ok: boolean; same?: boolean; description: string }>(frame, { type: 'gate-check' });
           // What could be cleared can take the text too.
           if (progress.dispatched && !(check.same ?? check.ok)) {
@@ -421,7 +426,8 @@ export class InputGate {
         }
         if (step.focus?.resumed) {
           await requireTargets(frame);
-          const check = this.typingFocus.get(tab) === frame.document ? await ask<{ same?: boolean; description: string }>(frame, { type: 'gate-check' }) : undefined;
+          const noted = this.typingFocus.get(tab);
+          const check = noted?.typing === args.typing && noted?.document === frame.document ? await ask<{ same?: boolean; description: string }>(frame, { type: 'gate-check' }) : undefined;
           if (!check?.same) {
             throw failure('ELEMENT_NOT_ACTIONABLE',
               `While the agent was paused the focus moved${check ? ` to ${check.description}` : ''}, so the rest of the input was not sent.`);
@@ -564,7 +570,7 @@ export class InputGate {
           throw this.unconfirmed('the click could not be confirmed', progress);
         }
         if (step.drag === 'pointer') await new Promise((resolve) => setTimeout(resolve, 15));
-        if (step.focus?.mark) await this.noteFocus(tab, ask, deadline, signal);
+        if (step.focus?.mark) await this.noteFocus(tab, args.typing, ask, deadline, signal);
         if (step.params.type === 'keyUp') keysHeld.delete(step.params.code ?? step.params.key);
         progress.confirmed += 1;
         results.push({});
@@ -583,7 +589,7 @@ export class InputGate {
       failureError = error;
       // A step with a check goes to the element that was noted before, whatever has the focus now.
       if (isInputPaused(error) && progress.confirmed && canSendAgain(steps[next]) && !steps[next].focus?.check) {
-        await this.noteFocus(tab, ask, deadline, signal);
+        await this.noteFocus(tab, args.typing, ask, deadline, signal);
       }
     } finally {
       clearTimeout(timer);
@@ -633,12 +639,12 @@ export class InputGate {
   }
 
   /** Notes which element has the focus, so that the rest of the typing goes there or nowhere. */
-  private async noteFocus(tab: SpaceTab, ask: Ask, deadline: InputDeadline, signal: AbortSignal) {
-    this.typingFocus.delete(tab);
+  private async noteFocus(tab: SpaceTab, typing: string | undefined, ask: Ask, deadline: InputDeadline, signal: AbortSignal) {
+    this.typingFocus.set(tab, { typing });
     try {
       const { frame } = await this.route(tab, { method: 'Input.insertText', params: {} }, {}, ask, deadline, signal);
       await ask(frame, { type: 'gate-mark' });
-      this.typingFocus.set(tab, frame.document);
+      this.typingFocus.set(tab, { typing, document: frame.document });
     } catch { /* The next check asks the page itself, and the rest after a pause is not sent. */ }
   }
 

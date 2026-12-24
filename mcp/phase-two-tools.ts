@@ -13,6 +13,7 @@ import { tools } from './tool-schemas.ts';
 import { mergeEmulation } from './emulation.ts';
 import type { Emulation } from './emulation.ts';
 import { buildDragPaths } from '../shared/drag-paths.ts';
+import { randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { checkHostPath } from './evaluation-file.ts';
 import { saveCapture, saveHostFile } from './host-file.ts';
@@ -277,12 +278,14 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
   const labelFor = (label: string | undefined, fallback: string) => clip(label ?? fallback, 60);
 
   async function clickTarget(tabId: number, resolved: Resolved, page: InputDocument | undefined, args: {
-    button: 'left' | 'right' | 'middle'; clickCount: number; humanlike?: boolean; label?: string; mark?: boolean;
+    button: 'left' | 'right' | 'middle'; clickCount: number; humanlike?: boolean; label?: string;
+    /** The action that types into the target after the click. */
+    typing?: string;
   }) {
     const state = engine.tab(tabId);
     const steps = stepsForClick(resolved.point, args.button, args.clickCount, args.humanlike ?? false, state.lastPointer);
-    if (args.mark) steps[steps.length - 1].focus = { mark: true };
-    await engine.inputBatch(tabId, steps, { label: labelFor(args.label, 'Clicking'), documents: [page, resolved.document], aimed: true });
+    if (args.typing) steps[steps.length - 1].focus = { mark: true };
+    await engine.inputBatch(tabId, steps, { label: labelFor(args.label, 'Clicking'), documents: [page, resolved.document], aimed: true, typing: args.typing });
     state.lastPointer = resolved.point;
   }
 
@@ -367,6 +370,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
   handle(definition('browser_type'), async (args) => runAction(args, async (state, reaction, look, page) => {
     let focusTarget: Resolved | undefined;
     let receivedBy: string | undefined;
+    const typing = randomUUID();
     // Once the text is in, the page can turn the field into one that shows it.
     let password = false;
     if (args.target !== undefined) {
@@ -375,7 +379,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
         const found = await engine.resolve(args.tabId, target);
         await readyFor(state, look.done);
         return found;
-      }, (found) => clickTarget(args.tabId, found, page, { button: 'left', clickCount: 1, label: args.label, mark: true }), look);
+      }, (found) => clickTarget(args.tabId, found, page, { button: 'left', clickCount: 1, label: args.label, typing }), look);
       if (focusTarget.objectId) {
         const focus = await engine.callOn<{ password: boolean; focused: boolean; editable: boolean; description: string; same: boolean; activeEditable: boolean; focusable: boolean }>(
           args.tabId, focusTarget.objectId,
@@ -424,7 +428,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     };
     const send = async (aimed: boolean) => {
       if (!steps.length) return;
-      await engine.inputBatch(args.tabId, steps, { label: labelFor(args.label, 'Typing'), deadlineMs: 10_000 + args.text.length * 40, documents: [page, focusTarget?.document], aimed })
+      await engine.inputBatch(args.tabId, steps, { label: labelFor(args.label, 'Typing'), deadlineMs: 10_000 + args.text.length * 40, documents: [page, focusTarget?.document], aimed, typing })
         .catch((error) => {
           if (!focusTarget || !(error instanceof ProtocolFailure) || error.code !== 'PAGE_NAVIGATED') throw error;
           fail('PAGE_NAVIGATED', `The page navigated after the click on ${focusTarget.desc}, so nothing was typed. Take a browser_snapshot to see the page as it is now.`);

@@ -250,7 +250,10 @@ Typecheck also passed in the shared worktree. The shared-worktree unit run faile
 
 ### Follow-up items
 
-- **Capture and Overview (ticket 13).** Reconcile full-page clip sizing with the document content size in the Technical specification. Chrome includes a collapsed top margin in the test page’s document bounds (1621 px), while the existing assertion expects the body height (1600 px). Preserve the established capture dimensions until that discrepancy is resolved. Add the Person-authorized preview entry point for unowned Spaces when wiring the Overview. Check the full emulation lift and reapply sequence across Take over and Give back during capture.
+- **Capture and Overview (ticket 13).** Verdicts from Phase 6 ticket 04, 2026-12-24:
+  - Full-page size: open, now fixed. The image had the size of the body from the top of the document, so it lacked the end of a page whose body has a margin and everything outside the body. It now has the document content size, as the Technical specification says. `screenshot-settle`: "a full-page image has the whole document, with what lies outside the body".
+  - The Person-authorized preview for unowned Spaces: settled before (`Capture.preview` with a temporary session, used by the Overview). This ticket did not test it again.
+  - Emulation across Take over and Give back during a capture: settled before, because a detach waits for the capture. `emulation`: "a capture in flight does not keep device emulation from the Agent or leave it to the Person".
 - **Permit and deadline lifecycle (tickets 04 and 09).** Verdicts from Phase 6 ticket 03, 2026-12-22:
   - Revoke and restore documents that received a request even if their acknowledgement timed out: open, now fixed. `input-deadline`: "a page that answers only after the deadline gets its shield back" and "a permit whose acknowledgement got lost is revoked before the button is let go".
   - Bind cleanup to the original document, burst and debugger attachment: the burst was fixed in Phase 6 ticket 01 (`take-over`: "cleanup after Take over does not open the input gate of the next action"). Document and attachment were open, now fixed. `frame-input-routing`: "a frame claim that nobody takes expires, and a replaced document is not asked"; `iframes`: "keys do not go to a new document in the frame that had the focus". `background-authority`: "cleanup of the input gate never uses a later debugger attachment".
@@ -265,5 +268,8 @@ Typecheck also passed in the shared worktree. The shared-worktree unit run faile
   - Tighten permit event matching: open, now fixed. `human-input-race`: "a Person event that Chrome took before the permit, or of another kind, stays out of the page".
   - A missing revoke report during a button race: open, now fixed. `human-input-race`: "a click is unconfirmed when a Person button raced it and the page does not report back".
   - The cross-site drag rule at the extension's dispatch boundary: open, now fixed. `iframes`: "the extension refuses a drag into or out of a cross-site iframe that reaches it".
-- **Focus and blocked-input judgement (tickets 06 and 08).** Recheck focus before the first text step after clearing, and report interruption if focus moved. Exclude scrollbars and borders from blocked-input judgement, and complete the retry wording across multiple batches.
-- **Action settlement (ticket 10).** Install the action-scoped text watcher so `waitForText` measures new text associated with the action.
+- **Focus and blocked-input judgement (tickets 06 and 08).** Verdicts from Phase 6 ticket 04:
+  - Focus after clearing: open, now fixed. `navigate-input`: "text goes only into the field that was cleared for it"; `pause`: "a pause after the clearing does not make the field with the focus the right one".
+  - Scrollbars and borders: open, now fixed. `input-blocked`: "reports Chrome's HTTP sign-in dialog..." (border) and "a click on a scrollbar is no lost click".
+  - Retry wording across batches: open, now fixed. `input-deadline` (unit): "blocked input is safe to retry only if nothing but pointer moves went out before it" and "a timeout after an earlier burst of the same call does not promise that nothing was sent"; `take-over`: "typing that Chrome held up after the click on its field does not say that nothing was sent".
+- **Action settlement (ticket 10).** The action-scoped text watcher: partly settled before (text that stays was already left out), now complete. `results`: "waitForText waits for visible text that the action brings, also where the same text was before".
