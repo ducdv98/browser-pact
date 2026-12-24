@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expectToolError, waitFor } from './g1-tools.ts';
 import { brokerError, brokerResult, center, openBrokerPage, openPage } from './g2-tools.ts';
-import { extensionWorker } from './g3-tools.ts';
+import { extensionWorker, focusWindow } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 import { dockOn } from './person.ts';
 
@@ -248,6 +248,8 @@ test('a press of the Agent that lands on the Dock, because the Dock moved, does 
   await withHarness({}, async (harness) => {
     const { page, batch, tabId } = await openBrokerPage(harness, 'Moving Dock', `${harness.urls.main}/input.html`);
     const worker = await extensionWorker(harness);
+    // Chrome lays out a page behind another window late or never, and this test counts the changes of its size.
+    await focusWindow(harness, await worker.evaluate<number>(`chrome.tabs.get(${tabId}).then(({ windowId }) => windowId)`));
     const dock = dockOn(page);
     await dock.button('Take over');
     await page.evaluate(`new Promise((resolve) => {

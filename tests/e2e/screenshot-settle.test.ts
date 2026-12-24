@@ -43,10 +43,10 @@ test('screenshot waits for what the page cannot be asked about and for running a
     const black = [0, 0, 0, 255];
 
     /**
-     * Starts a change of `ms` in the page and takes a picture, until the page changed after the picture was asked for and
-     * in time: a busy machine can be too late with either, and then the picture shows nothing about the wait.
+     * Starts a change in the page and takes a picture, until the page changed after the picture was asked for and before
+     * `limitMs`, the longest that a picture surely waits for such a change: a busy machine can be too late with either, and then the picture shows nothing about the wait.
      */
-    const whileChanging = async (start: string, ms: number, x: number, y: number) => {
+    const whileChanging = async (start: string, limitMs: number, x: number, y: number) => {
       for (let attempt = 1; ; attempt += 1) {
         await page.evaluate('void (window.changedAt = null)');
         await delay(300);
@@ -54,7 +54,7 @@ test('screenshot waits for what the page cannot be asked about and for running a
         const askedAt = Date.now();
         const seen = await pixel(x, y);
         const changedAt = (await waitFor(() => page.evaluate<number | null>('changedAt'), (value) => value !== null, 'The page should change'))!;
-        if (changedAt > askedAt && changedAt < askedAt + ms + 15) return seen;
+        if (changedAt > askedAt && changedAt < askedAt + limitMs) return seen;
         assert.ok(attempt < 10, `The page never changed in time; last: ${changedAt - askedAt} ms after the picture was asked for`);
       }
     };
@@ -87,7 +87,7 @@ test('screenshot waits for what the page cannot be asked about and for running a
             ready(inner.attachShadow({ mode: 'open' }));
           }
         })`);
-        assert.deepEqual(await whileChanging('startInner()', ms, 150, 250), black, `${kind}, ${ms} ms`);
+        assert.deepEqual(await whileChanging('startInner()', ms + 15, 150, 250), black, `${kind}, ${ms} ms`);
       }
     }
     await page.evaluate("document.querySelector('#inner').remove()");
@@ -110,7 +110,8 @@ test('screenshot waits for what the page cannot be asked about and for running a
         fade.style.background = '#000';
       };
     })()`);
-    assert.deepEqual(await whileChanging('fadeAgain()', 400, 150, 250), black, 'A fade that has just begun');
+    // It begins and ends with a drawn frame, and a machine without a GPU draws few. A picture waits for one that ends within 500 ms.
+    assert.deepEqual(await whileChanging('fadeAgain()', 500, 150, 250), black, 'A fade that has just begun');
 
     // Neither an endless animation nor a very long one is worth a wait. The same page without them says how fast this machine is.
     const quickest = async () => {
