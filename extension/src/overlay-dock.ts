@@ -3,6 +3,7 @@ import type { DockPosition, DockState } from './dock.ts';
 import type { OverlayRequest } from './overlay-messages.ts';
 import { fromTouch } from './overlay-gate.ts';
 import { pageFocus, restoreFocus } from './page-focus.ts';
+import { listen } from './kept-listeners.ts';
 
 function button(label: string) {
   const element = document.createElement('button');
@@ -47,16 +48,15 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
   /** What each button does, and the one that was clicked since the last release of the mouse. */
   const uses = new WeakMap<Element, () => void>();
   let clicked: Element | undefined;
-  function onClick(control: HTMLElement, use: () => void) {
-    uses.set(control, use);
-    control.addEventListener('click', (event) => {
-      if (!event.isTrusted || isAgentInput(event)) return;
-      if (event.detail && !fromTouch(event)) clicked = control;
-      use();
-    });
-  }
+  listen<MouseEvent>(element, 'click', (event) => {
+    const control = event.target instanceof Element ? event.target.closest('button') : null;
+    const use = control && uses.get(control);
+    if (!use || !event.isTrusted || isAgentInput(event)) return;
+    if (event.detail && !fromTouch(event)) clicked = control;
+    use();
+  });
   // A press must not take the focus off the field the Agent types in: its next key would go to the Dock.
-  element.addEventListener('mousedown', (event) => event.preventDefault());
+  listen(element, 'mousedown', (event) => event.preventDefault());
 
   let view: ReturnType<typeof dockView> | undefined;
   let controlState: DockState['control'] | undefined;
@@ -79,7 +79,7 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
     cameFrom = from;
   }
   // Chrome's own Tab leads here while the Person has control.
-  element.addEventListener('focusin', ({ relatedTarget }) => {
+  listen<FocusEvent>(element, 'focusin', ({ relatedTarget }) => {
     if (!(relatedTarget instanceof Node && element.contains(relatedTarget))) {
       cameFrom = relatedTarget instanceof Element ? relatedTarget : null;
     }
@@ -141,13 +141,13 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
     updateVisibility();
   }
 
-  onClick(tab, () => {
+  uses.set(tab, () => {
     position = { ...position, tucked: null };
     place();
     save();
   });
 
-  grip.addEventListener('pointerdown', (event) => {
+  listen<PointerEvent>(grip, 'pointerdown', (event) => {
     if (!event.isTrusted || inputArmed() || isAgentInput(event) || !event.isPrimary || event.button !== 0) return;
     const rect = element.getBoundingClientRect();
     drag = { id: event.pointerId, offsetX: event.clientX - rect.left, offsetY: event.clientY - rect.top, original: position, moved: false };
@@ -163,7 +163,7 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
   }
 
   // Follow the active pointer across the viewport even when Chrome drops capture.
-  window.addEventListener('pointermove', (event) => {
+  listen<PointerEvent>(window, 'pointermove', (event) => {
     if (!event.isTrusted || inputArmed() || isAgentInput(event) || event.pointerId !== drag?.id) return;
     if (!(event.buttons & 1)) {
       cancelDrag();
@@ -178,8 +178,8 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
       tucked: null,
     };
     place();
-  }, true);
-  window.addEventListener('pointerup', (event) => {
+  }, { capture: true });
+  listen<PointerEvent>(window, 'pointerup', (event) => {
     if (!event.isTrusted || inputArmed() || isAgentInput(event) || event.pointerId !== drag?.id) return;
     event.stopImmediatePropagation();
     event.preventDefault();
@@ -193,11 +193,11 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
     }
     place();
     save();
-  }, true);
-  window.addEventListener('pointercancel', (event) => {
+  }, { capture: true });
+  listen<PointerEvent>(window, 'pointercancel', (event) => {
     if (event.isTrusted && !inputArmed() && !isAgentInput(event) && event.pointerId === drag?.id) cancelDrag();
-  }, true);
-  window.addEventListener('blur', cancelDrag);
+  }, { capture: true });
+  listen(window, 'blur', cancelDrag);
 
   return {
     element,
@@ -260,7 +260,7 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
       if (buttonsChanged) {
         controls.replaceChildren(...next.buttons.map((action) => {
           const control = button(action);
-          onClick(control, () => send({ type: 'action', action }));
+          uses.set(control, () => send({ type: 'action', action }));
           return control;
         }));
       }

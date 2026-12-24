@@ -122,7 +122,8 @@ test('clicks land where they are aimed in scaled, rotated and skewed iframes', a
       }
     }`);
     const { frames } = await waitFor(() => action<{ frames: { name: string; url: string; frameId: string }[] }>('frames'),
-      ({ frames }) => frames.length === 4, 'The frames should load');
+      ({ frames }) => frames.length === 4 && ['same', 'cross', 'inner'].every((name) => frames.some(({ url }) => url.includes(`name=${name}`))),
+      'The frames should load');
     const frameId = (part: string) => frames.find(({ url }) => url.includes(part))!.frameId;
     for (const [name, other, styles] of [
       ['same', 'cross', ['transform: scale(.6)', 'transform: rotate(25deg)', 'transform: skewX(20deg) rotate(-15deg)', 'rotate: 90deg; scale: .7 .9', 'zoom: .8']],
