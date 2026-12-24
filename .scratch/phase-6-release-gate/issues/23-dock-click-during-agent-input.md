@@ -16,9 +16,9 @@
 - [x] The test in `take-over` needs one click, not many, and does not fail in 30 runs in a row
 - [x] The Technical specification describes the behaviour
 
-**Final run on 6464e0a:** 44 of 45 end-to-end files (see "Left as it is" for the one failure), all 729 unit tests, the `take-over` test with one click 30 of 30, three files at a time. Not run: hosted CI, macOS, a real mouse. Nobody but the author has read the changes after bb8493e.
+**Final runs:** on 9c5b6e4 all 45 end-to-end files passed once, with `acceptance` and `take-over`, and all 733 unit tests. `dock-click` was run 43 times there, three files at a time: 39 passed, 37 of them in a row at a load of about 13 to 22 on four cores; 2 lost a click in a drag in a frame (see "Left as it is"); 2 did not start, because runs ended by hand still held their port. So 40 in a row were not reached. After the merge of ticket 33, on e23ad7a: `dock-click`, `take-over`, `person-focus` and all 735 unit tests passed once. Not run: hosted CI, macOS, a real mouse. The changes after 6b9ef2e have had no independent review.
 
-**The open box:** proven for typing, clicks, pointer drags and scrolls, and on a slow page. A press that falls into a running native drag (HTML drag and drop) is still lost, because Chrome itself drops it. A drag waits for a mouse that has just come to the Dock, which makes this rare. Whether that is enough to close the ticket is for the lead or the owner.
+**The open box:** proven for typing, clicks, pointer drags and scrolls, and on a slow page. A press that falls into a running native drag (HTML drag and drop) is still lost, because Chrome itself drops it. A drag waits for a mouse that has just come to the Dock, which makes this rare. A click during a pointer drag in a frame can also be lost, rarely (see "Left as it is"). Whether that is enough to close the ticket is for the lead or the owner.
 
 ## Measured
 
@@ -62,7 +62,7 @@ An independent review found that in a pointer action the open gate had only the 
 
 What the overlay sees with the gate closed: nothing. A fast click without a move before it works if the mouse was seen on the Dock before, also before the action began, and also after the Agent used its pointer (`dock-click`: "a mouse that rests on the Dock presses it without a new move ..."). The hold counts against the deadline of the burst; the Agent gets the same results as before.
 
-**The hole.** A second review found that a page which asks on its own time what is under the pointer (a list sorted by dragging) got the overlay between two steps: 13 of 40 such drags went wrong. The blocker now has a hole of 4 by 4 px at the Agent's pointer. There, only the listeners keep the Person's input off the page. A page that looks at another place than the pointer still finds the overlay between two steps.
+**The hole.** A second review found that a page which asks on its own time what is under the pointer (a list sorted by dragging) got the overlay between two steps: 13 of 40 such drags went wrong. The same probe again, 40 drags each with a list that looks every 50 ms: before the hole 32 did not get the item to the end, and in 9 of them it did not move at all; without this ticket 12, all one place short; with the hole 4, all one place short, and 5 of 20 in a later run. One place short means that the timer did not fall between the last move and the release. With the hole, no look found the overlay. The blocker now has a hole of 4 by 4 px at the Agent's pointer. There, only the listeners keep the Person's input off the page. A page that looks at another place than the pointer still finds the overlay between two steps.
 
 **Following the mouse.** Chrome drops moves at a closed gate, and a mouse that has stopped sends no more. Traces of failing runs of `dock-click` showed it: the last move that the overlay saw was still on its way (944,671; the button is at 1018,725), the rest fell between two openings, and the click was lost. So an opening now lasts while the Person's mouse is moving, for 1 s at most in a burst.
 
@@ -94,7 +94,7 @@ What the overlay sees with the gate closed: nothing. A fast click without a move
 
 ## Cost
 
-Median of 8 actions in ms, now and before this ticket, on the same machine: drag 797 and 933, native drag 380 and 521, click 351 and 451, humanlike click 743 and 908. With a cross-site frame: 1191 and 1383, 600 and 782, 436 and 550, 1060 and 1018. The load differed between the two runs, so this shows only that the actions did not become much slower.
+Median of 8 actions in ms, now and before this ticket, on the same machine: drag 797 and 933, native drag 380 and 521, click 351 and 451, humanlike click 743 and 908. With a cross-site frame: 1191 and 1383, 600 and 782, 436 and 550, 1060 and 1018. The load differed between the two runs, so this shows only that the actions did not become much slower. The second review saw every pair with a cross-site frame slower, also under load. A comparison on a quiet machine is still to be done.
 
 ## Decisions for the owner to review
 
