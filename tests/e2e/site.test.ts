@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { waitFor } from './g1-tools.ts';
 import { withHarness } from './harness.ts';
 import { serveSite } from './site-server.ts';
+import { moveRealMouse } from './wayland-keyboard.ts';
 
 type View = { width: number; height: number; theme: 'light' | 'dark'; reduced?: boolean };
 const phone = { width: 360, height: 740 };
@@ -134,6 +135,8 @@ test('the product site works at both widths, by keyboard, and loads only its own
       assert.deepEqual(await video(), { paused: true, autoplay: false, muted: true, controls: false, currentTime: 0 },
         'The first picture should show the Dock, with nothing over it');
       assert.ok(!requests.some((url) => url.endsWith('.mp4')), 'The video should load only when it is played');
+      // The controls stay while a mouse rests on the video. This Person uses the keyboard only.
+      await moveRealMouse(0, 0);
       await page.evaluate(`document.querySelector('.play').focus()`);
       await page.keys(enter);
       await waitFor(() => page.evaluate<number>(`document.querySelector('video').currentTime`), (time) => time > 0.2, 'The video should play');

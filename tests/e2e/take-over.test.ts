@@ -7,6 +7,19 @@ import { extensionWorker, focusWindow, holdAnswer, spaces } from './g3-tools.ts'
 import { withHarness } from './harness.ts';
 
 import { dockOn } from './person.ts';
+import { moveRealMouse } from './wayland-keyboard.ts';
+
+/**
+ * Stops the Agent in the middle of an action. The real mouse of the display is on the button too, as a Person has only
+ * one: a report from another place in the middle of the click would say that they left the button.
+ */
+async function stop(page: Parameters<typeof dockOn>[0]) {
+  const dock = dockOn(page);
+  const { x, y } = await dock.center(await dock.button('Stop'));
+  const corner = await page.evaluate<{ x: number; y: number }>('({ x: screenX + (outerWidth - innerWidth) / 2, y: screenY + outerHeight - innerHeight })');
+  await moveRealMouse(corner.x + x, corner.y + y);
+  await dock.click('Stop');
+}
 
 /** The shortcut, which takes over or gives back without a click on the page. */
 const toggleControl = (worker: Awaited<ReturnType<typeof extensionWorker>>, tabId: number) => worker.evaluate(
@@ -369,7 +382,7 @@ test('an action that Stop or a closed tab ends after a press says how much input
       const running = batch([mouse('mouseMoved', 2), mouse('mousePressed', 2), mouse('mouseReleased', 2), mouse('mouseMoved', 3, 20_000)], 30_000, 40_000);
       await waitFor(() => page.evaluate('released'), (count) => count === 1, 'The Agent should click');
       if (end === 'close') await harness.person.closeTab(tabId);
-      else await dockOn(page).click('Stop');
+      else await stop(page);
       const reply = await running;
       assert.equal(reply.ok, false);
       if (reply.ok) continue;
@@ -421,7 +434,7 @@ test('a tool that a closed tab or Stop ends says once how much input went out', 
       const answer = await holdAnswer(worker, "params?.type === 'mousePressed'");
       const acting = call(tool, args);
       await answer.held();
-      await dockOn(page).click('Stop');
+      await stop(page);
       assert.match(await sent(acting, /^STOPPED$/), new RegExp(`^Already sent to the page: 0 of 1 ${kind} \\(1 begun, not finished\\)\\. Check the page`));
       await answer.goOn();
     }

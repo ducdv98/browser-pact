@@ -25,11 +25,22 @@ export const switchWaylandWindow = () => press(LEFT_ALT, LEFT_SHIFT, TAB);
 /** One letter for the window with the focus, on X11 too. */
 export const typeLetter = () => press(A);
 
-async function press(...keys: number[]) {
+const press = (...keys: number[]) => send(keys.join(' '));
+
+/**
+ * Moves the real mouse of an X11 display. It starts in the middle of the screen, over the page, and the X server reports
+ * it again when a window comes to the front, also in the middle of a click that a test makes through Chrome. Other
+ * displays of the tests have no mouse of their own.
+ */
+export async function moveRealMouse(x: number, y: number) {
+  if (process.env.E2E_OZONE_PLATFORM === 'x11') await send(`mouse ${Math.round(x)} ${Math.round(y)}`);
+}
+
+async function send(line: string) {
   keyboard ??= plugIn();
   // On a busy machine mutter can stand still for many seconds.
   const signal = AbortSignal.timeout(25_000);
-  const pressed = once(keyboard.stdout, 'data', { signal });
-  keyboard.stdin.write(`${keys.join(' ')}\n`);
-  await pressed;
+  const done = once(keyboard.stdout, 'data', { signal });
+  keyboard.stdin.write(`${line}\n`);
+  await done;
 }

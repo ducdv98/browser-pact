@@ -142,6 +142,8 @@ test('no save follows a link into a protected folder, and no raw command gives a
       expectToolError(await give([plain, folder]), 'BAD_REQUEST');
     }
     assert.deepEqual(await chosen(), []);
+    // Chrome gives a page no folder while other windows cover its own completely. Openbox opens all windows at one place.
+    await page.command('Page.bringToFront');
     await give([plain]);
     await waitFor(chosen, (names) => names.join() === 'plain/below/cart.txt', 'The page should get the files of an ordinary folder');
 
