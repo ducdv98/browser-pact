@@ -1,6 +1,6 @@
 import { checkTypingFocus, describeElement, findFocusedElement } from '../../shared/focus.ts';
 import { CLAIM_KEY } from './overlay-messages.ts';
-import type { Box, GateRequest, HitResult, Permit, PermitReport } from './overlay-messages.ts';
+import type { AgentPoint, Box, GateRequest, HitResult, Permit, PermitReport } from './overlay-messages.ts';
 import { nextPaint } from './next-paint.ts';
 
 const INPUT_NOT_JUDGED = /^(iframe|frame|embed|object|fencedframe|portal)$/;
@@ -20,12 +20,18 @@ const KEY_TYPES = { down: new Set(['keydown', 'keypress']), up: new Set(['keyup'
 const SINGLE_TYPES = new Set(['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'keydown', 'keyup']);
 const DRAG_TYPES = new Set(['dragstart', 'dragenter', 'dragover', 'dragleave', 'drop']);
 const TOLERANCE = 1.5;
+/** From the Agent's pointer to each side of the hole in the blocker. A page can round the place. */
+const HOLE_PX = 2;
+/** Chrome's answer to a key can be under way for this long. */
+const OTHER_KEY_MS = 500;
+/** How long a permit waits for the Agent's key after that of a Person. */
+const KEY_WAIT_MS = 250;
 /** Event times and the clock are rounded, each in its own way. */
 const CLOCK_MS = 0.2;
 const DRAG_MARK = 'application/x-browser-pact-drag';
 
 /** Whether a finger made this pointer, mouse or click event, and not a mouse. */
-function fromTouch(event: MouseEvent) {
+export function fromTouch(event: MouseEvent) {
   if (event instanceof PointerEvent) return event.pointerType === 'touch';
   return (event as MouseEvent & { sourceCapabilities?: { firesTouchEvents: boolean } }).sourceCapabilities?.firesTouchEvents === true;
 }
@@ -35,10 +41,12 @@ function describe(target: EventTarget | null) {
 }
 
 function deepElementAt(x: number, y: number, skip: Element): Element | null {
-  let element = document.elementsFromPoint(x, y).find((candidate) => candidate !== skip) ?? null;
+  // The overlay is over the page now, and a shadow root names it too.
+  const at = (root: DocumentOrShadowRoot) => root.elementsFromPoint(x, y).find((candidate) => candidate !== skip) ?? null;
+  let element = at(document);
   for (let depth = 0; element && depth < 50; depth += 1) {
     const root = element.shadowRoot;
-    const inner = root?.elementsFromPoint(x, y)[0];
+    const inner = root && at(root);
     if (!inner || inner === element) break;
     element = inner;
   }
@@ -67,6 +75,24 @@ function transformOf(element: Element) {
   return matrix;
 }
 
+/** Whether a press there and a move start Chrome's own drag, unless the page prevents it. */
+function startsDrag(target: EventTarget | undefined) {
+  for (let node = target; node instanceof Node; node = node.parentNode ?? (node instanceof ShadowRoot ? node.host : undefined)) {
+    if (!(node instanceof HTMLElement)) continue;
+    const drag = getComputedStyle(node).getPropertyValue('-webkit-user-drag');
+    if (drag === 'element') return true;
+    if (drag === 'auto' && (node instanceof HTMLImageElement || (node instanceof HTMLAnchorElement && node.href))) return true;
+  }
+  return false;
+}
+
+/** Whether the page took this drag event as one that may drop here. */
+function accepted({ defaultPrevented, dataTransfer }: DragEvent) {
+  const { dropEffect = 'none', effectAllowed = 'none' } = dataTransfer ?? {};
+  return defaultPrevented && dropEffect !== 'none'
+    && (effectAllowed === 'all' || effectAllowed === 'uninitialized' || effectAllowed.toLowerCase().includes(dropEffect));
+}
+
 export function createGate(options: {
   host: Element;
   blocker: HTMLElement;
@@ -89,6 +115,13 @@ export function createGate(options: {
   let pressTarget: string | undefined;
   let releaseTarget: string | undefined;
   let humanButtons = 0;
+  /** The Agent's press on something that can be dragged, until a drag starts. */
+  let dragPress: Event | undefined;
+  let humanMoved = false;
+  /** The last place of the Agent's native drag here, until its drop. The Person's mouse can move that drag too. */
+  let dragAt: { event: DragEvent; agent: boolean } | undefined;
+  /** The place of the Agent's last step of a native drag here. */
+  let dragPoint: { x?: number; y?: number } | undefined;
   let agentButtonDown = false;
   let dragSecret: string | undefined;
   let marked: Element | null = null;
@@ -103,6 +136,10 @@ export function createGate(options: {
   function touches(points: { clientX: number; clientY: number }[], active: Permit) {
     return points.every(({ clientX, clientY }) =>
       (active.touches ?? [{ x: active.x, y: active.y }]).some(({ x, y }) => near(clientX, x) && near(clientY, y)));
+  }
+
+  function atDragPoint(event: DragEvent) {
+    return !!dragPoint && near(event.clientX, dragPoint.x) && near(event.clientY, dragPoint.y);
   }
 
   function matches(event: Event, active: Permit) {
@@ -140,11 +177,20 @@ export function createGate(options: {
     return event.type === 'mousedown' || event.type === 'mouseup' || event.type === 'pointerdown' || event.type === 'pointerup';
   }
 
-  function refuse(event: Event) {
-    if (!agentButtonDown || !human(event)) return false;
+  /** Notes what the Person's mouse does while the Agent holds a button, also on the Dock. */
+  function notePerson(event: Event) {
+    if (!agentButtonDown) return;
+    // Chrome forgets a held button when the mouse moves without one, and then starts no drag.
+    if (event instanceof MouseEvent && MOUSE_TYPES.has(event.type)) humanMoved = true;
+    if (!human(event)) return;
     // The page may be too busy to report it when the worker asks.
     if (!humanButtons) options.humanButton();
     humanButtons += 1;
+  }
+
+  function refuse(event: Event) {
+    if (event instanceof KeyboardEvent) otherKeyAt = performance.now();
+    notePerson(event);
     return false;
   }
 
@@ -160,13 +206,15 @@ export function createGate(options: {
   function admits(event: Event): boolean {
     seenSinceArm += 1;
     if (DRAG_TYPES.has(event.type) && event instanceof DragEvent) {
+      if (event.type === 'dragstart') dragPress = undefined;
       const marked = dragSecret !== undefined && Array.from(event.dataTransfer?.types ?? []).includes(DRAG_MARK);
       if (event.type === 'drop') {
         // Only the Agent's own drop, once, carrying this burst's secret.
-        if (marked && event.dataTransfer?.getData(DRAG_MARK) === dragSecret) { dragSecret = undefined; return true; }
+        if (marked && event.dataTransfer?.getData(DRAG_MARK) === dragSecret) { dragSecret = undefined; dragAt = undefined; return true; }
         return false;
       }
       if (event.type === 'dragstart') return agentButtonDown && pressOrigin !== undefined && near(event.clientX, pressOrigin.x) && near(event.clientY, pressOrigin.y);
+      if (marked && event.type !== 'dragleave') dragAt = { event, agent: atDragPoint(event) };
       return marked;
     }
     if (!permit || !inTime(event, permit)) {
@@ -189,8 +237,11 @@ export function createGate(options: {
       taken.add(event.type);
     }
     admitted = true;
+    // The text of the key comes right after it.
+    if (endAwaited) setTimeout(() => endAwaited?.());
     if (event.type === 'mousedown') {
       agentButtonDown = true; pressTarget = describe(event.target);
+      dragPress = startsDrag(event.composedPath()[0]) ? event : undefined;
       pressOrigin = { x: (event as MouseEvent).clientX, y: (event as MouseEvent).clientY };
     }
     if (event.type === 'mouseup') { agentButtonDown = false; releaseTarget = describe(event.target); }
@@ -259,20 +310,69 @@ export function createGate(options: {
 
   function report(): PermitReport {
     const current = permit;
+    const canDrag = !!dragPress && !dragPress.defaultPrevented;
     const judged = !!current && (current.kind === 'mouse' && current.press === 'down' ? true : current.kind === 'key');
     return {
       saw, seenSinceArm, refusedLate: refusedLate && !admitted, clicked, pressTarget, releaseTarget, humanButtons, lateOverlay,
+      canDrag, dragSpoiled: humanMoved && canDrag, dropMissing: !!dragAt && (!dragAt.agent || dragAt.event.type === 'dragenter' || accepted(dragAt.event)),
       judged: judged && !!current,
     };
   }
 
+  /** When a key that is not the Agent's was seen last. */
+  let otherKeyAt = -Infinity;
+  /** Ends a permit whose key has not come yet. */
+  let endAwaited: (() => void) | undefined;
+
+  /**
+   * Chrome takes its answer to a Person's key for the answer to the Agent's when both are under way. Then the worker ends
+   * the permit before the page has got the Agent's key, which would be lost. So the permit first waits for that key.
+   */
+  function awaitKey(end: () => void) {
+    if (permit?.kind !== 'key' || admitted || refusedLate || performance.now() - otherKeyAt > OTHER_KEY_MS) { end(); return; }
+    const timer = setTimeout(() => endAwaited?.(), KEY_WAIT_MS);
+    endAwaited = () => { clearTimeout(timer); endAwaited = undefined; end(); };
+  }
+
+  /** The last places of the Agent's pointer in this document, the newest first. */
+  let places: { x: number; y: number }[] = [];
+  /**
+   * Whether a mouse event of an action is at one of them. A busy page can handle a move of the Agent when its permit has
+   * ended. The Shield refuses that move, but it is not the Person's mouse.
+   */
+  function atAgentPlace(event: Event) {
+    return armed && event instanceof MouseEvent && places.some(({ x, y }) => near(event.clientX, x) && near(event.clientY, y));
+  }
+
+  /** Where the Agent's pointer is, in the top document. */
+  let agentPoint: AgentPoint | undefined;
+
+  /**
+   * A blocker that is up takes every press in the page and its frames, whatever the page does. During an action it has
+   * a hole at the Agent's pointer: a page can ask at any time what is there, as one does that sorts a list during a
+   * drag. Only the listeners keep the Person's input off that spot.
+   */
+  function cover(covered: boolean) {
+    const { x, y } = agentPoint ?? {};
+    blocker.style.clipPath = armed && x !== undefined && y !== undefined
+      ? `path(evenodd, "M0 0H${innerWidth}V${innerHeight}H0ZM${x - HOLE_PX} ${y - HOLE_PX}h${2 * HOLE_PX}v${2 * HOLE_PX}h${-2 * HOLE_PX}Z")` : '';
+    blocker.style.pointerEvents = covered ? '' : 'none';
+    blocker.style.visibility = covered ? '' : 'hidden';
+  }
+
   function handle(message: GateRequest) {
     switch (message.type) {
+      case 'gate-cover':
+        // An action that has ended leaves the blocker up.
+        if (armed) cover(message.covered);
+        if (message.paint) void nextPaint().then((painted) => options.reply(message.id, { painted }));
+        else options.reply(message.id, { painted: true });
+        break;
       case 'gate-arm':
+        if (!message.inert) endAwaited?.();
         armed = message.inert;
-        blocker.style.pointerEvents = message.inert ? 'none' : '';
-        blocker.style.visibility = message.inert ? 'hidden' : '';
-        if (!message.inert) { agentButtonDown = false; dragSecret = undefined; permit = undefined; }
+        cover(!message.inert || !!message.covered);
+        if (!message.inert) { agentButtonDown = false; dragSecret = undefined; permit = undefined; humanMoved = false; dragPress = undefined; dragAt = undefined; dragPoint = undefined; }
         else seenSinceArm = 0;
         if (message.inert && message.paint) void nextPaint().then(() => options.reply(message.id));
         else options.reply(message.id);
@@ -281,19 +381,25 @@ export function createGate(options: {
       case 'gate-focus': options.reply(message.id, focusOwner()); break;
       case 'gate-permit':
         permit = { ...message.permit, from: performance.now(), until: performance.now() + message.permit.lifetimeMs };
+        if (message.permit.kind === 'drag') dragPoint = { x: message.permit.x, y: message.permit.y };
+        if (message.permit.kind === 'mouse' && message.permit.x !== undefined && message.permit.y !== undefined) places = [{ x: message.permit.x, y: message.permit.y }, ...places.slice(0, 4)];
         taken.clear();
         saw = 0; seenSinceArm = 0; admitted = false; refusedLate = false; clicked = false;
-        if (message.permit.press === 'down') { humanButtons = 0; pressTarget = undefined; releaseTarget = undefined; }
+        if (message.permit.press === 'down') { humanButtons = 0; humanMoved = false; dragPress = undefined; pressTarget = undefined; releaseTarget = undefined; }
         if (message.permit.secret) dragSecret = message.permit.secret;
         else if (message.permit.kind !== 'drag' && !agentButtonDown) pressOrigin = undefined;
         options.reply(message.id);
         break;
       case 'gate-revoke': {
-        const result = report();
-        permit = undefined;
-        options.reply(message.id, result);
+        endAwaited?.();
+        awaitKey(() => {
+          const result = report();
+          permit = undefined;
+          options.reply(message.id, result);
+        });
         break;
       }
+      case 'gate-lapse': if (permit) permit.until = Math.min(permit.until, performance.now()); break;
       case 'gate-reset': seenSinceArm = 0; options.reply(message.id); break;
       case 'gate-seen': options.reply(message.id, { seenSinceArm, lateOverlay }); break;
       case 'gate-mark': {
@@ -317,10 +423,11 @@ export function createGate(options: {
   });
 
   return {
-    admits, handle, isAgentInput,
+    setAgentPoint(point: AgentPoint) { agentPoint = point; },
+    admits, handle, isAgentInput, atAgentPlace, notePerson,
     get armed() { return armed; },
     get touching() { return permit?.kind === 'touch'; },
     lateOverlay,
-    release() { armed = false; permit = undefined; agentButtonDown = false; dragSecret = undefined; },
+    release() { endAwaited?.(); armed = false; permit = undefined; agentButtonDown = false; dragSecret = undefined; },
   };
 }

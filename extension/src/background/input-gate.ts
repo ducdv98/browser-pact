@@ -10,6 +10,7 @@ import type { Frame, OverlayChannel } from './overlay-channel.ts';
 import { interruptible } from './space-queue.ts';
 import type { Agent, SpaceRegistry, SpaceTab } from './spaces.ts';
 import { focusClient, takesFocus } from './focus-client.ts';
+import { createNativeGate } from './native-gate.ts';
 
 interface Point { x: number; y: number }
 interface Destination {
@@ -43,6 +44,18 @@ const AFTER_STEP = new Set(['gate-revoke', 'gate-seen', 'gate-mark']);
 const BUTTONS: Record<string, number> = { left: 0, middle: 1, right: 2, back: 3, forward: 4 };
 
 const MAX_FRAME_DEPTH = 10;
+/** How long an action waits, in all, for the Person's mouse on the Dock. */
+const DOCK_HOLD_MS = 1_000;
+/** A mouse that has not moved for this long has come to rest. */
+const MOUSE_REST_MS = 100;
+/** On a page with cross-site frames, how long after a gap the next one can come. */
+const PAINTED_GAP_MS = 100;
+/** A moving mouse sends at least one event in this time. */
+const MOUSE_EVENT_MS = 16;
+/** A gap follows a moving mouse until it has been still for this long: a hand halts on its way, and a busy page reports late. */
+const FOLLOW_REST_MS = 200;
+/** How long the gaps of one action stay open, in all, for a mouse that moves. */
+const MOUSE_FOLLOW_MS = 1_000;
 const DRAG_MARK = 'application/x-browser-pact-drag';
 
 function isPoint({ x, y }: JsonObject): boolean {
@@ -57,6 +70,7 @@ function pointsOf({ method, params }: InputStep): Point[] {
   return Array.isArray(points) ? (points as JsonObject[]).filter(isPoint).map(toPoint) : [];
 }
 
+const isPointerInput = ({ method }: InputStep) => !['Input.dispatchKeyEvent', 'Input.insertText', 'Input.imeSetComposition'].includes(method);
 const isPress = ({ method, params }: InputStep) => method === 'Input.dispatchMouseEvent' && params.type === 'mousePressed';
 const isRelease = ({ method, params }: InputStep) => method === 'Input.dispatchMouseEvent' && params.type === 'mouseReleased';
 
@@ -110,11 +124,23 @@ export class InputGate {
     let attachment: object | undefined;
     const secret = crypto.randomUUID();
     const dragging = steps.some((step) => step.drag);
+    /**
+     * Whether the blocker of the top document is up, which keeps the Person's mouse off the page and all its frames.
+     * Undefined while the document has not answered.
+     */
+    let covered: boolean | undefined = true;
+    let coveredAt = -Infinity;
+    /** Chrome does not draw the page, so nobody can tell when a blocker there counts. */
+    let unpainted = false;
     let dialogOpen = false;
     const dialogOpened = Promise.withResolvers<void>();
     const onDebugger = (source: chrome.debugger.DebuggerSession, method: string, params?: object) => {
       if (source.tabId !== tabId) return;
-      if (method === 'Input.dragIntercepted') state.dragData = (params as { data: JsonObject }).data;
+      if (method === 'Input.dragIntercepted') {
+        state.dragData = (params as { data: JsonObject }).data;
+        ignoreFailure(native.want('gap', false));
+        ignoreFailure(native.want('dock', false));
+      }
       // A JavaScript dialog freezes its page, so a step that opens one cannot finish until the dialog is answered.
       if (method === 'Page.javascriptDialogOpening' && !source.sessionId) { dialogOpen = true; dialogOpened.resolve(); }
     };
@@ -124,13 +150,29 @@ export class InputGate {
     let pressing = false;
     let next = 0;
     const results: JsonObject[] = [];
-    let nativeOpen = false;
     let sendingAgain = false;
     let failureError: unknown;
     let gateClosed = false;
     let navigated = false;
+    /** Frames with a new document, which has no Shield until it hears from the worker. */
+    const unshielded = new Set<number>();
+    let ended = false;
+    const awaitShield = async (frameId: number) => {
+      unshielded.add(frameId);
+      ignoreFailure(native.want('gap', false));
+      while (!ended && !signal.aborted) {
+        // The worker sends a new overlay its state first, so one that answers has its Shield up.
+        const answered = await this.channel.request(tabId, frameId, { type: 'gate-seen' }, 500).then(() => true, () => false);
+        if (answered) { unshielded.delete(frameId); return; }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    };
+    /** The next command, or the end of the action, reports what is wrong. */
+    const ignoreFailure = (change: Promise<unknown>) => void change.catch(() => undefined);
     const onCommitted = (details: chrome.webNavigation.WebNavigationFramedCallbackDetails) => {
-      if (details.tabId === tabId && details.frameId === 0) navigated = true;
+      if (details.tabId !== tabId) return;
+      if (details.frameId === 0) navigated = true;
+      else void awaitShield(details.frameId);
     };
     chrome.webNavigation.onCommitted.addListener(onCommitted);
 
@@ -154,6 +196,12 @@ export class InputGate {
       }
     };
 
+    const interrupted = (reason: string) => new ProtocolFailure({
+      code: 'INPUT_INTERRUPTED',
+      message: `${reason} Check the page before retrying (${progress.dispatched} step(s) dispatched).`,
+      data: { dispatched: progress.dispatched },
+    });
+
     const requireControl = () => {
       signal.throwIfAborted();
       const decision = this.registry.decision(space, agent);
@@ -166,8 +214,19 @@ export class InputGate {
       if (inert.has(frame.document)) return;
       const paint = this.channel.frameIds(tabId).length > 1;
       touched.set(frame.document, frame);
-      await ask(frame, { type: 'gate-arm', inert: true, paint }, PERMIT_REASK_MS + (paint ? 500 : 0));
+      await ask(frame, { type: 'gate-arm', inert: true, paint, covered: frame.frameId === 0 }, PERMIT_REASK_MS + (paint ? 500 : 0));
       inert.add(frame.document);
+    };
+
+    /** With `paint`, Chrome's own choice of a cross-site frame follows it too when this resolves. */
+    const setCovered = async (wanted: boolean, paint: boolean) => {
+      if (covered === wanted) return;
+      covered = undefined;
+      const { painted } = await ask<{ painted: boolean }>(this.channel.frame(tabId, 0), { type: 'gate-cover', covered: wanted, paint }, PERMIT_REASK_MS + (paint ? 500 : 0));
+      covered = wanted;
+      if (!wanted) return;
+      coveredAt = performance.now();
+      unpainted ||= !painted;
     };
 
     const destinationFor = async (step: InputStep): Promise<Destination> => {
@@ -197,17 +256,97 @@ export class InputGate {
     const bounded = (promise: Promise<unknown>, ms = 1_500) => Promise.race([
       promise.catch(() => undefined), new Promise((resolve) => setTimeout(resolve, ms)),
     ]);
-    const closeNative = async () => {
-      if (!nativeOpen) return;
-      nativeOpen = false;
-      await bounded(undo('Input.setIgnoreInputEvents', { ignore: true }, AbortSignal.timeout(2_000)), dialogOpen ? 100 : 2_000);
+    // Only for the attachment that the action began with: another one has its gate open, and none may come for a mouse.
+    const native = createNativeGate({
+      open: () => undo('Input.setIgnoreInputEvents', { ignore: false }, signal),
+      close: () => undo('Input.setIgnoreInputEvents', { ignore: true }, AbortSignal.timeout(dialogOpen ? 100 : 2_000)),
+    });
+    /** Chrome gives the page no mouse input during its own drag, so an open gate would not help the Person then. */
+    const nativeDrag = () => state.dragData !== undefined && !state.dropped;
+    const atDock = () => this.channel.dock(tabId).over && !nativeDrag();
+    let dockChanged = Promise.withResolvers<void>();
+    let followed = 0;
+    let gapAt = performance.now() - FOLLOW_REST_MS;
+    const pause = () => new Promise((resolve) => setTimeout(resolve, MOUSE_EVENT_MS));
+    /**
+     * Keeps a gap open while the Person's mouse moves. It could reach the Dock and stop before the next gap. A step can
+     * take longer than a mouse that rests, so one that has moved since the gap before counts as moving too.
+     */
+    const followMouse = async () => {
+      const { movedAt } = this.channel.dock(tabId);
+      const seenAt = movedAt >= gapAt ? performance.now() : movedAt;
+      gapAt = performance.now();
+      const from = performance.now();
+      const before = followed;
+      while (followed < MOUSE_FOLLOW_MS && performance.now() - Math.max(seenAt, this.channel.dock(tabId).movedAt) < FOLLOW_REST_MS
+        && !atDock() && !this.channel.pressingBeside(tabId) && !unshielded.size && !signal.aborted && !deadline.expired) {
+        await pause();
+        followed = before + performance.now() - from;
+      }
+    };
+    /** Lets the Person's mouse in while no permit is there. Only with the blocker up: a page can remove the listeners of a frame. */
+    const openGap = async () => {
+      if (unpainted || this.channel.pressingBeside(tabId)) return;
+      if (!covered) {
+        const paint = this.sessions.hasCrossSiteFrames(tab);
+        // Such a gap costs the Agent two paints, so it does not come after each step, and lasts for a move of the mouse.
+        if (paint && performance.now() - coveredAt < PAINTED_GAP_MS) return;
+        try { await setCovered(true, paint); } catch { return; }
+        if (unpainted || unshielded.size || nativeDrag()) return;
+        await native.want('gap', true).catch(() => undefined);
+        if (paint) await pause();
+      } else {
+        // Waits, so that the next step does not take the opening back before Chrome has got it.
+        await native.want('gap', true).catch(() => undefined);
+      }
+      await followMouse();
+    };
+    const unwatch = this.channel.watchDock(tabId, () => {
+      if (this.channel.pressingBeside(tabId)) ignoreFailure(native.want('gap', false));
+      ignoreFailure(native.want('dock', atDock()));
+      dockChanged.resolve();
+      dockChanged = Promise.withResolvers();
+    });
+    let held = 0;
+    let delayed = -1;
+    let dragSpoiled = false;
+    let movesHeld = 0;
+    /** The press and the release of a click stay together. The Person's press waits for the few ms between them. */
+    const dockHoldMs = (step: InputStep) => {
+      const { over, overAt, pressed, pressedAt, movedAt } = this.channel.dock(tabId);
+      if (state.pressed && !dragging) return 0;
+      let until = pressed ? pressedAt + DOCK_HOLD_MS : 0;
+      // The gate is closed while a drag starts, and Chrome drops all mouse input during a native drag. So a drag also
+      // waits for a mouse that has just come, or that is on its way.
+      if (!pressed && dragging && isPress(step)) until = over ? overAt + DOCK_HOLD_MS : movedAt + MOUSE_REST_MS;
+      return Math.max(0, Math.min(DOCK_HOLD_MS - held, until - performance.now(), deadline.remainingMs()));
+    };
+    /** Lets the Person finish their click on the Dock, which most often ends this action. */
+    const waitForDock = async (step: InputStep) => {
+      // The gate is open all that time.
+      if (dockHoldMs(step)) await setCovered(true, this.sessions.hasCrossSiteFrames(tab)).catch(() => undefined);
+      for (let left = dockHoldMs(step); left > 0; left = dockHoldMs(step)) {
+        const from = performance.now();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await interruptible(Promise.race([dockChanged.promise, new Promise<void>((resolve) => { timer = setTimeout(resolve, left); })]), signal);
+        } finally {
+          clearTimeout(timer);
+          held += performance.now() - from;
+        }
+      }
     };
 
     try {
       // Set first: Chrome can still carry out a command whose answer the action did not wait for.
       gateClosed = true;
-      await command('Input.setIgnoreInputEvents', { ignore: true });
+      const open = atDock();
+      await command('Input.setIgnoreInputEvents', { ignore: !open });
       attachment ??= this.sessions.attachment(tab);
+      ignoreFailure(native.want('dock', atDock()));
+      await native.begin(open);
+      // The first permit is still to come, and on a busy machine that takes long enough for a mouse to reach the Dock.
+      await openGap();
       const kept = this.held.get(tab);
       if (kept && kept.attachment === attachment) {
         const present = ({ frame }: HeldDestination) => this.channel.frame(tabId, frame.frameId).document === frame.document;
@@ -240,8 +379,12 @@ export class InputGate {
             }
           } else { progress.total -= 1; continue; }
         }
-        if (step.delayMs) await interruptible(new Promise((resolve) => setTimeout(resolve, Math.min(step.delayMs!, Math.max(0, deadline.remainingMs())))), signal);
+        // A step that starts again after the Person's click has had its delay.
+        if (step.delayMs && delayed !== index) await interruptible(new Promise((resolve) => setTimeout(resolve, Math.min(step.delayMs!, Math.max(0, deadline.remainingMs())))), signal);
+        delayed = index;
+        await waitForDock(step);
         if (deadline.expired) break;
+        const started = performance.now();
         const destination = await destinationFor(step);
         const { frame } = destination;
         if (!destination.points.length) {
@@ -252,6 +395,10 @@ export class InputGate {
         }
         // Frames between the top document and the destination must not cover it; only the destination gets a permit.
         for (const each of [...destination.path, ...destination.under?.path ?? []]) await arm(each);
+        if (destination.crossOrigin && isPointerInput(step)) {
+          await native.want('gap', false);
+          await setCovered(false, true);
+        }
         // Only now does no shield on the way cover a cross-site frame from Chrome's own hit test.
         if (destination.crossOrigin && ((dragging && isPress(step)) || step.method === 'Input.dispatchDragEvent')) await this.refuseCrossSite(command, step.params);
         if (step.focus?.check) {
@@ -275,26 +422,36 @@ export class InputGate {
         }
         const permit = this.permitFor(step, destination.points);
         if (step.drag === 'native') Object.assign(permit, { kind: 'drag', secret });
+        // The top document has no permit when a frame gets the step, but it sees the pointer pass.
+        const [point] = pointsOf(step);
+        if (point) this.channel.post(tabId, 0, { type: 'agent-point', ...point });
+        // From here to the step itself, a Person's input could pass for the Agent's.
+        await native.want('gap', false);
         const installedAt = performance.now();
         const { under } = destination;
         let report: PermitReport | undefined;
         let unreported = false;
         let detached: unknown;
+        /** Only for this step: the native gate can stay open after it. */
+        let sending = false;
         try {
           // An unanswered request may still have installed a permit, so these are revoked too.
-          await Promise.all([ask(frame, { type: 'gate-permit', permit }), requireTargets(frame)]);
+          // Asked together: the gate is closed meanwhile, and a slow page takes long for each answer.
+          await Promise.all([isPointerInput(step) && setCovered(false, false), ask(frame, { type: 'gate-permit', permit }), requireTargets(frame)]);
           if (under) await ask(under.frame, { type: 'gate-permit', permit: this.permitFor(step, under.points) });
           if (deadline.expired) break;
           if (!permitHasTime(installedAt + permit.lifetimeMs, performance.now())) {
             throw failure('TIMEOUT', 'The input permit expired before the step was sent.');
           }
-          if (takesFocus(step)) await focusClient.keepFocusThroughPress(space.windowId, () => space.summary.control === 'AGENT_CONTROL', () => nativeOpen, dragging ? () => !!state.pressed : undefined);
+          if (takesFocus(step)) await focusClient.keepFocusThroughPress(space.windowId, () => space.summary.control === 'AGENT_CONTROL', () => sending, dragging ? () => !!state.pressed : undefined);
           requireControl();
-          nativeOpen = true;
+          sending = true;
           try {
-            await command('Input.setIgnoreInputEvents', { ignore: false });
+            await native.want('step', true);
             requireControl();
             if (deadline.expired) break;
+            // The Person pressed a button of the Dock since. Their click comes first, and then this step again.
+            if (dockHoldMs(step)) { held += performance.now() - started; index -= 1; continue; }
             if (!permitHasTime(installedAt + permit.lifetimeMs, performance.now())) {
               throw failure('TIMEOUT', 'The input permit expired before the step was sent.');
             }
@@ -321,16 +478,17 @@ export class InputGate {
             // Chrome passes a wheel on, from an iframe with no room to the page around it, only after it has answered.
             // Closing the gate before that drops the scroll, so wait until each document it can reach has drawn.
             if (step.params.type === 'mouseWheel' && !dialogOpen) {
-              // The scroll needs only the native gate. Without a permit the page takes no wheel from the Person.
-              // The frame handles its messages in order, so its answer below comes after this one.
-              void this.channel.request(tabId, frame.frameId, { type: 'gate-revoke' }, 900, signal, frame.document).catch(() => undefined);
+              // The scroll needs only the native gate, so the page takes no more wheel from the Person. A busy page may
+              // still have the Agent's to handle: it is revoked below, when the document has drawn.
+              this.channel.post(tabId, frame.frameId, { type: 'gate-lapse', id: 0 });
               for (const { frameId, document } of [...destination.path].reverse()) {
                 if (dialogOpen || navigated || signal.aborted) break;
                 await Promise.race([dialogOpened.promise, this.channel.request(tabId, frameId, { type: 'gate-arm', inert: true, paint: true }, 900, signal, document).catch(() => undefined)]);
               }
             }
           } finally {
-            await closeNative();
+            sending = false;
+            await native.want('step', false);
           }
           // Chrome answers a touch move that the page cannot cancel before the page gets it, with its next drawing.
           if (step.params.type === 'touchMove' && !dialogOpen) {
@@ -344,13 +502,22 @@ export class InputGate {
           // The page of an open dialog cannot answer; its permit lapses on its own.
           if (!dialogOpen) {
             const revoke = (from: Frame) => ask<PermitReport>(from, { type: 'gate-revoke' }).catch(() => undefined);
-            const [reported, other] = await Promise.all([revoke(frame), under && revoke(under.frame)]);
+            const gapNext = index + 1 < steps.length && (!state.pressed || (dragging && movesHeld > 0));
+            const [reported, other] = await Promise.all([revoke(frame), under && revoke(under.frame),
+              // Together with it for the same reason. A blocker that must be painted waits for its own time.
+              gapNext && !this.sessions.hasCrossSiteFrames(tab) && setCovered(true, false).catch(() => undefined)]);
             unreported = !reported;
             // The other document can have got the release, but only the first knows of the press.
             report = other && (other.saw || other.refusedLate) ? { ...other, pressTarget: reported?.pressTarget ?? other.pressTarget } : reported;
           }
         }
         if (detached && !report?.saw) throw detached;
+        // No permit is left, so the Shield takes whatever the Person does, and the overlay sees their mouse come to the
+        // Dock. Not in the middle of a click, which a press of theirs could spoil, nor before the page has had the moves
+        // that start Chrome's own drag, which any move of theirs prevents.
+        movesHeld = state.pressed && !isPress(step) ? movesHeld + 1 : 0;
+        dragSpoiled = report?.dragSpoiled ?? dragSpoiled;
+        if (index + 1 < steps.length && !unshielded.size && !nativeDrag() && (!state.pressed || (dragging && (movesHeld > 1 || report?.canDrag === false))) && !dialogOpen) await openGap();
         if (dialogOpen) {
           // What the step started is as far as the input goes; the rest waits for the dialog to be answered.
           progress.total = progress.dispatched;
@@ -365,12 +532,13 @@ export class InputGate {
         }
         if (step.drag === 'native' && step.params.type === 'drop') {
           // The drag started with a held button; release it where the drop happened.
-          nativeOpen = true;
           try {
-            await command('Input.setIgnoreInputEvents', { ignore: false });
+            await native.want('step', true);
             await command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...toPoint(step.params), button: 'left', buttons: 0, clickCount: 1 });
             state.pressed = undefined;
-          } finally { await closeNative(); }
+          } finally { await native.want('step', false); }
+          ignoreFailure(native.want('dock', atDock()));
+          if (report?.dropMissing) throw interrupted('The page accepted the drop but did not get it, most likely because a Person\'s mouse moved at that moment.');
         }
         if (report && (!step.drag || report.refusedLate)) await this.judge(tab, step, destination, report, progress, ask);
         // The page may have blocked that button, or the click with it, and cannot say so.
@@ -387,6 +555,9 @@ export class InputGate {
         // A drag the page started late, or one that never reached its drop, is cancelled.
         throw failure('ELEMENT_NOT_ACTIONABLE', 'The page started a drag that could not be dropped there.');
       }
+      if (dragging && dragSpoiled && !state.dragData) {
+        throw interrupted('The page did not start its drag, because a Person\'s mouse moved at that moment.');
+      }
       if (inputOutcome(progress).ok) progress.receipt = { dispatched: progress.dispatched, kind: state.kind };
     } catch (error) {
       failureError = error;
@@ -395,20 +566,26 @@ export class InputGate {
       }
     } finally {
       clearTimeout(timer);
+      ended = true;
       chrome.webNavigation.onCommitted.removeListener(onCommitted);
       chrome.debugger.onEvent.removeListener(onDebugger);
       // Chrome can have closed the gate although its answer never came.
       attachment ??= this.sessions.attachment(tab);
       progress.expired = deadline.expired;
+      // From here on a mouse on the Dock changes nothing: what is open for it stays open, and the action ends open.
+      unwatch();
+      await bounded(native.want('gap', false), dialogOpen ? 100 : 2_000);
+      native.end();
       const failed = failureError !== undefined || !inputOutcome(progress).ok;
       // An action that ends early, or a drag that a dialog cut short, leaves nothing held. One that sent nothing changes nothing.
+      // Nor is the release of the Agent's button the Person's, wherever it comes down.
+      if (state.last) this.channel.post(tabId, 0, { type: 'agent-point', ...state.last });
       if (progress.dispatched && (failed || dragging)) await bounded(this.letGo(state, undo), dialogOpen ? 100 : 2_500);
       // A page that navigated or a Person who took over ends the attachment or the document, and what was held with it.
       const { last, pressed, touch } = state;
       if (pressed || touch) this.held.set(tab, { last, pressed, touch, attachment });
       else this.held.delete(tab);
       if (dragging) await bounded(undo('Input.setInterceptDrags', { enabled: false }, AbortSignal.timeout(2_000)), dialogOpen ? 100 : 2_000);
-      await closeNative();
       // Restore the shield in every document that was opened, then reopen native input.
       const restore = AbortSignal.timeout(3_000);
       if (dialogOpen) {

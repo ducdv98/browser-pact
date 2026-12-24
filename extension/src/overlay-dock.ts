@@ -1,6 +1,7 @@
 import { clampDockPosition, clampFraction, defaultDockPosition, dockRevealMs, dockView, dockVisibility, tuckFor } from './dock.ts';
 import type { DockPosition, DockState } from './dock.ts';
 import type { OverlayRequest } from './overlay-messages.ts';
+import { fromTouch } from './overlay-gate.ts';
 import { pageFocus, restoreFocus } from './page-focus.ts';
 
 function button(label: string) {
@@ -43,6 +44,17 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
   rec.hidden = true;
   element.append(grip, content, tab, rec);
 
+  /** What each button does, and the one that was clicked since the last release of the mouse. */
+  const uses = new WeakMap<Element, () => void>();
+  let clicked: Element | undefined;
+  function onClick(control: HTMLElement, use: () => void) {
+    uses.set(control, use);
+    control.addEventListener('click', (event) => {
+      if (!event.isTrusted || isAgentInput(event)) return;
+      if (event.detail && !fromTouch(event)) clicked = control;
+      use();
+    });
+  }
   // A press must not take the focus off the field the Agent types in: its next key would go to the Dock.
   element.addEventListener('mousedown', (event) => event.preventDefault());
 
@@ -129,8 +141,7 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
     updateVisibility();
   }
 
-  tab.addEventListener('click', (event) => {
-    if (!event.isTrusted || isAgentInput(event)) return;
+  onClick(tab, () => {
     position = { ...position, tucked: null };
     place();
     save();
@@ -204,6 +215,15 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
       if (wasHidden) updateVisibility();
     },
     returnFocus,
+    /**
+     * The Person pressed and released a button. While an action runs the Dock gets no click of it; otherwise the click
+     * has come already.
+     */
+    released(control: Element) {
+      const done = clicked === control;
+      clicked = undefined;
+      if (!done && control.isConnected && buttons().includes(control as HTMLElement)) uses.get(control)?.();
+    },
     /** Tab moves through the Dock's buttons, then back to the page. */
     moveFocus(backward: boolean) {
       if (element.hidden) return;
@@ -240,9 +260,7 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
       if (buttonsChanged) {
         controls.replaceChildren(...next.buttons.map((action) => {
           const control = button(action);
-          control.addEventListener('click', (event) => {
-            if (event.isTrusted && !isAgentInput(event)) send({ type: 'action', action });
-          });
+          onClick(control, () => send({ type: 'action', action }));
           return control;
         }));
       }

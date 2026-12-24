@@ -662,6 +662,12 @@ export class DebuggerSessions {
     return session?.tab === tab ? session.controller : undefined;
   }
 
+  /** Whether another process draws a part of the page. Chrome chooses who gets a mouse event there by what was painted last. */
+  hasCrossSiteFrames(tab: SpaceTab) {
+    const session = this.sessions.get(tab.tabId);
+    return session?.tab === tab && session.children.size > 0;
+  }
+
   /** Undoes a gate change after an action. A detach undoes it too, so this never uses another attachment. */
   async undoGate(tab: SpaceTab, attachment: object | undefined, method: string, params: JsonObject, signal: AbortSignal) {
     const session = this.sessions.get(tab.tabId);

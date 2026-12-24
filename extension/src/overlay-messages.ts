@@ -40,6 +40,12 @@ export interface PermitReport {
   pressTarget?: string;
   releaseTarget?: string;
   humanButtons: number;
+  /** The Agent pressed something that Chrome's own drag can start from, and none has started. */
+  canDrag: boolean;
+  /** The same, and a Person's mouse moved since, which prevents that drag. */
+  dragSpoiled: boolean;
+  /** The page has not got the Agent's drop, although it accepted one or a Person's mouse took the drag elsewhere. */
+  dropMissing: boolean;
   /** The document may not report blocked input (injected late). */
   lateOverlay: boolean;
   /** Whether the step is a kind whose delivery the destination can judge. */
@@ -47,11 +53,16 @@ export interface PermitReport {
 }
 
 export type GateRequest =
-  | { type: 'gate-arm'; id: number; inert: boolean; paint?: boolean }
+  /** `covered`: the blocker stays up, although the document admits the Agent's input. */
+  | { type: 'gate-arm'; id: number; inert: boolean; paint?: boolean; covered?: boolean }
+  /** Puts the blocker of an armed document up or down. The reply tells whether the page has painted since, if asked. */
+  | { type: 'gate-cover'; id: number; covered: boolean; paint: boolean }
   | { type: 'gate-hit'; id: number; x: number; y: number }
   | { type: 'gate-focus'; id: number }
   | { type: 'gate-permit'; id: number; permit: Permit }
   | { type: 'gate-revoke'; id: number }
+  /** The permit takes no input that Chrome gets from now on, but still what the page has yet to handle. No reply. */
+  | { type: 'gate-lapse'; id: number }
   | { type: 'gate-mark'; id: number }
   | { type: 'gate-check'; id: number }
   | { type: 'gate-seen'; id: number }
@@ -68,6 +79,23 @@ export type OverlayQuery = GateRequest | { type: 'capture-visibility'; id: numbe
 /** The Person pressed Tab in a frame while the Agent drives; only the top frame has the Dock. */
 export type DockFocus = { type: 'dock-focus'; backward: boolean };
 
+/** The Person's mouse was in a frame at that time, so not on the Dock. Chrome does not always tell the top document that it left. */
+export type MouseInFrame = { type: 'mouse-in-frame'; at: number };
+/** The Person's mouse moved over this document at that time (ms since 1970). Sent at most every 50 ms. */
+export type MouseMoved = { type: 'mouse-moved'; at: number };
+/** The Person pressed a mouse button beside the Dock while an action runs. Sent at most every 50 ms. */
+export type HumanPress = { type: 'human-press' };
+
+/** Where the Agent's own pointer goes next, in the top document. It is not the Person's, whichever document gets it. */
+export type AgentPoint = { type: 'agent-point'; x: number; y: number };
+
+/** Where the Person's mouse is, as far as the Dock is concerned. */
+export interface DockPointer {
+  over: boolean;
+  /** They hold the main button, which went down on one of the Dock's buttons. */
+  pressed: boolean;
+}
+
 export type GateReply = { type: 'gate-reply'; id: number; result?: unknown };
 
 export type OverlayRequest =
@@ -76,16 +104,23 @@ export type OverlayRequest =
   | { type: 'action'; action: DockAction }
   | { type: 'position-get' }
   | DockFocus
+  | MouseMoved
+  | HumanPress
   | { type: 'position'; position: DockPosition }
   | { type: 'claimed'; nonce: string }
   /** A Person pressed or released a button while the Agent held one. */
   | { type: 'human-button' }
+  | ({ type: 'dock-pointer' } & DockPointer)
+  /** A Person used a key while the Agent drives. */
+  | { type: 'human-key' }
   | GateReply;
 
 export type OverlayUpdate =
   | { type: 'state'; state: DockState | null }
   | { type: 'position'; position: DockPosition }
   | DockFocus
+  | MouseInFrame
+  | AgentPoint
   | OverlayQuery
   | ActivityUpdate
   | RecordingUpdate;
