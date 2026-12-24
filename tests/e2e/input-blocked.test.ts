@@ -57,7 +57,7 @@ test('a click on a scrollbar is no lost click', async () => {
     await page.evaluate(`void (() => {
       const style = document.createElement('style');
       style.textContent = '::-webkit-scrollbar { width: 20px; height: 20px; background: silver; } ::-webkit-scrollbar-thumb { background: gray; }'
-        + '.box { position: absolute; box-sizing: border-box; width: 120px; height: 90px; overflow: scroll; border: 12px solid; } .box > div { width: 400px; height: 400px; }';
+        + '.box { position: fixed; box-sizing: border-box; width: 120px; height: 90px; overflow: scroll; border: 12px solid; } .box > div { width: 400px; height: 400px; }';
       document.head.append(style);
       document.body.style.height = '3000px';
       for (const [id, css] of Object.entries({
@@ -72,6 +72,10 @@ test('a click on a scrollbar is no lost click', async () => {
       window.pressed = [];
       addEventListener('mousedown', ({ target }) => pressed.push(target.id || target.localName), true);
     })()`);
+    // First, because Chrome can drop the scroll of a second scrollbar while that of another one is still under way.
+    await action('click', { target: `${await page.evaluate<number>('innerWidth') - 10},300` });
+    assert.equal(await page.evaluate('pressed.pop()'), 'html');
+    await waitFor(() => page.evaluate<number>('scrollY'), (top) => top > 0, 'The page should scroll');
     const places = await page.evaluate<[string, string][]>(`(() => {
       const side = (id) => document.getElementById(id).getBoundingClientRect();
       const [plain, rtl, scaled, rotated, zoomed] = ['plain', 'rtl', 'scaled', 'rotated', 'zoomed'].map(side);
@@ -80,15 +84,12 @@ test('a click on a scrollbar is no lost click', async () => {
       return [
         ['plain', plain.right - 20, centre(plain)], ['plain', middle(plain), plain.bottom - 20], ['rtl', rtl.x + 20, centre(rtl)],
         ['scaled', scaled.right - 30, centre(scaled)], ['rotated', middle(rotated), rotated.bottom - 20], ['zoomed', zoomed.right - 30, centre(zoomed)],
-        ['html', innerWidth - 10, 300],
       ].map(([id, x, y]) => [id, x + ',' + y]);
     })()`);
     for (const [id, target] of places) {
       await action('click', { target });
       assert.equal(await page.evaluate('pressed.pop()'), id);
     }
-    // Chrome scrolls with its next drawings, after the click is done.
-    await waitFor(() => page.evaluate<number>('scrollY'), (top) => top > 0, 'The page should scroll');
   });
 });
 

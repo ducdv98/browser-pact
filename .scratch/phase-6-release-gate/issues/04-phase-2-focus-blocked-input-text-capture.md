@@ -32,4 +32,5 @@
 - The emulation test passed on the code as it was. With the wait for captures taken out of `detach` it fails, because the capture is then cut off.
 - The border check in the sign-in test and the scrollbar test: the first was seen to fail with its code taken out, the second before the fix.
 - The unit tests in `input-deadline` were written together with their fix. The end-to-end tests of the same wording failed first.
+- The scrollbar test first failed in 3 of 5 and then 4 of 11 runs, because the page did not scroll. That is Chrome: when a click on the page's scrollbar follows one on another scrollbar at once, the page scrolled in 8 of 25 tries of the Agent and in 0 of 25 without the input gate; 400 ms later in 25 of 25, both ways. The test now clicks the page's scrollbar first.
 - The review's sequence, `type #editor "aaaa"` and 0 to 79 ms later `type #other "bbbb"`, 80 times on the fixed code: every answer matched the page. 18 times both typed, 45 times the check after the click refused the first call, 17 times the new check did.
