@@ -184,6 +184,71 @@ test('one click works on the Dock after a frame of the page has loaded during th
   });
 });
 
+test("one click works on the Dock while the Agent holds its button in a frame, which gets the Person's release", async () => {
+  await withHarness({}, async (harness) => {
+    const { page, tabId, batch } = await openBrokerPage(harness, 'Lost release', `${harness.urls.main}/drag.html?child=1`);
+    const worker = await extensionWorker(harness);
+    await focusWindow(harness, await worker.evaluate<number>(`chrome.tabs.get(${tabId}).then(({ windowId }) => windowId)`));
+    const dock = dockOn(page);
+    const button = await dock.center(await dock.button('Pause'));
+    const at = await page.evaluate<{ x: number; y: number }>(`(() => {
+      const { x, y } = document.querySelector('iframe').getBoundingClientRect();
+      return { x: x + 60, y: y + 60 };
+    })()`);
+    const mouse = (type: string, buttons: number, delayMs = 0) => ({
+      method: 'Input.dispatchMouseEvent' as const, delayMs, params: { type, ...at, button: 'left' as const, buttons, clickCount: 1 },
+    });
+    const held = () => page.evaluate<number>("document.querySelector('iframe').contentWindow.agentPresses");
+    await page.evaluate("{ const frame = document.querySelector('iframe').contentWindow; frame.agentPresses = 0; frame.addEventListener('mousedown', () => frame.agentPresses++, true); }");
+    // A move after the Agent's press would end what Chrome does here.
+    await page.approach(button);
+    void batch([mouse('mouseMoved', 0), mouse('mousePressed', 1), { ...mouse('mouseMoved', 1, 5_000), drag: 'pointer' as const },
+      { ...mouse('mouseReleased', 0), drag: 'pointer' as const }], 20_000).catch(() => undefined);
+    await waitFor(held, (count) => count === 1, 'The Agent should hold its button');
+    void page.pressMouse(button);
+    await delay(80);
+    void page.releaseMouse(button);
+    await dock.button('Resume');
+    await delay(1_000);
+    await dock.button('Resume');
+  });
+});
+
+test('a press on the Dock during an action counts once, also when its release comes late, and not when it slides off', async () => {
+  await withHarness({}, async (harness) => {
+    const opened = await openDockPage(harness);
+    const { page, call, dock, point, control } = opened;
+    const button = await point('Pause');
+    const press = async () => {
+      await page.evaluate('observed.keys.length = 0');
+      const action = call('type', slowly());
+      await typing(opened);
+      await page.approach(button);
+      await page.pressMouse(button);
+      return { action };
+    };
+
+    const slid = await press();
+    void page.moveMouse({ x: button.x, y: button.y - 200 }, 1);
+    await delay(600);
+    await page.releaseMouse({ x: button.x, y: button.y - 200 });
+    assert.equal(toolResult<{ value: string }>(await slid.action).value, text);
+    assert.equal(await control(), 'AGENT_CONTROL');
+
+    const held = await press();
+    await waitFor(control, (value) => value === 'AGENT_PAUSED', 'A press without a release should pause the Agent');
+    expectToolError(await held.action, 'USER_IN_CONTROL');
+    // The button is Resume now.
+    await dock.button('Resume');
+    await page.releaseMouse(button);
+    await delay(500);
+    assert.equal(await control(), 'AGENT_PAUSED');
+    // The next click is a new one.
+    await page.clickOnce(await point('Resume'));
+    await waitFor(control, (value) => value === 'AGENT_CONTROL', 'Resume');
+  });
+});
+
 test('one click works on the Dock right after a click on the page', async () => {
   await withHarness({}, async (harness) => {
     const opened = await openDockPage(harness);
@@ -314,24 +379,22 @@ test('a mouse on the Dock does not stop the Agent, and what the Person does ther
     };
     const button = await point('Take over');
     /** A hold would come in each pair. Other work of the machine that slows one half of a pair down does not. */
-    const compare = async (what: string, extra: number, person: (done: () => boolean) => Promise<void>) => {
+    const compare = async (what: string, person: (done: () => boolean) => Promise<void>) => {
       const pairs: string[] = [];
       for (let pair = 0; pair < 3; pair++) {
         const alone = await time(async () => undefined);
         const ms = await time(person);
         await page.releaseMouse(away);
         await page.moveMouse(away);
-        if (ms < alone * 1.4 + extra) return;
+        if (ms < alone * 1.4 + 500) return;
         pairs.push(`${Math.round(ms)} ms, ${Math.round(alone)} ms alone`);
       }
       assert.fail(`${what}: ${pairs.join('; ')}`);
     };
-    await compare('A mouse that rests on the Dock should not hold the Agent up', 500, async () => { await page.approach(button); });
-    await compare('A mouse that moves over the Dock should not hold the Agent up', 500, async (done) => {
+    await compare('A mouse that rests on the Dock should not hold the Agent up', async () => { await page.approach(button); });
+    await compare('A mouse that moves over the Dock should not hold the Agent up', async (done) => {
       for (let step = 0; !done(); step++) { void page.moveMouse({ x: button.x + step % 20, y: button.y }); await delay(12); }
     });
-    // They hold a button down and never let go of it there.
-    await compare('A held button should hold the Agent up for a second at most', 1_500, async () => { await page.approach(button); await page.pressMouse(button); });
 
     // The page is not told of the mouse on the Dock either, and a wheel there does not scroll it.
     await page.evaluate(`{

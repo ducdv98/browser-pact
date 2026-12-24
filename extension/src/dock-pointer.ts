@@ -5,6 +5,8 @@ interface Point { x: number; y: number }
 const TOLERANCE = 1.5;
 /** How many places of the Agent's pointer count as its own. */
 const AGENT_POINTS = 5;
+/** How long a press on a button during an action waits for its release. */
+const RELEASE_WAIT_MS = 300;
 const BOUNDARY = /^(pointer|mouse)(over|out|enter|leave)$/;
 
 /**
@@ -15,7 +17,7 @@ const BOUNDARY = /^(pointer|mouse)(over|out|enter|leave)$/;
 export function createDockPointer(options: {
   overDock: (x: number, y: number) => boolean;
   buttonAt: (x: number, y: number) => Element | null;
-  /** The Person let go of a button that they had pressed. Comes after the click, if there is one. */
+  /** The Person let go of a button that they had pressed, or their release got lost. Comes after the click, if there is one. */
   released: (button: Element) => void;
   report: (pointer: DockPointer) => void;
 }) {
@@ -26,6 +28,11 @@ export function createDockPointer(options: {
   let agent: Point[] = [];
   let over = false;
   let pressed: Element | null = null;
+  /** The press began during an action. */
+  let pressedActing = false;
+  let presses = 0;
+  /** The last press has had its effect without a release. */
+  let spent = false;
   let reported: DockPointer = { over: false, pressed: false };
 
   function report() {
@@ -46,6 +53,20 @@ export function createDockPointer(options: {
       Math.abs(event.clientX - point.x) <= TOLERANCE && Math.abs(event.clientY - point.y) <= TOLERANCE));
   }
 
+  const onPressed = () => pressed !== null && last !== undefined && options.buttonAt(last.x, last.y) === pressed;
+
+  /**
+   * Takes a press for the whole click. While the Agent holds its button in a frame of the same process, Chrome sends that
+   * frame the Person's release, so the Dock never sees it.
+   */
+  function useWithoutRelease() {
+    const button = pressed;
+    pressed = null;
+    spent = true;
+    if (button) options.released(button);
+    report();
+  }
+
   /** Looks again after the Dock moved or changed under a mouse that did not. */
   function refresh() {
     over = last !== undefined && options.overDock(last.x, last.y);
@@ -55,6 +76,8 @@ export function createDockPointer(options: {
   return {
     refresh,
     atAgentPoint,
+    /** Whether a click of the mouse belongs to a press that has had its effect already. */
+    get spent() { return spent; },
     /** The Agent's pointer is going there. */
     setAgentPoint(point: AgentPoint) {
       agent = [point, ...agent.slice(0, AGENT_POINTS - 1)];
@@ -87,21 +110,32 @@ export function createDockPointer(options: {
       const { clientX: x, clientY: y } = event;
       switch (event.type) {
         case 'pointermove':
-        case 'pointerdown':
+        case 'pointerdown': {
+          const stayed = onPressed();
           last = { x, y };
-          if (event.type === 'pointermove' && !(event.buttons & 1)) pressed = null;
+          if (event.type === 'pointermove' && !(event.buttons & 1) && pressed) {
+            // The release came in between.
+            if (pressedActing && stayed && onPressed()) useWithoutRelease();
+            else pressed = null;
+          }
           refresh();
           break;
+        }
         case 'pointerout':
           // It may go to a frame, whose moves do not come here. Without a target it left the window.
           last = event.relatedTarget ? { x, y } : undefined;
           refresh();
           break;
-        case 'mousedown':
+        case 'mousedown': {
           if (event.button !== 0) break;
           pressed = options.overDock(x, y) ? options.buttonAt(x, y) : null;
+          pressedActing = acting;
+          spent = false;
+          const press = ++presses;
+          if (pressed && acting) setTimeout(() => { if (press === presses && onPressed()) useWithoutRelease(); }, RELEASE_WAIT_MS);
           report();
           break;
+        }
         case 'mouseup': {
           if (event.button !== 0 || !pressed) break;
           const button = options.buttonAt(x, y) === pressed ? pressed : null;
