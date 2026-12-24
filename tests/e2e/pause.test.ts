@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expectToolError, waitFor } from './g1-tools.ts';
-import { center, openPage } from './g2-tools.ts';
+import type { SpaceSummary } from '../../shared/protocol.ts';
+import { brokerError, brokerResult, center, keyStep, openBrokerPage, openPage } from './g2-tools.ts';
 import { extensionWorker, focusWindow, holdAnswer, openOverview } from './g3-tools.ts';
 import type { Harness, PersonPage } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
@@ -285,6 +286,41 @@ test('a click that is aimed again after a pause counts once', { timeout: 60_000 
     const held = await settled(() => editor(page));
     await person('stop');
     assert.match(expectToolError(await typing, 'STOPPED'), sentKeys(held.length));
+  });
+});
+
+test('a request that the MCP server gives up on, or whose tab closes, is over although the Agent is paused', { timeout: 90_000 }, async () => {
+  await withHarness({}, async (harness) => {
+    const { broker, page, tabId, batch } = await openBrokerPage(harness, 'Given up', `${harness.urls.main}/input.html`);
+    const { spaces } = brokerResult<{ spaces: SpaceSummary[] }>(await broker.request('spaces.list', {}));
+    const { spaceId } = spaces.find(({ tabs }) => tabs.some((tab) => tab.tabId === tabId))!;
+    const overview = await openOverview(harness);
+    const person = (action: Action) => overview.evaluate(`chrome.runtime.sendMessage(${JSON.stringify({ type: 'overview-action', action, spaceId })})`);
+    brokerResult(await batch([{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: 1, y: 1 } }]));
+    await page.evaluate("document.querySelector('#editor').focus()");
+    const steps = Array.from('x'.repeat(200), (letter) => [keyStep('keyDown', letter), keyStep('keyUp', letter)]).flat();
+    const typing = broker.request('input.batch', { tabId, steps, deadlineMs: 60_000, requestId: 'typing' }, 60_000);
+    await typedSome(page);
+    const behind = broker.request('cdp', { tabId, method: 'Runtime.evaluate', params: { expression: "document.title = 'late'" }, requestId: 'behind' }, 60_000);
+    await person('pause');
+    const held = await settled(() => editor(page));
+    assert.ok(held.length < 200, 'The pause should come in the middle');
+    for (const runId of ['behind', 'typing']) brokerResult(await broker.request('run.cancel', { runId }));
+    brokerError(await behind, 'STOPPED');
+    assert.equal(brokerError(await typing, 'STOPPED').data?.dispatched, held.length * 2);
+    await person('resume');
+    assert.equal(await settled(() => editor(page)), held);
+    assert.notEqual(await page.evaluate('document.title'), 'late');
+
+    const tool = await openSpace(harness, 'Closed in a pause', '/input.html');
+    const closed = tool.call('type', { target: '#editor', text, slowly: true });
+    await typedSome(tool.page);
+    await tool.person('pause');
+    const { length } = await settled(() => editor(tool.page));
+    await harness.person.closeTab(tool.tabId);
+    const message = String(await closed);
+    assert.match(message, /^(TAB|SPACE)_CLOSED: /);
+    assert.match(message, sentKeys(length));
   });
 });
 
