@@ -75,7 +75,7 @@ test('a capture in flight does not keep device emulation from the Agent or leave
         const inTime = await capturing() > 0;
         await shot;
         if (inTime) return;
-        assert.ok(attempt < 10, 'The capture always ended before the Person acted');
+        assert.ok(attempt < 10, 'The capture never went on until the Person had acted');
         if (!back) await person('giveBack');
         await waitFor(read, (value) => String(value) === String(phone), 'The Agent should have its device back');
       }
@@ -94,7 +94,7 @@ test('a capture in flight does not keep device emulation from the Agent or leave
     await takeOverInCapture(true);
     await settled(phone, 'Give back during the capture must apply the emulation again');
     // Nothing that was put off may lift it later: the Agent still has the device after its next capture.
-    await action('screenshot', { format: 'png' }).catch(() => undefined);
+    await action('screenshot', { format: 'png' });
     await settled(phone, 'The emulation must stay');
   });
 });

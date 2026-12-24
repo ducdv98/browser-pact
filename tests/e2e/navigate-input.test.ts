@@ -67,6 +67,27 @@ test('text goes only into the field that was cleared for it', async () => {
   });
 });
 
+test('text does not go to the field of another action that clicked in between', async () => {
+  await withHarness({}, async (harness) => {
+    const { broker, tabId, page } = await openBrokerPage(harness, 'Two fields at once', `${harness.urls.main}/input.html`);
+    const send = (typing: string, steps: InputStep[]) => broker.request('input.batch', { tabId, typing, steps, deadlineMs: 8_000 });
+    const click = async (typing: string, selector: string) => {
+      const point = await center(page, selector);
+      brokerResult(await send(typing, [
+        { method: 'Input.dispatchMouseEvent', params: { type: 'mousePressed', ...point, button: 'left', buttons: 1, clickCount: 1 } },
+        { method: 'Input.dispatchMouseEvent', params: { type: 'mouseReleased', ...point, button: 'left', buttons: 0, clickCount: 1 }, focus: { mark: true } },
+      ]));
+    };
+    const text = (value: string): InputStep[] => [{ method: 'Input.insertText', params: { text: value }, focus: { check: true } }];
+    await click('first', '#editor');
+    await click('second', '#other');
+    const error = brokerError(await send('first', text('aaaa')), 'ELEMENT_NOT_ACTIONABLE');
+    assert.match(error.message, /another action.*Nothing was typed/);
+    brokerResult(await send('second', text('bbbb')));
+    assert.deepEqual(await page.evaluate('[document.querySelector("#editor").value, document.querySelector("#other").value]'), ['', 'bbbb']);
+  });
+});
+
 /** Notes the trusted input that each document of the tab gets, with the query of its URL. The notes outlive the document. */
 const noteInput = `for (const type of ['mousedown', 'click', 'keydown', 'input', 'wheel']) {
   addEventListener(type, (event) => {

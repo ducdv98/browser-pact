@@ -81,11 +81,12 @@ function watchPage(quietMs: number, settleLimitMs: number, animationLimitMs: num
   };
 
   return {
-    look(text: string | null) {
+    /** Chrome gives the page no `null`, so without a text it is undefined. */
+    look(text?: string | null) {
       seen = changes;
       lookedAt = performance.now();
       wanted = text ?? undefined;
-      least = text === null ? 0 : countText(text);
+      least = wanted === undefined ? 0 : countText(wanted);
       return { ...place(), text: { count: least, document: performance.timeOrigin } };
     },
     /** Whether text has come that was not there at the look `before` the action. Another document had none of it then. */
