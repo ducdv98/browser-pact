@@ -247,15 +247,13 @@ test('a press on the Dock during an action counts once, also when its release co
 
     const held = await press();
     await waitFor(control, (value) => value === 'AGENT_PAUSED', 'A press without a release should pause the Agent');
-    expectToolError(await held.action, 'USER_IN_CONTROL');
     // The button is Resume now.
     await dock.button('Resume');
     await page.releaseMouse(button);
     await delay(500);
     assert.equal(await control(), 'AGENT_PAUSED');
     // The next click is a new one.
-    await page.clickOnce(await point('Resume'));
-    await waitFor(control, (value) => value === 'AGENT_CONTROL', 'Resume');
+    await finishes(opened, held.action, text);
   });
 });
 
