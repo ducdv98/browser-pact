@@ -209,7 +209,7 @@ The client times out a request after 60 s by default (per-call override), failin
 | `tabs.navigate` | `tabId`, `url` | navigation |
 | `downloads.list` | `spaceId` | `browser_downloads` |
 | `cdp` | `tabId`, `method`, `params`, `sessionId?`, `deadlineMs?` | every CDP command (`deadlineMs` clamped to 1–300 s) |
-| `input.batch` | `tabId`, `steps[]`, `label?`, `deadlineMs?` | every input action |
+| `input.batch` | `tabId`, `steps[]`, `label?`, `deadlineMs?`, `documents?` (up to 3 of `{frameId, loaderId, sessionId?}`: where the input may go) | every input action |
 | `screenshot` | `tabId`, capture options | `browser_screenshot`, reports |
 | `record.state` | `tabId`, `mode` (`live`, `clean`, null), `startedAt?` | recordings: hide effects, REC marks |
 | `panel.report` | `tabId`, `report?`, `recording?` | push report and recording data to the side panel |
@@ -611,7 +611,11 @@ Every input action returns JSON built in this order:
 
 **What the page does after the receipt** is told with the next tool result on that tab, once, as a text block of its own: `The page did more after the result of your last action: {navigated?, url?, title?, modal?, popups?, requests?}`. It holds a navigation with the page it led to, a modal that has opened since, tabs that the page has opened since, and requests that began within 100 ms after the receipt (not with `requests: false`). Only `browser_navigate`, which leaves the page, does not tell it.
 
-**A page that is leaving:** if the page asked for another document after the receipt, the next tool that needs the page waits for that document first, up to 1 s from the request. A click or typing whose target was found before the document changed is refused with `PAGE_NAVIGATED` and does nothing. A tool whose document or iframe goes away while it works fails with `PAGE_NAVIGATED` too, not with Chrome’s own message.
+**A navigation that a tool can have made:** `browser_evaluate` (also in a script), `browser_cdp` and `browser_debug` run code or commands of the Agent, so nobody can say whether they or the page made a navigation that came or was asked for while they were at work or in the 100 ms after them. It is told in the same 100 ms after a receipt, but as a text block of its own without that claim: `The page navigated after <tool> began, because of that tool or by itself: {navigated, url?, title?}`. A navigation of the page before the tool is still told as the page’s, with the `url` it led to.
+
+A link that opens another program (`mailto:`) is no navigation.
+
+**A page that is leaving:** if the page asked for another document after the receipt, the next tool that needs the page waits for that document first, up to 1 s from the request. An input whose document has changed is refused with `PAGE_NAVIGATED` and does nothing (see The document of an input). A tool whose document or iframe goes away while it works fails with `PAGE_NAVIGATED` too, not with Chrome’s own message. A frame that goes away during the search for a target is left out of it, so a target elsewhere is still found; if there is none, the tool fails with `PAGE_NAVIGATED`, not `ELEMENT_NOT_FOUND`.
 
 With `snapshot: true` a snapshot follows as a second text block, or `snapshot skipped: <reason>` when a JavaScript dialog is open, the page is still loading or does not answer, the agent was paused, or control changed.
 
@@ -651,6 +655,8 @@ While the Space is in `AGENT_CONTROL` or `AGENT_PAUSED`, the overlay in every fr
 
 ### Layer 2: the native gate (during an agent burst)
 
+**The document of an input.** A burst can wait in the queue behind an action that navigates. So the engine names, by frame and `loaderId`, the page’s document when the call came and the document each target was found in (for a target in a frame, the frame’s). Once a step has its destination document, and before anything is sent to it, the worker asks Chrome whether the named documents are still there; if not, the step fails with `PAGE_NAVIGATED` (`INPUT_INTERRUPTED` once input went out). The question goes out together with the request for the permit and only once for each destination document: the permit holds for one document, so a later one gets nothing. Coordinates, and keys and text without a target, have only the page’s document. Raw input through `browser_cdp` names none and goes to whatever page is there. A route change through the History API keeps the document.
+
 The engine sends an `input.batch`. The service worker, at the head of the Space’s queue:
 
 1. Closes Chrome’s native gate (`Input.setIgnoreInputEvents(true)`) and has the top document acknowledge making its blocker inert. With iframes on the page, the overlay waits for one paint (at most 500 ms) before acknowledging, because Chrome routes input to cross-site frames by the last painted hit-test data.
@@ -678,6 +684,7 @@ Every document asked during a step is revoked at its end, since an unanswered re
 | --- | --- |
 | Nothing dispatched before the deadline | `TIMEOUT` (safe to retry) |
 | Some steps dispatched, then deadline, a timeout or session end | `INPUT_INTERRUPTED` with `data.dispatched` (check the page first) |
+| Chrome ends the debugger during the last step, as it does when the page opens another program | success if the page’s document says that it got the step, else `INPUT_INTERRUPTED` |
 | Other errors | keep their code, add the dispatched count |
 | All steps on the path dispatched and confirmed | success, even if the deadline passes while only the gate is being restored |
 
@@ -1173,6 +1180,7 @@ One file per module, pure where possible. `tests/areas.ts` names the test files 
 - **Reports:** Markdown, evidence of a step, writes that stay in the report folder.
 - **Recorder:** Frames, timeline and limits.
 - **`browser_run` sandbox:** No file, network or child process; hard stops; limits.
+- **Page watcher:** How long a receipt and a picture wait, with a clock that the test moves.
 - **Input deadline:** What was dispatched when the time ran out.
 - **Frame input routing:** The frame that receives a point.
 - **Drag paths:** The points between the start and the end.

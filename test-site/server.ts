@@ -74,8 +74,9 @@ export async function startTestSite(env = process.env) {
         response.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Input lab"' }).end('Authentication required');
       } else if (resource) {
         const send = () => response.writeHead(200, resource.headers).end(resource.body);
-        if (resource.delayMs) {
-          const timer = setTimeout(send, resource.delayMs);
+        const delayMs = Number(new URL(request.url!, 'http://fixture').searchParams.get('ms') ?? resource.delayMs);
+        if (delayMs) {
+          const timer = setTimeout(send, delayMs);
           response.once('close', () => clearTimeout(timer));
         } else {
           send();

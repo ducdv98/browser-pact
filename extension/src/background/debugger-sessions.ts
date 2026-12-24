@@ -1,6 +1,6 @@
 import { shieldActive } from '../../../shared/control.ts';
 import { isLocalUrl } from '../../../shared/local-url.ts';
-import type { JsonObject } from '../../../shared/protocol.ts';
+import type { InputDocument, JsonObject } from '../../../shared/protocol.ts';
 import type { ProtocolFailure } from '../../../shared/protocol-error.ts';
 import { checkCdpPolicy } from './cdp-policy.ts';
 import { failure } from './failure.ts';
@@ -635,6 +635,27 @@ export class DebuggerSessions {
     }
   }
 
+  /** Whether each document is still the one in its frame. */
+  async hold(tab: SpaceTab, documents: InputDocument[], signal: AbortSignal) {
+    interface Tree { frame: { id: string; loaderId: string }; childFrames?: Tree[] }
+    const present = async ({ sessionId, frameId, loaderId }: InputDocument) => {
+      // The session of a cross-site frame ends with the frame.
+      const ended = () => sessionId !== undefined && !this.sessions.get(tab.tabId)?.children.has(sessionId);
+      if (ended()) return false;
+      try {
+        const { frameTree } = await this.gate<{ frameTree: Tree }>(tab, 'Page.getFrameTree', {}, signal, sessionId);
+        const holds = ({ frame, childFrames = [] }: Tree): boolean =>
+          (frame.id === frameId ? frame.loaderId === loaderId : childFrames.some(holds));
+        return holds(frameTree);
+      } catch (error) {
+        signal.throwIfAborted();
+        if (ended()) return false;
+        throw error;
+      }
+    };
+    return (await Promise.all(documents.map(present))).every(Boolean);
+  }
+
   /** Stands for the tab's debugger attachment; another attachment gives another value. */
   attachment(tab: SpaceTab): object | undefined {
     const session = this.sessions.get(tab.tabId);
@@ -708,7 +729,7 @@ export class DebuggerSessions {
     session.tab.lifetime.signal.throwIfAborted();
     if (error && typeof error === 'object' && 'code' in error) throw error;
     const message = chromeMessage(error);
-    if (/debugger is not attached|target closed|session (?:with given id )?(?:not found|closed)/i.test(message)) {
+    if (/debugger is not attached|detached while handling command|target closed|session (?:with given id )?(?:not found|closed)/i.test(message)) {
       const reason = failure('DEBUGGER_DETACHED', 'Chrome detached the debugger. Check the tab, then retry once.');
       // A detach issued by this extension can leave no onDetach notification.
       if (/debugger is not attached/i.test(message) && this.sessions.get(session.tab.tabId) === session) {

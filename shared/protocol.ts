@@ -152,6 +152,14 @@ export interface InputStep {
   focus?: JsonObject;
 }
 
+/** One document of a frame, as `Page.getFrameTree` names it. Another document in the same frame has another `loaderId`. */
+export interface InputDocument {
+  frameId: string;
+  loaderId: string;
+  /** The CDP session of a frame that another process draws. */
+  sessionId?: string;
+}
+
 interface SpaceIdArgs { spaceId: number }
 interface TabIdArgs { tabId: number }
 
@@ -184,7 +192,11 @@ export interface OperationArgs {
   };
   'downloads.list': SpaceIdArgs;
   cdp: TabIdArgs & { method: string; params: JsonObject; sessionId?: string; deadlineMs?: number; frameId?: string; evaluate?: boolean };
-  'input.batch': TabIdArgs & { steps: InputStep[]; label?: string; deadlineMs?: number };
+  'input.batch': TabIdArgs & {
+    steps: InputStep[]; label?: string; deadlineMs?: number;
+    /** The documents that the targets were found in. If one is not there any more, no step goes to a document that came since. */
+    documents?: InputDocument[];
+  };
   screenshot: TabIdArgs & JsonObject;
   'record.state': TabIdArgs & { mode: 'live' | 'clean' | null };
   'panel.report': TabIdArgs & { report?: PanelReport; recording?: PanelRecording | null };

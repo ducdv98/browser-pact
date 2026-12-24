@@ -1,13 +1,13 @@
 import type { z } from 'zod';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
-import type { InputStep, JsonObject } from '../shared/protocol.ts';
+import type { InputDocument, InputStep, JsonObject } from '../shared/protocol.ts';
 import type { BrokerClient } from './broker-client.ts';
 import { Blocks, json, text } from './blocks.ts';
 import { CONTEXT_GONE, Engine, fail } from './engine.ts';
 import type { Resolved, TabState } from './engine.ts';
 import { chordSteps, keyDescriptor } from './keys.ts';
 import { countText, declaration, elementState, expression, fieldValue, focusDeps, focusedField, focusReport, placeAfterFrames, readScroll, trackScroll, type ScrollReport, type Toggles } from './page-scripts.ts';
-import { isTimeout, lookAtPage, newPage, noteLate, pageReaction, REACTION_MS, settlePage, TOGGLE_MS, type PageReaction, type Reaction } from './page-watch.ts';
+import { countNavigations, isTimeout, lookAtPage, newPage, noteLate, pageReaction, REACTION_MS, settlePage, TOGGLE_MS, type PageReaction, type Reaction } from './page-watch.ts';
 import { tools } from './tool-schemas.ts';
 import { mergeEmulation } from './emulation.ts';
 import type { Emulation } from './emulation.ts';
@@ -84,8 +84,12 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     toggles?: boolean;
     readValue?: boolean;
   }
-  /** Sets on `reaction` what is known of its target. */
-  type Perform = (state: TabState, reaction: ActionReaction, prepared: Promise<unknown>) => Promise<JsonObject>;
+  /**
+   * Sets on `reaction` what is known of its target. `page` is the document that the call was meant for: the one that was
+   * there when it came. A call can wait behind another one that navigates, and then find its target in a page that the
+   * Agent has not seen, so each input goes with this document as well as with that of its target.
+   */
+  type Perform = (state: TabState, reaction: ActionReaction, prepared: Promise<unknown>, page: InputDocument | undefined) => Promise<JsonObject>;
 
   /** With `early`, the action starts while the page before it is still being read, and awaits `prepared` before its first input. */
   async function runAction(options: ActionOptions, perform: Perform, early = false) {
@@ -102,8 +106,10 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     const state = await engine.ensureTab(tabId);
     const startedAt = performance.now();
     let { navigations, sameDocument } = state;
-    const { windowOpens } = state;
+    const { windowOpens, topDocument } = state;
     state.navigating = undefined;
+    // What the page does from now on answers this action, not a tool that ended before it.
+    if (!state.navigator?.running) state.navigator = undefined;
     const prepared = Promise.all([
       lookAtPage(engine, state, options.waitForText)
         .catch(() => ({ url: state.lastUrl ?? '', title: state.lastTitle ?? '', modal: null, count: 0 })),
@@ -117,7 +123,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     void prepared.catch(() => undefined);
     if (!early) await prepared;
     const reaction: ActionReaction = { allowMs: REACTION_MS, fromNow: true };
-    const result = await perform(state, reaction, prepared).catch(async (error) => {
+    const result = await perform(state, reaction, prepared, topDocument).catch(async (error) => {
       await prepared.catch(() => undefined);
       throw error;
     });
@@ -187,7 +193,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       page = await answer(newPage(engine, state));
     }
     // What happens from here on is told with the next result.
-    const seen = { navigations: state.navigations, sameDocument: state.sameDocument };
+    const seen = countNavigations(state);
     if (lookAgain || moved()) spaceAfter = await spaceOfTab(tabId);
     const receipt: JsonObject = { ...result, ...(value === undefined ? {} : { value }) };
     if (silent) {
@@ -264,13 +270,13 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
 
   const labelFor = (label: string | undefined, fallback: string) => clip(label ?? fallback, 60);
 
-  async function clickTarget(tabId: number, resolved: Resolved, args: {
+  async function clickTarget(tabId: number, resolved: Resolved, page: InputDocument | undefined, args: {
     button: 'left' | 'right' | 'middle'; clickCount: number; humanlike?: boolean; label?: string; mark?: boolean;
   }) {
     const state = engine.tab(tabId);
     const steps = stepsForClick(resolved.point, args.button, args.clickCount, args.humanlike ?? false, state.lastPointer);
     if (args.mark) steps[steps.length - 1].focus = { mark: true };
-    await engine.inputBatch(tabId, steps, labelFor(args.label, 'Clicking'));
+    await engine.inputBatch(tabId, steps, { label: labelFor(args.label, 'Clicking'), documents: [page, resolved.document] });
     state.lastPointer = resolved.point;
   }
 
@@ -300,10 +306,10 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     }
   }
 
-  handle(definition('browser_click'), async (args) => runAction(args, async (state, reaction, prepared) => {
+  handle(definition('browser_click'), async (args) => runAction(args, async (state, reaction, prepared, page) => {
     const resolved = await engine.resolve(args.tabId, args.target, { force: args.force });
     await readyFor(state, prepared);
-    await clickTarget(args.tabId, resolved, args);
+    await clickTarget(args.tabId, resolved, page, args);
     const receipt: JsonObject = { clicked: resolved.desc, at: { x: resolved.point.x, y: resolved.point.y } };
     if (resolved.disabled) {
       receipt.disabled = true;
@@ -320,15 +326,16 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
   }, true));
 
   handle(definition('browser_hover'), async ({ tabId, target, label }) => {
+    const { topDocument: page } = await engine.ensureTab(tabId);
     const resolved = await engine.resolve(tabId, target, { force: true });
     const state = engine.tab(tabId);
     await engine.inputBatch(tabId, [{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: resolved.point.x, y: resolved.point.y, button: 'none', buttons: 0 } }],
-      labelFor(label, 'Hovering'));
+      { label: labelFor(label, 'Hovering'), documents: [page, resolved.document] });
     state.lastPointer = resolved.point;
     return { hovered: resolved.desc, at: { x: resolved.point.x, y: resolved.point.y } };
   });
 
-  handle(definition('browser_type'), async (args) => runAction(args, async (state, reaction, prepared) => {
+  handle(definition('browser_type'), async (args) => runAction(args, async (state, reaction, prepared, page) => {
     let focusTarget: Resolved | undefined;
     let receivedBy: string | undefined;
     // Once the text is in, the page can turn the field into one that shows it.
@@ -336,7 +343,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     if (args.target !== undefined) {
       focusTarget = await engine.resolve(args.tabId, args.target);
       await readyFor(state, prepared);
-      await clickTarget(args.tabId, focusTarget, { button: 'left', clickCount: 1, label: args.label, mark: true });
+      await clickTarget(args.tabId, focusTarget, page, { button: 'left', clickCount: 1, label: args.label, mark: true });
       if (focusTarget.objectId) {
         const focus = await engine.callOn<{ password: boolean; focused: boolean; editable: boolean; description: string; same: boolean; activeEditable: boolean; focusable: boolean }>(
           args.tabId, focusTarget.objectId,
@@ -380,7 +387,13 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     }
     if (first && steps.length && args.target !== undefined) steps[0].focus = { check: true };
     if (args.submit) steps.push(...chordSteps('Enter', process.platform));
-    if (steps.length) await engine.inputBatch(args.tabId, steps, labelFor(args.label, 'Typing'), 10_000 + args.text.length * 40);
+    if (steps.length) {
+      await engine.inputBatch(args.tabId, steps, { label: labelFor(args.label, 'Typing'), deadlineMs: 10_000 + args.text.length * 40, documents: [page, focusTarget?.document] })
+        .catch((error) => {
+          if (!focusTarget || !(error instanceof ProtocolFailure) || error.code !== 'PAGE_NAVIGATED') throw error;
+          fail('PAGE_NAVIGATED', `The page navigated after the click on ${focusTarget.desc}, so nothing was typed. Take a browser_snapshot to see the page as it is now.`);
+        });
+    }
     const typed = Array.from(args.text).length;
     if (focusTarget?.objectId && !focusTarget.inFrame) {
       watchTarget(reaction, focusTarget);
@@ -393,25 +406,26 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     return { typed, ...(value === undefined ? {} : { value }), ...(receivedBy ? { receivedBy } : {}) };
   }, true));
 
-  handle(definition('browser_press'), async (args) => runAction(args, async () => {
+  handle(definition('browser_press'), async (args) => runAction(args, async (_state, _reaction, prepared, page) => {
     const steps: InputStep[] = [];
     for (let i = 0; i < args.repeat; i += 1) {
       try { steps.push(...chordSteps(args.keys, process.platform)); } catch (error) { fail('BAD_REQUEST', (error as Error).message); }
     }
-    await engine.inputBatch(args.tabId, steps, 'Pressing keys', 10_000 + steps.length * 20);
+    await prepared;
+    await engine.inputBatch(args.tabId, steps, { label: 'Pressing keys', deadlineMs: 10_000 + steps.length * 20, documents: [page] });
     return { pressed: args.keys, repeat: args.repeat };
-  }));
+  }, true));
 
   handle(definition('browser_scroll'), async ({ tabId, target, dx, dy, label }) => {
-    const text = labelFor(label, 'Scrolling');
+    const { topDocument: page } = await engine.ensureTab(tabId);
+    let resolved: Resolved | undefined;
     // A recording shows one scroll, without the pointer move before it.
     const mouse = (type: string, at: { x: number; y: number }, wheel?: object) => engine.inputBatch(tabId, [{
       method: 'Input.dispatchMouseEvent', params: { type, x: at.x, y: at.y, ...wheel, button: 'none', buttons: 0 },
-    }], text, undefined, wheel !== undefined);
+    }], { label: labelFor(label, 'Scrolling'), record: wheel !== undefined, documents: [page, resolved?.document] });
     const boundsAfter = (item: Resolved, frames: number) =>
       engine.callOn<string>(tabId, item.objectId!, declaration(placeAfterFrames), [frames], item.sessionId, true, FRAME_WAIT_MS);
     let point: { x: number; y: number };
-    let resolved: Resolved | undefined;
     // Like a real mouse, be over the target before the wheel turns.
     if (target !== undefined) {
       resolved = await engine.resolve(tabId, target, { force: true });
@@ -468,13 +482,13 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     return { ...last, at: { x: point.x, y: point.y } };
   });
 
-  handle(definition('browser_select'), async (args) => runAction(args, async () => {
+  handle(definition('browser_select'), async (args) => runAction(args, async (_state, _reaction, _prepared, page) => {
     const resolved = await engine.resolve(args.tabId, args.target, { force: args.force });
     if (resolved.tag !== 'select') {
       fail('ELEMENT_NOT_ACTIONABLE', `${resolved.desc} is a <${resolved.tag}>, not a <select>. For a custom dropdown, click it, then click the option.`);
     }
     await engine.inputBatch(args.tabId, [{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: resolved.point.x, y: resolved.point.y, button: 'none', buttons: 0 } }],
-      labelFor(args.label, 'Selecting'));
+      { label: labelFor(args.label, 'Selecting'), documents: [page, resolved.document] });
     const wanted = Array.isArray(args.values) ? args.values : [args.values];
     const chosen = await engine.callOn<string[] | { missing: string }>(args.tabId, resolved.objectId!, declaration(function (this: HTMLSelectElement, values: string[]) {
       const options = Array.from(this.options);
@@ -509,7 +523,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     return { ...capabilities, inputGate: true };
   });
 
-  handle(definition('browser_drag'), async (args) => runAction(args, async () => {
+  handle(definition('browser_drag'), async (args) => runAction(args, async (_state, _reaction, _prepared, page) => {
     // Bringing the drop target into view can scroll the source, so the source is resolved again afterwards.
     await engine.resolve(args.tabId, args.from);
     const to = await engine.resolve(args.tabId, args.to, { force: true, dropTarget: true });
@@ -519,7 +533,8 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     }
     const { pointer, native } = buildDragPaths(from.point, to.point);
     const state = engine.tab(args.tabId);
-    const result = await engine.inputBatch(args.tabId, [...pointer, ...native], labelFor(args.label, 'Dragging'), 15_000);
+    const result = await engine.inputBatch(args.tabId, [...pointer, ...native],
+      { label: labelFor(args.label, 'Dragging'), deadlineMs: 15_000, documents: [page, from.document, to.document] });
     state.lastPointer = to.point;
     return { dragged: from.desc, to: to.desc, kind: result.kind ?? 'pointer' };
   }));
@@ -597,6 +612,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
   });
 
   handle(definition('browser_upload'), async ({ tabId, target, files, label }) => {
+    const { topDocument: page } = await engine.ensureTab(tabId);
     const paths: string[] = [];
     for (const file of files) {
       const resolved = await checkHostPath(file, 'read');
@@ -618,7 +634,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       await engine.cdp(tabId, 'Page.setInterceptFileChooserDialog', { enabled: true });
       const opened = engine.waitForEvent(tabId, 'Page.fileChooserOpened', 8_000, signal);
       void opened.catch(() => undefined);
-      await clickTarget(tabId, resolved, { button: 'left', clickCount: 1, label: labelFor(label, 'Uploading') });
+      await clickTarget(tabId, resolved, page, { button: 'left', clickCount: 1, label: labelFor(label, 'Uploading') });
       const chooser = await opened as { backendNodeId?: number; frameId?: string };
       if (chooser.backendNodeId === undefined) fail('CDP_ERROR', 'Chrome did not say which input opened the chooser.');
       const frame = (await engine.frames(tabId)).find((item) => item.frameId === chooser.frameId);

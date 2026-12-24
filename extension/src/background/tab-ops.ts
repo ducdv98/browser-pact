@@ -176,6 +176,14 @@ export class TabOperations {
     }
     if (args.label !== undefined) string(args.label, 'input label', 60);
     if (args.deadlineMs !== undefined) integer(args.deadlineMs, 'deadlineMs');
+    if (args.documents !== undefined) {
+      if (!Array.isArray(args.documents) || args.documents.length > 3) throw failure('BAD_REQUEST', 'Pass up to 3 input documents.');
+      for (const { frameId, loaderId, sessionId } of args.documents) {
+        string(frameId, 'frameId');
+        string(loaderId, 'loaderId');
+        if (sessionId !== undefined) string(sessionId, 'sessionId');
+      }
+    }
     const deadlineMs = args.deadlineMs ?? 10_000;
     const progress: InputProgress = { dispatched: 0, confirmed: 0, total: args.steps.length };
     return this.onTab(agent, args.tabId, async (tab, signal) => {

@@ -3,7 +3,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { expectToolError } from './g1-tools.ts';
+import { expectToolError, waitFor } from './g1-tools.ts';
 import { content, imageBlock, imagePixels, openPage, pngSize, screenshotMeta } from './g2-tools.ts';
 import { withHarness } from './harness.ts';
 import { dockOn } from './person.ts';
@@ -42,6 +42,23 @@ test('screenshot waits for what the page cannot be asked about and for running a
     };
     const black = [0, 0, 0, 255];
 
+    /**
+     * Starts a change of `ms` in the page and takes a picture, until the page changed after the picture was asked for and
+     * in time: a busy machine can be too late with either, and then the picture shows nothing about the wait.
+     */
+    const whileChanging = async (start: string, ms: number, x: number, y: number) => {
+      for (let attempt = 1; ; attempt += 1) {
+        await page.evaluate('void (window.changedAt = null)');
+        await delay(300);
+        await page.evaluate(start);
+        const askedAt = Date.now();
+        const seen = await pixel(x, y);
+        const changedAt = (await waitFor(() => page.evaluate<number | null>('changedAt'), (value) => value !== null, 'The page should change'))!;
+        if (changedAt > askedAt && changedAt < askedAt + ms + 15) return seen;
+        assert.ok(attempt < 10, `The page never changed in time; last: ${changedAt - askedAt} ms after the picture was asked for`);
+      }
+    };
+
     // Nobody outside sees when content of a frame or a shadow root changes.
     for (const kind of ['frame', 'shadow root']) {
       for (const ms of [60, 100]) {
@@ -55,7 +72,8 @@ test('screenshot waits for what the page cannot be asked about and for running a
             window.startInner = () => {
               const box = root.querySelector('#box');
               box.textContent = 'Loaded rows';
-              setTimeout(() => { box.style.background = '#000'; }, ${ms});
+              box.style.background = '#fff';
+              setTimeout(() => { box.style.background = '#000'; window.changedAt = Date.now(); }, ${ms});
             };
             resolve();
           };
@@ -69,10 +87,7 @@ test('screenshot waits for what the page cannot be asked about and for running a
             ready(inner.attachShadow({ mode: 'open' }));
           }
         })`);
-        await delay(300);
-        await page.evaluate('void setTimeout(startInner, 600)');
-        await delay(610);
-        assert.deepEqual(await pixel(150, 250), black, `${kind}, ${ms} ms`);
+        assert.deepEqual(await whileChanging('startInner()', ms, 150, 250), black, `${kind}, ${ms} ms`);
       }
     }
     await page.evaluate("document.querySelector('#inner').remove()");
@@ -83,21 +98,39 @@ test('screenshot waits for what the page cannot be asked about and for running a
     })()`);
     await action('click', { target: '#noop' });
     assert.deepEqual(await pixel(150, 250), black, 'A fade of 300 ms');
+    // Without the click, the picture is sure to be asked for during the fade.
+    await page.evaluate(`void (() => {
+      const fade = document.querySelector('#fade');
+      fade.ontransitionend = () => { window.changedAt = Date.now(); };
+      window.fadeAgain = () => {
+        fade.style.transition = 'none';
+        fade.style.background = '#fff';
+        fade.getBoundingClientRect();
+        fade.style.transition = 'background 400ms linear';
+        fade.style.background = '#000';
+      };
+    })()`);
+    assert.deepEqual(await whileChanging('fadeAgain()', 400, 150, 250), black, 'A fade that has just begun');
 
-    // Neither an endless animation nor a very long one is worth a wait.
+    // Neither an endless animation nor a very long one is worth a wait. The same page without them says how fast this machine is.
+    const quickest = async () => {
+      await delay(300);
+      const times: number[] = [];
+      for (let index = 0; index < 5; index += 1) {
+        const start = performance.now();
+        await reply('screenshot', { format: 'png' });
+        times.push(performance.now() - start);
+      }
+      return Math.min(...times);
+    };
+    const still = await quickest();
     await page.evaluate(`void (() => {
       const fade = document.querySelector('#fade');
       fade.animate([{ opacity: 1 }, { opacity: 0.5 }], { duration: 300, iterations: Infinity });
       fade.animate([{ left: 0 }, { left: '50px' }], 60_000);
     })()`);
-    await delay(300);
-    const times: number[] = [];
-    for (let index = 0; index < 5; index += 1) {
-      const start = performance.now();
-      await reply('screenshot', { format: 'png' });
-      times.push(performance.now() - start);
-    }
-    assert.ok(Math.min(...times) < 450, `Screenshots took ${times.map(Math.round)} ms`);
+    const moving = await quickest();
+    assert.ok(moving < still + 300, `A screenshot took ${Math.round(moving)} ms with animations and ${Math.round(still)} ms without`);
   });
 });
 

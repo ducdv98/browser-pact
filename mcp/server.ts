@@ -99,8 +99,7 @@ async function callTool(params: CallToolRequest['params']): Promise<{ reply: Cal
   const result = await runTool(definition, params);
   // A paused or busy page must not hold back the result; the next one looks again.
   if (looked && state?.lastReceipt) await Promise.race([looked, new Promise((resolve) => { setTimeout(resolve, 250).unref(); })]);
-  const late = state && await takeLate(engine, state);
-  if (late) result.reply.content.push({ type: 'text', text: `The page did more after the result of your last action: ${JSON.stringify(late)}` });
+  for (const text of state ? await takeLate(engine, state) : []) result.reply.content.push({ type: 'text', text });
   return result;
 }
 

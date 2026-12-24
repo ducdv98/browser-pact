@@ -36,6 +36,17 @@ test('the input outcome depends on dispatch and confirmation, including late gat
   assert.deepEqual(inputOutcome({ dispatched: 3, confirmed: 3, total: 3, expired: true }), { ok: true });
 });
 
+test('an input refused for another document says that nothing was sent, or how much was', () => {
+  const error = { code: 'PAGE_NAVIGATED', message: 'The page navigated.' } as const;
+  const none = inputOutcome({ dispatched: 0, confirmed: 0, total: 3, error });
+  assert.ok(!none.ok);
+  assert.equal(none.error.code, 'PAGE_NAVIGATED');
+  assert.match(none.error.message, /Nothing was dispatched.*browser_snapshot/);
+  const some = inputOutcome({ dispatched: 1, confirmed: 1, total: 3, error });
+  assert.ok(!some.ok);
+  assert.equal(some.error.code, 'INPUT_INTERRUPTED');
+});
+
 test('admits a permit at 100 ms remaining and refuses it at 99 ms', () => {
   assert.equal(permitHasTime(1_500, 1_400), true);
   assert.equal(permitHasTime(1_500, 1_401), false);

@@ -67,7 +67,9 @@ export function inputOutcome(progress: InputProgress): InputOutcome {
       if (dispatched > 0) return { ok: false, error: interrupted(progress, error.message) };
       return { ok: false, error: { code: 'TIMEOUT', message: `${error.message} Nothing was dispatched. It is safe to retry.`, data: { dispatched } } };
     }
-    return { ok: false, error: { code: error.code, message: error.message, data: { dispatched } } };
+    const message = error.code === 'PAGE_NAVIGATED'
+      ? `${error.message} Nothing was dispatched. Take a browser_snapshot to see the page as it is now.` : error.message;
+    return { ok: false, error: { code: error.code, message, data: { dispatched } } };
   }
   if (progress.confirmed >= progress.total && dispatched >= progress.total) return { ok: true };
   if (dispatched === 0) {

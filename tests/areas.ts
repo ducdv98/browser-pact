@@ -29,6 +29,7 @@ export const unitAreas: Record<string, readonly string[]> = {
   ],
   Recorder: ['recorder'],
   '`browser_run` sandbox': ['run-sandbox'],
+  'Page watcher': ['page-watch'],
   'Input deadline': ['input-deadline'],
   'Frame input routing': ['frame-input-routing'],
   'Drag paths': ['drag-paths'],
