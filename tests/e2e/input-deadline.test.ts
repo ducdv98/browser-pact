@@ -235,3 +235,18 @@ test('the native gate opens again when Chrome never answered the command that cl
     await waitFor(() => worker.evaluate<boolean[]>('gate'), (gate) => gate.length > 1 && gate.at(-1) === false, 'The gate should open again');
   });
 });
+
+test('an action that ends in the middle of a key lets go of it, and the page hears of it', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, batch } = await openBrokerPage(harness, 'Held key', `${harness.urls.main}/input.html`);
+    await page.evaluate("document.querySelector('#editor').focus()");
+    const key = (type: string, name: string, code: string, delayMs = 0) => (
+      { method: 'Input.dispatchKeyEvent' as const, delayMs, params: { type, key: name, code, ...(type === 'keyDown' && name === 'a' ? { text: 'a' } : {}) } });
+    const reply = await batch([
+      key('keyDown', 'Shift', 'ShiftLeft'), key('keyDown', 'a', 'KeyA'), key('keyUp', 'a', 'KeyA', 20_000), key('keyUp', 'Shift', 'ShiftLeft'),
+    ], 3_000, 30_000);
+    assert.equal(brokerError(reply, 'INPUT_INTERRUPTED').data?.dispatched, 2);
+    const keys = () => page.evaluate<string>("observed.keys.map(({ type, key }) => type + ' ' + key).filter((entry) => !entry.startsWith('keypress')).join()");
+    await waitFor(keys, (seen) => seen === 'keydown Shift,keydown a,keyup a,keyup Shift', 'Both keys should be let go');
+  });
+});

@@ -39,6 +39,29 @@ export async function extensionWorker(harness: Harness): Promise<Worker> {
   return harness.browser.attach(worker.targetId);
 }
 
+/**
+ * Chrome's answer to one debugger command stays back until `goOn`, so that something can happen in the middle of an
+ * action on a machine of any speed. `match` is an expression over `method` and `params`; `count` picks the nth match.
+ */
+export async function holdAnswer(worker: Worker, match: string, count = 1) {
+  await worker.evaluate(`{
+    const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+    const { promise, resolve } = Promise.withResolvers();
+    let left = ${count};
+    globalThis.answerHeld = false;
+    globalThis.goOn = resolve;
+    chrome.debugger.sendCommand = async (target, method, params) => {
+      const result = await send(target, method, params);
+      if (${match} && --left === 0) { globalThis.answerHeld = true; await promise; }
+      return result;
+    };
+  }`);
+  return {
+    held: () => waitFor(() => worker.evaluate<boolean>('answerHeld'), Boolean, 'Chrome should have taken the command'),
+    goOn: () => worker.evaluate('void goOn()'),
+  };
+}
+
 export const windows = (harness: Harness) =>
   harness.person.extension.evaluate<chrome.windows.Window[]>('chrome.windows.getAll({ populate: true })');
 

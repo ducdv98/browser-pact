@@ -5,6 +5,7 @@ import { askTimeoutMs, createInputDeadline, inputOutcome, permitHasTime } from '
 import { ProtocolFailure } from '../../shared/protocol-error.ts';
 import type { ErrorCode, InputStep, JsonObject } from '../../shared/protocol.ts';
 import type { BrokerClient } from '../../mcp/broker-client.ts';
+import { buildDragPaths } from '../../shared/drag-paths.ts';
 import { Engine } from '../../mcp/engine.ts';
 import { ToolCall } from '../../mcp/tool-call.ts';
 
@@ -75,7 +76,7 @@ async function failedCall(code: ErrorCode, bursts: [InputStep[], number][], data
   const call = new ToolCall();
   for (const [steps, dispatched] of bursts) call.input(steps, Promise.resolve()).dispatched = dispatched;
   const message = code === 'TIMEOUT' ? 'Late. Nothing was dispatched. It is safe to retry.' : 'Chrome dropped the input.';
-  const error = await call.corrected(new ProtocolFailure({ code, message, data: { dispatched: bursts.at(-1)![1], ...data } }));
+  const error = await call.told(new ProtocolFailure({ code, message, data: { dispatched: bursts.at(-1)![1], ...data } }));
   assert.ok(error instanceof ProtocolFailure);
   return error;
 }
@@ -112,4 +113,24 @@ test('input that nobody answered for is not reported as a timeout, which would b
     assert.match(error.message, /Check the page before you retry/);
     return true;
   });
+});
+
+test('an ended call counts a click or a drag once it is finished, and a drag as a drag', async () => {
+  const stopped = new ProtocolFailure({ code: 'STOPPED', message: 'Stopped.' });
+  const { pointer, native } = buildDragPaths({ x: 1, y: 1 }, { x: 90, y: 90 });
+  const drag = [...pointer, ...native];
+  const doubleClick = [...click, ...click.slice(1)];
+  for (const [steps, dispatched, dragged, words] of [
+    [click, 1, false, 'No click, key or text was sent to the page.'],
+    [click, 2, false, 'Already sent to the page: 0 of 1 clicks (1 begun, not finished). Check the page before you go on.'],
+    [click, 3, false, 'Already sent to the page: 1 of 1 clicks. Check the page before you go on.'],
+    [doubleClick, 4, false, 'Already sent to the page: 1 of 2 clicks (1 begun, not finished). Check the page before you go on.'],
+    [drag, 5, false, 'Already sent to the page: 0 of 1 drags (1 begun, not finished). Check the page before you go on.'],
+    // Chrome's own drag needs fewer steps.
+    [drag, 7, true, 'Already sent to the page: 1 of 1 drags. Check the page before you go on.'],
+  ] as const) {
+    const call = new ToolCall();
+    Object.assign(call.input([...steps], Promise.resolve()), { dispatched, dragged });
+    assert.equal((await call.told(stopped) as Error).message, `Stopped. ${words}`);
+  }
 });

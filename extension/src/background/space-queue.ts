@@ -1,5 +1,5 @@
 import type { GateDecision } from '../../../shared/control.ts';
-import { SpaceExecutor } from '../../../shared/executor.ts';
+import { type CUT_SHORT, SpaceExecutor } from '../../../shared/executor.ts';
 
 export function interruptible<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) {
@@ -18,14 +18,14 @@ export class SpaceQueue {
   private readonly gates = new Map<string, () => GateDecision>();
   readonly executor = new SpaceExecutor({ gate: (job) => this.gates.get(job)!() });
 
-  async run<T>(gate: () => GateDecision, run: (signal: AbortSignal) => T | Promise<T>, options: {
+  async run<T>(gate: () => GateDecision, run: (signal: AbortSignal) => T | Promise<T | typeof CUT_SHORT>, options: {
     method?: string; deadlineMs?: number; queuedSignal?: AbortSignal;
   } = {}) {
     const job = String(++this.nextJob);
     this.gates.set(job, gate);
     const controller = new AbortController();
     try {
-      return await this.executor.enqueue({ ...options, agent: job, run: () => run(controller.signal) });
+      return await this.executor.enqueue<T>({ ...options, agent: job, run: () => run(controller.signal) });
     } catch (error) {
       controller.abort(error);
       throw error;

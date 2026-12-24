@@ -13,7 +13,7 @@ import { ambiguousTarget, checkSelectorSyntax, coveredTarget, notFoundTarget, re
 import type { TargetError } from './selector-errors.ts';
 import { buildSnapshot, createSnapshotRefs } from './snapshot.ts';
 import type { DomInfo, SnapshotDocument, SnapshotRefs } from './snapshot.ts';
-import { isControlError, isPointerMove, ToolCall } from './tool-call.ts';
+import { isControlError, ToolCall } from './tool-call.ts';
 import { emulationCommands, matchRule } from './emulation.ts';
 import type { Emulation, InterceptRule } from './emulation.ts';
 
@@ -30,7 +30,7 @@ const PAGE_TOOLS = new Set(['click', 'type', 'press', 'select', 'drag', 'hover',
   'wait', 'evaluate', 'emulate', 'run'].map((name) => `browser_${name}`));
 /** Tools that also end at once when their tab or Space goes away. The others learn that from their next request. */
 const WATCHING_TOOLS = new Set(['click', 'type', 'press', 'select', 'drag', 'wait'].map((name) => `browser_${name}`));
-/** Tools whose answer says what the page has got when the Person ends them. */
+/** Tools whose error says what the page has got. */
 const INPUT_TOOLS = new Set(['click', 'type', 'press', 'select', 'drag', 'hover', 'scroll', 'upload'].map((name) => `browser_${name}`));
 /** Tools that run code or commands of the Agent, which can navigate the page as well as the page itself can. */
 const NAVIGATING_TOOLS = new Set(['browser_evaluate', 'browser_cdp', 'browser_debug']);
@@ -254,10 +254,7 @@ export class Engine {
     } catch (error) {
       if (isControlError(error)) call.end(error);
       const reason = call.error ?? error;
-      if (!INPUT_TOOLS.has(name)) throw reason;
-      if (isControlError(reason)) throw await call.told(reason);
-      // A scroll says itself what became of the wheel.
-      throw name === 'browser_scroll' ? reason : await call.corrected(reason);
+      throw INPUT_TOOLS.has(name) ? await call.told(reason) : reason;
     } finally {
       watch.dispose();
     }
@@ -974,7 +971,7 @@ export class Engine {
 
   /**
    * `documents`: where the targets were found. Chrome's queue can hold the input until another page has come.
-   * What a pause cuts short goes on after Resume, where it stopped. With `aimed`, input that a pause has held back
+   * What a pause cuts short goes on after Resume, in the extension. With `aimed`, input that a pause has held back
    * before more than pointer moves went out fails instead (`isInputPaused`), so that the caller can look at the page again.
    */
   async inputBatch(tabId: number, steps: InputStep[], { label, deadlineMs, record = true, documents = [], aimed = false }: {
@@ -984,31 +981,22 @@ export class Engine {
     const known = documents.filter((document, index) => document !== undefined
       && documents.findIndex((other) => other?.loaderId === document.loaderId) === index) as InputDocument[];
     const finished = Promise.withResolvers<void>();
-    const input = this.broker.toolCall?.input(steps, finished.promise);
-    let sent = 0;
-    const count = (dispatched: number) => {
-      sent += dispatched;
-      if (input) input.dispatched = sent;
-    };
+    const call = this.broker.toolCall;
+    const input = call?.input(steps, finished.promise);
     state.actedAt = performance.now();
     try {
-      for (;;) {
-        const from = sent;
-        const [next, ...others] = steps.slice(from);
-        try {
-          const result = await this.broker.request<{ dispatched: number; kind?: 'pointer' | 'html5' }>('input.batch', {
-            tabId, steps: [from && !isPointerMove(next) ? { ...next, focus: { resumed: true } } : next, ...others], label, deadlineMs,
-            ...(known.length ? { documents: known } : {}), ...(aimed && !from ? { aimed } : {}),
-          }, (deadlineMs ?? 10_000) + 8_000);
-          count(result.dispatched);
-          if (record && sent > 0) this.recordingHooks?.recordInput(tabId, steps, label);
-          return { ...result, dispatched: sent };
-        } catch (error) {
-          if (error instanceof ProtocolFailure) count(Number(error.data?.dispatched ?? 0));
-          if (!isInputPaused(error)) throw from ? this.cutShort(error, sent, steps.length) : this.unanswered(error);
-          if (aimed && steps.slice(0, sent).every(isPointerMove)) throw error;
-        }
+      const result = await this.broker.request<{ dispatched: number; kind?: 'pointer' | 'html5' }>('input.batch', {
+        tabId, steps, label, deadlineMs, ...(known.length ? { documents: known } : {}), ...(aimed ? { aimed } : {}),
+      }, (deadlineMs ?? 10_000) + 8_000);
+      if (input) Object.assign(input, { dispatched: result.dispatched, dragged: true });
+      if (record && result.dispatched > 0) this.recordingHooks?.recordInput(tabId, steps, label);
+      return result;
+    } catch (error) {
+      if (input && isInputPaused(error)) call!.forget(input);
+      else if (input && error instanceof ProtocolFailure) {
+        Object.assign(input, { dispatched: Number(error.data?.dispatched ?? 0), dragged: error.data?.dragged === true });
       }
+      throw this.unanswered(error);
     } finally {
       state.actedAt = performance.now();
       finished.resolve();
@@ -1020,19 +1008,6 @@ export class Engine {
     if (!(error instanceof ProtocolFailure) || error.code !== 'TIMEOUT' || !error.data?.noReply) return error;
     return new ProtocolFailure({
       code: 'INPUT_INTERRUPTED', message: `${error.message} The page can have got some of the input or all of it. Check the page before you retry.`, data: error.data,
-    });
-  }
-
-  /** The error of input whose first part went out before a pause. The rest does not know of that part. */
-  private cutShort(error: unknown, sent: number, total: number) {
-    const refused: boolean = isControlError(error);
-    if (refused || !(error instanceof ProtocolFailure)) return error;
-    const reason = error.code === 'PAGE_NAVIGATED' ? 'The page navigated while the agent was paused, so the rest of the input was not sent.'
-      : error.code === 'TIMEOUT' ? 'Chrome did not take the rest of the input in time after the pause.' : error.message;
-    return new ProtocolFailure({
-      code: error.code === 'PAGE_NAVIGATED' || error.code === 'TIMEOUT' ? 'INPUT_INTERRUPTED' : error.code,
-      message: `${reason} In all, ${sent} of ${total} input step(s) were dispatched. Check the page before you retry.`,
-      data: { dispatched: sent },
     });
   }
 

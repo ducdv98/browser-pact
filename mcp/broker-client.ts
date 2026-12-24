@@ -14,7 +14,7 @@ import { PROTOCOL_VERSION } from '../shared/protocol.ts';
 import { isControlError } from './tool-call.ts';
 import type { ToolCall } from './tool-call.ts';
 import type {
-  AgentEvent, BrokerToClient, Hello, Operation, OperationArgs, Welcome,
+  AgentEvent, BrokerToClient, Hello, Operation, OperationArgs, SpaceSummary, Welcome,
 } from '../shared/protocol.ts';
 
 const agentKey = randomBytes(12).toString('base64url');
@@ -29,6 +29,8 @@ const pausable = new Set<Operation>([
 ]);
 
 interface Pending {
+  /** Gives a request that a pause can hold back its whole time again. */
+  restart?: () => void;
   finish: (result: unknown, error?: Error) => void;
 }
 
@@ -48,6 +50,7 @@ interface RunContext {
 export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
   private readonly run = new AsyncLocalStorage<RunContext>();
   private readonly call = new AsyncLocalStorage<ToolCall>();
+  private readonly pausedSpaces = new Set<number>();
   readonly home = resolveStateFolder(homedir(), process.env);
   readonly agentName = process.env.BROWSER_PACT_AGENT_NAME ?? `claude-code-${process.pid}`;
   private connection?: Connection;
@@ -89,6 +92,7 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
     return this.call.getStore();
   }
 
+  /** Ends what waits of a run, or a request by its `requestId`. */
   async cancelRun(runId: string) {
     if (!this.connection || this.connection.socket.destroyed) return;
     await this.outsideRun(() => this.request('run.cancel', { runId }, 1_000)).catch(() => undefined);
@@ -105,6 +109,8 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
     if (cancellation?.aborted) return Promise.reject(cancellation.reason);
     const connection = this.connection ?? this.outsideRun(() => this.connect());
     const id = ++this.nextId;
+    const requestId = `request-${id}`;
+    const giveUp = () => { if (op !== 'run.cancel') void this.cancelRun(requestId); };
     const replyBudget = timeoutMs + (pausable.has(op) ? PAUSE_TIMEOUT_MS : 0);
     return new Promise((resolve, reject) => {
       const finish = (result: unknown, error?: Error) => {
@@ -115,18 +121,29 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
         if (error) reject(error);
         else resolve(result as Result);
       };
-      const timer = setTimeout(() => finish(undefined, new ProtocolFailure({
-        code: 'TIMEOUT',
-        message: 'The Broker did not reply before the deadline.',
-        data: { noReply: true },
-      })), replyBudget);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const expire = () => {
+        finish(undefined, new ProtocolFailure({
+          code: 'TIMEOUT',
+          message: 'The Broker did not reply before the deadline.',
+          data: { noReply: true },
+        }));
+        giveUp();
+      };
+      const restart = () => {
+        clearTimeout(timer);
+        timer = setTimeout(expire, replyBudget);
+      };
+      restart();
+      // What an ended call still waits for must not go out. Its reply tells how much of it did.
+      call?.ended.catch(() => { if (connection.pending.has(id)) giveUp(); });
       const abort = () => finish(undefined, cancellation?.reason);
-      connection.pending.set(id, { finish });
+      connection.pending.set(id, { finish, ...(pausable.has(op) ? { restart } : {}) });
       cancellation?.addEventListener('abort', abort, { once: true });
       void connection.ready.then(() => {
         if (!connection.pending.has(id)) return;
         try {
-          connection.socket.write(JSON.stringify({ t: 'req', id, op, args: run ? { ...args, runId: run.id } : args }) + '\n');
+          connection.socket.write(JSON.stringify({ t: 'req', id, op, args: { ...args, ...(run ? { runId: run.id } : {}), requestId } }) + '\n');
         } catch {
           finish(undefined, new ProtocolFailure({ code: 'BAD_REQUEST', message: 'Invalid request.' }));
         }
@@ -138,6 +155,12 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
 
   close(): void {
     this.connection?.socket.destroy();
+  }
+
+  /** The time for a reply allows for one long pause. After each pause it begins again. */
+  private followPause({ pending }: Connection, { spaceId, control }: SpaceSummary) {
+    if (control === 'AGENT_PAUSED') this.pausedSpaces.add(spaceId);
+    else if (this.pausedSpaces.delete(spaceId)) for (const { restart } of pending.values()) restart?.();
   }
 
   private connectionLost(connection: Connection) {
@@ -196,6 +219,7 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
         resolve(message);
         this.emit('event', { type: 'extension', connected: message.extensionReady });
       } else if (message.t === 'evt') {
+        if (message.event.type === 'control') this.followPause(connection, message.event.space);
         this.emit('event', message.event);
       } else if (message.t === 'res') {
         connection.pending.get(message.id)?.finish(

@@ -511,6 +511,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       }
     };
     const point = await aim(engine.tab(tabId), prepare, (at) => mouse('mouseWheel', at, { deltaX: dx, deltaY: dy }));
+    if (broker.toolCall) broker.toolCall.acted = true;
     engine.tab(tabId).lastPointer = point;
     let last: ScrollReport = { scrolled: false, moved: [] };
     let stable = 0;

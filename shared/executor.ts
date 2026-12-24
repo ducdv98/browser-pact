@@ -27,12 +27,16 @@ interface ExecutorOptions {
   pauseTimeoutMs?: number;
 }
 
+/** What a command gives back when a pause cut it short. It keeps its place in the queue, and runs again after Resume. */
+export const CUT_SHORT = Symbol('cut short');
+
 interface Command<T> {
   agent: string;
   method?: string;
   deadlineMs?: number;
+  /** Ends a command that waits. One that is at work goes on, but does not run again after a pause. */
   queuedSignal?: AbortSignal;
-  run: () => T | PromiseLike<T>;
+  run: () => T | typeof CUT_SHORT | PromiseLike<T | typeof CUT_SHORT>;
 }
 
 interface Job {
@@ -42,35 +46,15 @@ interface Job {
 
 interface AgentJob extends Job {
   agent: string;
+  /** Runs from the start of a pause, or from when the command came if that was later, whether it waits or is at work. */
   pauseTimer?: ReturnType<typeof setTimeout>;
-  stopWatching?: () => void;
-  queuedSignal?: AbortSignal;
+  /** Of a command that is at work. */
+  deadline?: ReturnType<typeof pausableTimer>;
 }
-
-/** Counts down only while the Agent may work. A pause that lasts too long ends the command too. */
-interface Countdown { pause(): void; resume(): void }
 
 function commandError(code: ErrorCode, message: string) {
   return Object.assign(new Error(message), { code });
 }
-
-function createJob<T>(run: () => T | PromiseLike<T>) {
-  const { promise, resolve, reject } = Promise.withResolvers<T>();
-  const job: Job = {
-    async start() {
-      try {
-        resolve(await run());
-      } catch (error) {
-        reject(error);
-      }
-    },
-    reject,
-  };
-  return { job, promise };
-}
-
-const pausedTooLong = (ms: number) => commandError(
-  'AGENT_PAUSED_TIMEOUT', `The human paused the agent and did not resume within ${ms} ms.`);
 
 /** A timer that stands still between `pause` and `resume`. */
 export function pausableTimer(ms: number, run: () => void) {
@@ -97,49 +81,18 @@ export function pausableTimer(ms: number, run: () => void) {
   };
 }
 
-async function runWithDeadline<T>(
-  run: Command<T>['run'], requested = COMMAND_TIMEOUT_MS, pauseTimeoutMs: number, watch: (countdown: Countdown) => () => void,
-): Promise<T> {
-  const deadlineMs = Number.isNaN(requested)
-    ? COMMAND_TIMEOUT_MS
-    : Math.min(MAX_DEADLINE_MS, Math.max(MIN_DEADLINE_MS, requested));
-  const { promise: ended, reject } = Promise.withResolvers<never>();
-  const timer = pausableTimer(deadlineMs, () => {
-    reject(commandError('TIMEOUT', `The command did not finish within ${deadlineMs} ms. Check the page before retrying.`));
-  });
-  let pauseTimer: ReturnType<typeof setTimeout> | undefined;
-  const unwatch = watch({
-    pause() {
-      timer.pause();
-      pauseTimer ??= setTimeout(() => reject(pausedTooLong(pauseTimeoutMs)), pauseTimeoutMs);
-    },
-    resume() {
-      timer.resume();
-      clearTimeout(pauseTimer);
-      pauseTimer = undefined;
-    },
-  });
-
-  try {
-    return await Promise.race([run(), ended]);
-  } finally {
-    unwatch();
-    timer.clear();
-    clearTimeout(pauseTimer);
-  }
-}
-
 export class SpaceExecutor {
   readonly #gate: ExecutorOptions['gate'];
   readonly #pauseTimeoutMs: number;
-  readonly #queue = new Set<AgentJob>();
+  /** All commands without an answer. */
+  readonly #jobs = new Set<AgentJob>();
+  #queue = new Set<AgentJob>();
   readonly #bypass = new Set<AgentJob>();
   readonly #exclusive = new Set<Job>();
   #running: 'command' | 'exclusive' | null = null;
   #activeBypass = 0;
   #paused = false;
   #pauses = 0;
-  readonly #countdowns = new Set<Countdown>();
 
   constructor({ gate, pauseTimeoutMs = PAUSE_TIMEOUT_MS }: ExecutorOptions) {
     this.#gate = gate;
@@ -155,94 +108,114 @@ export class SpaceExecutor {
     if (paused === this.#paused) return;
     this.#paused = paused;
     if (paused) this.#pauses += 1;
-    for (const countdown of this.#countdowns) {
-      if (paused) countdown.pause();
-      else countdown.resume();
+    for (const job of this.#jobs) {
+      if (paused) {
+        job.deadline?.pause();
+        this.#limitPause(job);
+      } else {
+        job.deadline?.resume();
+        clearTimeout(job.pauseTimer);
+      }
     }
   }
 
-  #watchPauses(countdown: Countdown) {
-    this.#countdowns.add(countdown);
-    if (this.#paused) countdown.pause();
-    return () => { this.#countdowns.delete(countdown); };
+  #limitPause(job: AgentJob) {
+    job.pauseTimer = setTimeout(() => {
+      job.reject(commandError('AGENT_PAUSED_TIMEOUT', `The human paused the agent and did not resume within ${this.#pauseTimeoutMs} ms.`));
+      this.#drain();
+    }, this.#pauseTimeoutMs);
   }
 
   enqueue<T>({ agent, method, deadlineMs, queuedSignal, run }: Command<T>): Promise<T> {
     if (queuedSignal?.aborted) return Promise.reject(queuedSignal.reason);
-    const { job, promise } = createJob(() => runWithDeadline(run, deadlineMs, this.#pauseTimeoutMs, (countdown) => this.#watchPauses(countdown)));
-    const command: AgentJob = { ...job, agent, queuedSignal };
-    const bypass = method !== undefined && BYPASS_METHODS.has(method);
-    const queue = bypass ? this.#bypass : this.#queue;
-    if (queuedSignal) {
-      const cancel = () => {
-        this.#remove(command, queue);
-        command.reject(queuedSignal.reason);
-        this.notify();
-      };
-      queuedSignal.addEventListener('abort', cancel, { once: true });
-      command.stopWatching = () => queuedSignal.removeEventListener('abort', cancel);
-    }
-    queue.add(command);
-    if (bypass) {
+    const { promise, resolve, reject } = Promise.withResolvers<T>();
+    const limitMs = deadlineMs === undefined || Number.isNaN(deadlineMs)
+      ? COMMAND_TIMEOUT_MS
+      : Math.min(MAX_DEADLINE_MS, Math.max(MIN_DEADLINE_MS, deadlineMs));
+    const cancel = () => {
+      if (!this.#queue.has(job) && !this.#bypass.has(job)) return;
+      job.reject(queuedSignal!.reason);
+      this.notify();
+    };
+    const end = () => {
+      this.#jobs.delete(job);
+      this.#queue.delete(job);
+      this.#bypass.delete(job);
+      clearTimeout(job.pauseTimer);
+      queuedSignal?.removeEventListener('abort', cancel);
+    };
+    const job: AgentJob = {
+      agent,
+      reject: (error) => { end(); reject(error); },
+      start: async () => {
+        const deadline = pausableTimer(limitMs, () => job.reject(
+          commandError('TIMEOUT', `The command did not finish within ${limitMs} ms. Check the page before retrying.`)));
+        if (this.#paused) deadline.pause();
+        job.deadline = deadline;
+        try {
+          // The promise is there for the timers, which end a command that is at work too.
+          const result = await Promise.race([run(), promise]);
+          if (result !== CUT_SHORT) {
+            end();
+            resolve(result as T);
+          } else {
+            queuedSignal?.throwIfAborted();
+            this.#queue = new Set([job, ...this.#queue]);
+          }
+        } catch (error) {
+          job.reject(error);
+        } finally {
+          deadline.clear();
+          job.deadline = undefined;
+        }
+      },
+    };
+    queuedSignal?.addEventListener('abort', cancel, { once: true });
+    this.#jobs.add(job);
+    if (this.#paused) this.#limitPause(job);
+    if (method !== undefined && BYPASS_METHODS.has(method)) {
+      this.#bypass.add(job);
       this.#drainBypass();
     } else {
+      this.#queue.add(job);
       this.#drain();
     }
     return promise;
   }
 
   exclusive<T>(run: () => T | PromiseLike<T>): Promise<T> {
-    const { job, promise } = createJob(run);
-    this.#exclusive.add(job);
+    const { promise, resolve, reject } = Promise.withResolvers<T>();
+    this.#exclusive.add({ reject, start: async () => { try { resolve(await run()); } catch (error) { reject(error); } } });
     this.#drain();
     return promise;
   }
 
   notify(): void {
-    this.#drain(true);
-    this.#drainBypass(true);
+    this.#drain();
+    this.#drainBypass();
   }
 
   cancelQueued(code: ErrorCode, message: string): void {
-    for (const queue of [this.#queue, this.#bypass]) {
-      for (const job of queue) {
-        this.#remove(job, queue);
-        job.reject(commandError(code, message));
-      }
-    }
-    for (const job of this.#exclusive) job.reject(commandError(code, message));
+    for (const job of [...this.#queue, ...this.#bypass, ...this.#exclusive]) job.reject(commandError(code, message));
     this.#exclusive.clear();
   }
 
-  #remove(job: AgentJob, queue: Set<AgentJob>): void {
-    queue.delete(job);
-    clearTimeout(job.pauseTimer);
-    job.stopWatching?.();
-  }
-
+  /** Starts the command, or ends it if it may not run. False if it has to wait for Resume. */
   #tryStart(job: AgentJob, queue: Set<AgentJob>, start: (job: Job) => void): boolean {
     try {
-      job.queuedSignal?.throwIfAborted();
       const decision = this.#gate(job.agent);
-      if (decision.kind === 'wait') {
-        job.pauseTimer ??= setTimeout(() => {
-          this.#remove(job, queue);
-          job.reject(pausedTooLong(this.#pauseTimeoutMs));
-          this.#drain();
-        }, this.#pauseTimeoutMs);
-        return false;
-      }
+      if (decision.kind === 'wait') return false;
       if (decision.kind === 'reject') throw commandError(decision.code, decision.message);
-      this.#remove(job, queue);
-      start(job);
     } catch (error) {
-      this.#remove(job, queue);
       job.reject(error);
+      return true;
     }
+    queue.delete(job);
+    start(job);
     return true;
   }
 
-  #drain(recheckPaused = false): void {
+  #drain(): void {
     if (this.#running !== null) return;
 
     const exclusive = this.#exclusive.values().next().value;
@@ -255,7 +228,6 @@ export class SpaceExecutor {
     }
 
     for (const job of this.#queue) {
-      if (job.pauseTimer !== undefined && !recheckPaused) return;
       const removed = this.#tryStart(job, this.#queue, (ready) => this.#start(ready, 'command'));
       if (!removed || this.#running !== null) return;
     }
@@ -270,10 +242,9 @@ export class SpaceExecutor {
     });
   }
 
-  #drainBypass(recheckPaused = false): void {
+  #drainBypass(): void {
     for (const job of this.#bypass) {
       if (this.#running === 'exclusive') return;
-      if (job.pauseTimer !== undefined && !recheckPaused) continue;
       this.#tryStart(job, this.#bypass, (ready) => {
         this.#activeBypass += 1;
         void ready.start().then(() => {

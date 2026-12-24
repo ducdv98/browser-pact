@@ -1,28 +1,45 @@
 import { inputBlockedMessage } from '../shared/input-blocked.ts';
+import { isPointerMove } from '../shared/input-deadline.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 import type { ErrorCode, InputStep } from '../shared/protocol.ts';
 
 /** How long the answer of an ended call waits to hear how much of its last input went out. */
-const LAST_INPUT_MS = 250;
+const LAST_INPUT_MS = 1_000;
 /** The answers that say that the Agent may not work on, whatever the call was doing. */
 const CONTROL_CODES = new Set<ErrorCode>(['USER_IN_CONTROL', 'STOPPED', 'AGENT_PAUSED_TIMEOUT']);
+/** Ends that come from outside the call, at any moment of it. Their own words say nothing of what the call did. */
+const OUTSIDE_CODES = new Set<ErrorCode>([
+  ...CONTROL_CODES, 'TAB_CLOSED', 'SPACE_CLOSED', 'TAB_NOT_IN_SPACE', 'DEBUGGER_DETACHED', 'EXTENSION_NOT_CONNECTED',
+]);
 
 export const isControlError = (error: unknown): error is ProtocolFailure =>
   error instanceof ProtocolFailure && CONTROL_CODES.has(error.code) && error.data?.paused !== true;
 
-export const isPointerMove = ({ method, params }: InputStep) => method === 'Input.dispatchMouseEvent' && params.type === 'mouseMoved';
-
-/** What the Agent understands as one input: a click and not its press, a key and not its release. */
-function inputKind(step: InputStep) {
-  const { method, params: { type } } = step;
-  if (step.drag) return type === 'mousePressed' ? 'drags' : undefined;
-  if (method === 'Input.insertText') return 'texts';
-  if (method === 'Input.dispatchKeyEvent') return type === 'keyUp' ? undefined : 'keys';
-  if (type === 'mousePressed') return 'clicks';
-  return type === 'mouseWheel' ? 'wheel turns' : undefined;
+interface SentInput {
+  steps: InputStep[];
+  dispatched: number;
+  /** The release or the drop of a drag went out. Chrome's own drag skips steps, so their number does not tell. */
+  dragged?: boolean;
+  done: Promise<unknown>;
 }
 
-interface SentInput { steps: InputStep[]; dispatched: number; done: Promise<unknown> }
+/** What the Agent understands as one input: a click or a drag once the button is released, a key once it is down. */
+function countInput({ steps, dispatched, dragged }: SentInput) {
+  const sent = steps.slice(0, dispatched);
+  const count = (matches: (step: InputStep) => boolean) => ({ sent: sent.filter(matches).length, total: steps.filter(matches).length });
+  const mouse = (type: string) => count(({ method, params }) => method === 'Input.dispatchMouseEvent' && params.type === type);
+  const pressed = mouse('mousePressed');
+  if (steps.some((step) => step.drag)) {
+    return [{ kind: 'drags', sent: dragged ? 1 : 0, total: 1, begun: pressed.sent > 0 && !dragged }];
+  }
+  const { sent: clicked } = mouse('mouseReleased');
+  return [
+    { kind: 'clicks', sent: clicked, total: pressed.total, begun: pressed.sent > clicked },
+    { kind: 'wheel turns', ...mouse('mouseWheel'), begun: false },
+    { kind: 'keys', ...count(({ method, params }) => method === 'Input.dispatchKeyEvent' && params.type !== 'keyUp'), begun: false },
+    { kind: 'texts', ...count(({ method }) => method === 'Input.insertText'), begun: false },
+  ].filter(({ total }) => total > 0);
+}
 
 /** One call of a tool on a page, from its start until the Agent has its answer. */
 export class ToolCall {
@@ -53,48 +70,48 @@ export class ToolCall {
     return input;
   }
 
-  /** Whether more than pointer moves went out. With `blocked`, apart from the last step, which Chrome held back. */
-  private sentInput(blocked = false) {
-    return this.sent.some(({ steps, dispatched }, index) => {
-      const last = blocked && index === this.sent.length - 1 ? 1 : 0;
-      return steps.slice(0, Math.max(0, dispatched - last)).some((step) => !isPointerMove(step));
-    });
+  /** For input that only moved the pointer before a pause, and is aimed again. */
+  forget(input: SentInput) {
+    this.sent.splice(this.sent.indexOf(input), 1);
   }
 
-  /** Corrects an error that knows only of the last input of the call: whether a retry is safe depends on all of it. */
-  async corrected(error: unknown): Promise<unknown> {
-    if (!(error instanceof ProtocolFailure) || this.acted) return error;
-    if (error.code === 'INPUT_BLOCKED') {
-      return new ProtocolFailure({ code: error.code, message: inputBlockedMessage(this.sentInput(true)), data: error.data });
-    }
-    if (error.code !== 'TIMEOUT' || !this.sentInput()) return error;
-    const message = error.data?.dispatched === 0 ? 'The rest of the input did not go out in time.' : error.message;
-    return this.told(new ProtocolFailure({ code: 'INPUT_INTERRUPTED', message, data: error.data }));
-  }
-
-  /** The error for the Agent, with what the page has already got. */
-  async told(error: ProtocolFailure): Promise<ProtocolFailure> {
+  /**
+   * The error for the Agent, with what the page has got from the whole call. An error of the input knows only of the
+   * last burst, and whether a retry is safe depends on all of them.
+   */
+  async told(error: unknown): Promise<unknown> {
+    // That one says itself that the action ran.
+    if (!(error instanceof ProtocolFailure) || (this.acted && error.code === 'TIMEOUT' && !error.data?.noReply)) return error;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const known = await Promise.race([
       Promise.allSettled(this.sent.map(({ done }) => done)).then(() => true),
       new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), LAST_INPUT_MS); }),
     ]);
     clearTimeout(timer);
-    return new ProtocolFailure({ code: error.code, message: `${error.message} ${this.summary(known)}`, data: error.data });
-  }
-
-  private summary(known: boolean) {
-    const counts = this.sent.flatMap(({ steps, dispatched }) => {
-      const kinds = [...new Set(steps.map(inputKind))].filter((kind) => kind !== undefined);
-      return kinds.map((kind) => {
-        const count = (some: InputStep[]) => some.filter((step) => inputKind(step) === kind).length;
-        return { sent: count(steps.slice(0, dispatched)), text: `${count(steps.slice(0, dispatched))} of ${count(steps)} ${kind}` };
-      });
-    });
-    const sent = counts.some((count) => count.sent) ? `Already sent to the page: ${counts.map(({ text }) => text).join(', ')}.` : '';
-    if (this.acted) return `${sent} The action is done; only its result is missing. Do not repeat it; check the page.`.trim();
-    if (this.changing) return `${sent} The change of the field can have been made. Check the page before you go on.`.trim();
-    if (!known) return `${sent} More of the last input can have gone out. Check the page before you go on.`.trim();
-    return sent ? `${sent} Check the page before you go on.` : 'No click, key or text was sent to the page.';
+    let { code, message } = error;
+    const { data } = error;
+    // Chrome held the last step back.
+    const blocked = code === 'INPUT_BLOCKED' ? this.sent.at(-1) : undefined;
+    const inputs = this.sent.map((input) => (input === blocked ? { ...input, dispatched: Math.max(0, input.dispatched - 1) } : input));
+    const some = inputs.some(({ steps, dispatched }) => steps.slice(0, dispatched).some((step) => !isPointerMove(step)));
+    if (blocked) message = inputBlockedMessage(some);
+    if (code === 'TIMEOUT' && some) {
+      code = 'INPUT_INTERRUPTED';
+      if (data?.dispatched === 0) message = 'The rest of the input did not go out in time.';
+    }
+    const outside = OUTSIDE_CODES.has(code);
+    if (!some && !outside) return blocked ? new ProtocolFailure({ code, message, data }) : error;
+    const words = [message];
+    if (some) {
+      const counts = inputs.flatMap(countInput).map(({ kind, sent, total, begun }) =>
+        `${sent} of ${total} ${kind}${begun ? ' (1 begun, not finished)' : ''}`);
+      words.push(`Already sent to the page: ${counts.join(', ')}.`);
+    }
+    if (this.acted) words.push('The action is done; only its result is missing. Do not repeat it; check the page.');
+    else if (outside && this.changing) words.push('The change of the field can have been made. Check the page before you go on.');
+    else if (!known) words.push('More of the last input can have gone out. Check the page before you go on.');
+    else if (!some) words.push('No click, key or text was sent to the page.');
+    else if (!/check the page/i.test(message)) words.push('Check the page before you go on.');
+    return new ProtocolFailure({ code, message: words.join(' '), data });
   }
 }

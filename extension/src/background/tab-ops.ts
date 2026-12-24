@@ -1,12 +1,12 @@
 import { isLocalUrl, LOCAL_URL_MESSAGE } from '../../../shared/local-url.ts';
-import { pausableTimer } from '../../../shared/executor.ts';
-import { inputOutcome, inputPaused } from '../../../shared/input-deadline.ts';
+import { CUT_SHORT, pausableTimer } from '../../../shared/executor.ts';
+import { inputOutcome, inputPaused, isInputPaused, isPointerMove } from '../../../shared/input-deadline.ts';
 import type { InputProgress } from '../../../shared/input-deadline.ts';
 import { ProtocolFailure } from '../../../shared/protocol-error.ts';
 import type { OperationArgs } from '../../../shared/protocol.ts';
 import { DebuggerSessions, protectedPage } from './debugger-sessions.ts';
 import { interruptible } from './space-queue.ts';
-import { errorCode, failure, integer, string } from './failure.ts';
+import { checkedFailure, errorCode, failure, integer, string } from './failure.ts';
 import { localFailure } from './local-file-guard.ts';
 import type { Agent, Space, SpaceRegistry, SpaceTab } from './spaces.ts';
 import type { InputGate } from './input-gate.ts';
@@ -76,7 +76,7 @@ export class TabOperations {
     this.debuggerSessions = debuggerSessions;
   }
 
-  private async onTab<T>(agent: Agent, tabId: number, run: (tab: SpaceTab, signal: AbortSignal) => Promise<T>, options: {
+  private async onTab<T>(agent: Agent, tabId: number, run: (tab: SpaceTab, signal: AbortSignal) => Promise<T | typeof CUT_SHORT>, options: {
     method?: string; deadlineMs?: number; allowUnmanaged?: boolean; recoverLocal?: boolean; queuedSignal?: AbortSignal;
     /** Fails if the Person pauses the Agent before the command starts. */
     notAfterPause?: boolean;
@@ -85,7 +85,8 @@ export class TabOperations {
     const { space } = tab;
     const { executor } = space.queue;
     const { paused, pauses } = executor;
-    return space.queue.run(() => {
+    let started = false;
+    return space.queue.run<T>(() => {
       const decision = this.registry.decision(space, agent);
       if (space.summary.owner === agent.agentKey && space.ownerProof === agent.reconnectProof) {
         tab.lifetime.signal.throwIfAborted();
@@ -94,9 +95,10 @@ export class TabOperations {
           throw localFailure();
         }
       }
-      if (options.notAfterPause && decision.kind !== 'reject' && (paused || executor.pauses !== pauses)) throw inputPaused(0);
+      if (options.notAfterPause && !started && decision.kind !== 'reject' && (paused || executor.pauses !== pauses)) throw inputPaused();
       return decision;
     }, async (deadline) => {
+      started = true;
       const signals = [deadline, space.commands.signal, tab.lifetime.signal];
       if (!options.recoverLocal || !tab.local) signals.push(tab.localDocument.signal);
       const signal = AbortSignal.any(signals);
@@ -193,9 +195,21 @@ export class TabOperations {
     const deadlineMs = args.deadlineMs ?? 10_000;
     const progress: InputProgress = { dispatched: 0, confirmed: 0, total: args.steps.length };
     return this.onTab(agent, args.tabId, async (tab, signal) => {
-      const receipt = await this.gate.batch(agent, tab, { ...args, deadlineMs }, signal, progress);
-      this.registry.recordActivity(tab.space);
-      return receipt;
+      const { confirmed } = progress;
+      const [next, ...others] = args.steps.slice(confirmed);
+      const steps = confirmed && !isPointerMove(next) ? [{ ...next, focus: { resumed: true } }, ...others] : [next, ...others];
+      try {
+        const receipt = await this.gate.batch(agent, tab, { ...args, steps, deadlineMs }, signal, progress);
+        this.registry.recordActivity(tab.space);
+        return receipt;
+      } catch (error) {
+        if (!isInputPaused(error)) throw error;
+        // The page never got a step that was to be sent again.
+        progress.dispatched = progress.confirmed;
+        // The page can change during the pause, so what has only moved the pointer is aimed again.
+        if (args.aimed && args.steps.slice(0, progress.confirmed).every(isPointerMove)) throw error;
+        return CUT_SHORT;
+      }
     },
       { method: 'input.batch', deadlineMs: deadlineMs + 3_000, queuedSignal, notAfterPause: args.aimed === true }).catch((error: unknown) => {
       // The queue ends an action that waits for Chrome too long, and does not know what has gone out.
@@ -204,20 +218,13 @@ export class TabOperations {
         const outcome = inputOutcome({ ...progress, error: { code: 'TIMEOUT', message: 'Chrome did not answer in time.' } });
         if (!outcome.ok) throw new ProtocolFailure(outcome.error);
       }
-      // Stop, Take over or a closed tab ends the action at once, before the gate can say how far it came.
-      if (error instanceof ProtocolFailure && progress.dispatched && error.data?.dispatched === undefined) {
-        const { message, data } = error;
-        throw new ProtocolFailure({
-          code: error.code, message: `${message} ${progress.dispatched} of ${progress.total} input step(s) were dispatched before that.`,
-          data: { ...data, dispatched: progress.dispatched },
-        });
-      }
-      const code = errorCode(error);
-      if (error instanceof Error && (code === 'USER_IN_CONTROL' || code === 'STOPPED' || code === 'AGENT_PAUSED_TIMEOUT')
-        && (error as ProtocolFailure).data?.dispatched === undefined) {
-        throw new ProtocolFailure({ code, message: error.message, data: { dispatched: progress.dispatched } });
-      }
-      throw error;
+      // Many ends come from outside the gate, which alone would know how far the action came.
+      const ended = checkedFailure(error);
+      if (!(ended instanceof ProtocolFailure)) throw error;
+      const { code, message, data } = ended;
+      throw new ProtocolFailure({
+        code, message, data: { ...data, dispatched: progress.dispatched, ...(progress.dragged ? { dragged: true } : {}) },
+      });
     });
   }
 
