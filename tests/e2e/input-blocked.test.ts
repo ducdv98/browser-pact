@@ -87,7 +87,8 @@ test('a click on a scrollbar is no lost click', async () => {
       await action('click', { target });
       assert.equal(await page.evaluate('pressed.pop()'), id);
     }
-    assert.ok(await page.evaluate<number>('scrollY') > 0, 'The page should have scrolled');
+    // Chrome scrolls with its next drawings, after the click is done.
+    await waitFor(() => page.evaluate<number>('scrollY'), (top) => top > 0, 'The page should scroll');
   });
 });
 
