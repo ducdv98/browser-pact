@@ -10,6 +10,8 @@ export interface Permit {
   x?: number;
   y?: number;
   key?: string;
+  /** Which of Alt, Control, Meta and Shift the key comes with, as in `Input.dispatchKeyEvent`. */
+  modifiers?: number;
   /** Lifetime in milliseconds from the moment the permit is installed. */
   lifetimeMs: number;
   /** What the step does to a button or a key. The permit admits only the events that follow from it. Without it, a whole click. */
@@ -34,6 +36,8 @@ export interface PermitReport {
   saw: number;
   /** Trusted input events of any origin seen since the gate was armed. */
   seenSinceArm: number;
+  /** The document got the press of this step. */
+  pressed: boolean;
   /** The page got the step's own input only after the permit ended, so the overlay kept it from the page. */
   refusedLate: boolean;
   clicked: boolean;
@@ -42,8 +46,8 @@ export interface PermitReport {
   humanButtons: number;
   /** The Agent pressed something that Chrome's own drag can start from, and none has started. */
   canDrag: boolean;
-  /** The same, and a Person's mouse moved since, which prevents that drag. */
-  dragSpoiled: boolean;
+  /** Chrome itself follows the mouse for what the Agent pressed last. A move of the Person's mouse ends that. */
+  followed: boolean;
   /** The page has not got the Agent's drop, although it accepted one or a Person's mouse took the drag elsewhere. */
   dropMissing: boolean;
   /** The document may not report blocked input (injected late). */
@@ -81,7 +85,7 @@ export type DockFocus = { type: 'dock-focus'; backward: boolean };
 
 /** The Person's mouse was in a frame at that time, so not on the Dock. Chrome does not always tell the top document that it left. */
 export type MouseInFrame = { type: 'mouse-in-frame'; at: number };
-/** The Person's mouse moved over this document at that time (ms since 1970). Sent at most every 50 ms. */
+/** The Person's mouse moved over this document at that time (ms since 1970). Sent at most every 50 ms, unless the document is armed. */
 export type MouseMoved = { type: 'mouse-moved'; at: number };
 /** The Person pressed a mouse button beside the Dock while an action runs. Sent at most every 50 ms. */
 export type HumanPress = { type: 'human-press' };

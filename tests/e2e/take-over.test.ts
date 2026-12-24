@@ -316,8 +316,12 @@ test('input that Chrome never answers does not hold up the next action', async (
     await worker.evaluate(`{
       const send = chrome.debugger.sendCommand.bind(chrome.debugger);
       let lost = false;
+      globalThis.buttons = [];
       chrome.debugger.sendCommand = (target, method, params) => {
-        if (lost || params?.type !== 'mousePressed') return send(target, method, params);
+        const sent = send(target, method, params);
+        if (/^mouse(Pressed|Released)$/.test(params?.type)) buttons.push(params.type);
+        if (lost || params?.type !== 'mousePressed') return sent;
+        // Chrome takes the press, and only its answer is lost.
         lost = true;
         return new Promise(() => {});
       };
@@ -325,7 +329,31 @@ test('input that Chrome never answers does not hold up the next action', async (
     const first = await call('click', { target: '#human' });
     // TIMEOUT would promise the Agent that the page got nothing: the move and the press went out.
     assert.match(expectToolError(first, 'INPUT_INTERRUPTED'), /2 of 3 input step.*check the page/i);
+    // The cleanup goes on after the reply.
+    await waitFor(() => worker.evaluate<string[]>('buttons'), (sent) => sent.join() === 'mousePressed,mouseReleased', 'The held button should be let go');
     toolResult(await call('click', { target: '#human' }));
     assert.equal(await page.evaluate("observed.mouse.filter(({ type, id }) => type === 'click' && id === 'human').length"), 1);
+  });
+});
+
+test('an action that Stop or a closed tab ends after a press says how much input went out', async () => {
+  await withHarness({}, async (harness) => {
+    const mouse = (type: string, x: number, delayMs = 0) => (
+      { method: 'Input.dispatchMouseEvent' as const, delayMs, params: { type, x, y: 2, button: 'left', buttons: 1, clickCount: 1 } });
+    for (const end of ['close', 'stop']) {
+      const { page, tabId, batch } = await openBrokerPage(harness, `Ends by ${end}`, `${harness.urls.main}/input.html?${end}`);
+      await page.evaluate("window.released = 0, addEventListener('mouseup', () => { released++; }, true)");
+      // The last step is far off, so the action is still running when it ends.
+      const running = batch([mouse('mouseMoved', 2), mouse('mousePressed', 2), mouse('mouseReleased', 2), mouse('mouseMoved', 3, 20_000)], 30_000, 40_000);
+      await waitFor(() => page.evaluate('released'), (count) => count === 1, 'The Agent should click');
+      if (end === 'close') await harness.person.closeTab(tabId);
+      else await dockOn(page).click('Stop');
+      const reply = await running;
+      assert.equal(reply.ok, false);
+      if (reply.ok) continue;
+      assert.match(reply.error.code, end === 'close' ? /^(TAB_CLOSED|SPACE_CLOSED)$/ : /^STOPPED$/);
+      assert.match(reply.error.message, /3 of 4 input step\(s\) were dispatched/);
+      assert.equal(reply.error.data?.dispatched, 3);
+    }
   });
 });

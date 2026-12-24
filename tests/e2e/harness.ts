@@ -48,7 +48,8 @@ interface Harness {
   callToolReply(agent: number, name: string, args?: Record<string, unknown>): ReturnType<Client['callTool']>;
   callTool(agent: number, name: string, args?: Record<string, unknown>): Promise<unknown>;
   connectBroker(): Promise<{
-    request<Op extends Operation>(op: Op, args: OperationArgs[Op]): Promise<Response>;
+    /** Waits 2 s for the reply, or `ms`. */
+    request<Op extends Operation>(op: Op, args: OperationArgs[Op], ms?: number): Promise<Response>;
   }>;
 }
 
@@ -368,10 +369,10 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
         }
         let nextId = 0;
         return {
-          async request(op, args) {
+          async request(op, args, ms) {
             const id = ++nextId;
             peer.send({ t: 'req', id, op, args });
-            const response = await peer.receive('res') as Response;
+            const response = await peer.receive('res', ms) as Response;
             if (response.id !== id) throw new HarnessError('Broker returned the wrong request id');
             if (!response.ok) sawPlaceholder(`${response.error.code}: ${response.error.message}`);
             return response;

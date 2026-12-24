@@ -106,6 +106,7 @@ export const e2eAreas: Record<string, readonly string[]> = {
   'Spaces and control': [
     'close-space',
     'isolation',
+    'pause',
     'spaces-create',
     'take-over',
   ],
@@ -115,6 +116,7 @@ export const e2eAreas: Record<string, readonly string[]> = {
     'iframes', // Drags, touches and held buttons.
     'input-blocked',
     'input-deadline',
+    'kept-page',
     'navigate-input',
     'take-over', // Input that Chrome holds up.
   ],

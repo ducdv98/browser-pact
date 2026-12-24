@@ -119,11 +119,11 @@ test('a late step that the deadline leaves no time to send again still counts as
     const { page, batch, tabId } = await openBrokerPage(harness, 'Late at the deadline', `${harness.urls.main}/input.html`);
     const worker = await extensionWorker(harness);
     await makeStepsLate(worker, tabId);
-    // The first action attaches the debugger. The late step alone takes 1.6 s of the 2 s that the wire waits.
+    // The first action attaches the debugger, which would use up a part of the deadline.
     brokerResult(await batch([{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: 1, y: 1 } }]));
     await page.evaluate('document.querySelector("#editor").focus()');
     await worker.evaluate("globalThis.late = { busy: 'browser', step: 'keyDown' }");
-    const error = brokerError(await batch([keyStep('keyDown', 'z'), keyStep('keyUp', 'z')], 1_500), 'INPUT_INTERRUPTED');
+    const error = brokerError(await batch([keyStep('keyDown', 'z'), keyStep('keyUp', 'z')], 1_500, 10_000), 'INPUT_INTERRUPTED');
     assert.equal(error.data?.dispatched, 1);
     assert.deepEqual(await page.evaluate('[document.querySelector("#editor").value, observed.keys]'), ['', []]);
   });

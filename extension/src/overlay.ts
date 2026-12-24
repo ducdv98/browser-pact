@@ -44,6 +44,8 @@ let state: DockState | null = null;
 let recordingMode: RecordingMode = null;
 let shield = false;
 let connection: chrome.runtime.Port | undefined;
+/** The page came back from the browser's memory, and the worker has not said yet who is in control. */
+let returning = false;
 let leaseUntil = 0;
 let expiry: number | undefined;
 /** What had the focus in this frame when Tab led to the Dock. Chrome clears it when another frame takes the focus. */
@@ -106,7 +108,8 @@ function isOverDock(x: number, y: number) {
 function reportMouse({ clientX, clientY, timeStamp }: MouseEvent) {
   // While a button is held, Chrome can send a frame the mouse that is outside it.
   const inside = clientX >= 0 && clientY >= 0 && clientX < innerWidth && clientY < innerHeight;
-  if (!shield || !inside || performance.now() - mouseReportedAt < MOUSE_REPORT_MS) return;
+  // During an action each move counts: one is enough to cut a drag of the Agent.
+  if (!shield || !inside || (!gate.armed && performance.now() - mouseReportedAt < MOUSE_REPORT_MS)) return;
   mouseReportedAt = performance.now();
   send({ type: 'mouse-moved', at: performance.timeOrigin + timeStamp });
 }
@@ -213,6 +216,7 @@ if (!topFrame) window.addEventListener('focus', (event) => { if (event.target ==
 /** Again does nothing, unless the page took the listeners away with document.open(). */
 function listen() {
   for (const type of inputEvents) window.addEventListener(type, filterInput, { capture: true, passive: false });
+  gate.listen();
 }
 listen();
 
@@ -398,6 +402,7 @@ function send(request: OverlayRequest) {
 
 function disconnected() {
   connection = undefined;
+  returning = false;
   clearInterval(heartbeat);
   clearTimeout(expiry);
   heartbeat = undefined;
@@ -471,7 +476,27 @@ function connect() {
       heartbeat = undefined;
     }
     setState(message.state);
+    if (returning) {
+      returning = false;
+      host.removeAttribute('data-capture');
+      syncVisualVisibility();
+    }
   });
 }
 
 connect();
+
+// Chrome closes the ports of a page that it keeps for a step back, and does not tell the page.
+window.addEventListener('pageshow', (event) => {
+  if (!event.isTrusted || !event.persisted) return;
+  const kept = shield ? state : null;
+  connection?.disconnect();
+  disconnected();
+  connect();
+  if (!kept || !connection) return;
+  // Keep the Person's input out until the worker answers, but show nothing that may be over.
+  returning = true;
+  setState(kept);
+  host.setAttribute('data-capture', '');
+  syncVisualVisibility();
+});

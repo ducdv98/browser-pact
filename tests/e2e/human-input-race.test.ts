@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { expectToolError, waitFor } from './g1-tools.ts';
 import { brokerError, brokerResult, center, openBrokerPage, openPage } from './g2-tools.ts';
 import { extensionWorker } from './g3-tools.ts';
@@ -96,9 +97,14 @@ test('a Person event that Chrome took before the permit, or of another kind, sta
     const key = { key: 'a', code: 'KeyB' };
     const old = `{ const timestamp = Date.now() / 1000 - 5; await realSend(target, 'Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyB', text: 'a', timestamp }); }`;
     const typed = [['keydown', 'KeyA'], ['keyup', 'KeyA']];
+    const select = `{ const key = { key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, modifiers: 2, commands: ['selectAll'] };
+      await realSend(target, 'Input.dispatchKeyEvent', { type: 'keyDown', ...key }); }`;
     const clicked = [['mousedown', 0], ['mouseup', 0], ['click', 0]];
     for (const [name, type, before, tool, args, seen] of [
       ['a key taken before the permit', 'keyDown', old, 'press', { keys: 'a' }, typed],
+      ['the same key with Control', 'keyDown', select, 'press', { keys: 'a' }, typed],
+      // Nobody can tell this key from the Agent's. The page gets one of the two, which is what the Agent asked for.
+      ['the same key', 'keyDown', person('dispatchKeyEvent', { type: 'keyDown', ...key, text: 'a' }), 'press', { keys: 'a' }, [['keydown', 'KeyB'], ['keyup', 'KeyA']]],
       ['the release of the same key', 'keyDown', person('dispatchKeyEvent', { type: 'keyUp', ...key }), 'press', { keys: 'a' }, typed],
       ['a press of another button', 'mousePressed', person('dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'right', buttons: 2, clickCount: 1 }),
         'click', { target: '#agent' }, clicked],
@@ -110,7 +116,7 @@ test('a Person event that Chrome took before the permit, or of another kind, sta
       await action(tool, args);
       assert.deepEqual(await page.evaluate('seen'), seen, name);
     }
-    assert.equal(await page.evaluate('document.querySelector("#editor").value'), 'aa');
+    assert.equal(await page.evaluate('document.querySelector("#editor").value'), 'aaaa');
   });
 });
 
@@ -148,7 +154,10 @@ test('a silent document of the press is noticed also when another document got t
       if (port.sender?.tab?.id !== ${tabId} || !port.sender.frameId) return;
       const post = port.postMessage.bind(port);
       port.postMessage = (message) => {
-        if (globalThis.silent && message.type === 'gate-revoke') throw new Error('The frame is gone.');
+        if (globalThis.silent && message.type === 'gate-revoke') {
+          globalThis.unasked = (globalThis.unasked ?? 0) + 1;
+          throw new Error('The frame is gone.');
+        }
         post(message);
       };
     })`);
@@ -174,5 +183,107 @@ test('a silent document of the press is noticed also when another document got t
     ]), 'INPUT_INTERRUPTED');
     assert.match(error.message, /the click could not be confirmed/);
     assert.equal(await page.evaluate('released'), 1, 'The page should have got the release');
+    assert.ok(await worker.evaluate<number>('globalThis.unasked') > 0, 'The iframe should not have reported');
+  });
+});
+
+test("a Person's mouse move that cuts a drag of the Agent is told, and one that does no harm is not", async () => {
+  await withHarness({}, async (harness) => {
+    const { page, call, tabId } = await openPage(harness, 'Cut drags', `${harness.urls.main}/input.html`);
+    const worker = await extensionWorker(harness);
+    const style = 'position: absolute; left: 50px; top: 50px; width: 200px';
+    const box = `<div id="item" style="${style}; height: 40px; background: silver"></div>`;
+    const capture = `item.onpointerdown = (event) => { if (prevents) event.preventDefault(); item.setPointerCapture(event.pointerId); };
+      item.onpointerup = () => { ended = true; };`;
+    // Chrome starts to follow the mouse with the press, so the first move after it is enough.
+    const early = ['mousePressed', 'after'] as const;
+    // A captured pointer that is lost right before the release keeps the element from getting it.
+    const late = ['mouseReleased', 'before'] as const;
+    const cases = [
+      ['a captured pointer', box, `prevents = false; ${capture}`, [early, late], true],
+      ['a captured pointer without mouse events', box, `prevents = true; ${capture}`, [early, late], true],
+      ['a slider', `<input id="item" type="range" style="all: revert; ${style}">`, '', [early], true],
+      ['a text field', `<input id="item" value="The quick brown fox jumps" style="all: revert; ${style}">`, '', [early], true],
+      ['a selection', `<p id="item" style="${style}">The quick brown fox jumps over the lazy dog</p>`, '', [early], true],
+      ['a page that follows the mouse itself', box, `item.onmousedown = (event) => {
+        event.preventDefault();
+        document.onmouseup = () => { ended = true; };
+      };`, [early, late], false],
+    ] as const;
+    for (const inFrame of [false, true]) {
+      if (inFrame) {
+        await page.evaluate(`new Promise((resolve) => {
+          document.body.innerHTML = '<iframe style="position: absolute; left: 0; top: 0; width: 600px; height: 300px; border: 0"></iframe>';
+          const frame = document.querySelector('iframe');
+          frame.onload = resolve;
+          frame.src = '/input-next.html';
+        })`);
+      }
+      const view = inFrame ? "document.querySelector('iframe').contentWindow" : 'window';
+      for (const [name, html, script, moments, cut] of cases) {
+        for (const moment of [undefined, ...moments]) {
+          const what = `${name}, ${moment?.join(' ') ?? 'no move'}${inFrame ? ', in a frame' : ''}`;
+          await page.evaluate(`${view}.eval(${JSON.stringify(`{
+            document.body.innerHTML = ${JSON.stringify(html)};
+            document.onmouseup = null;
+            window.item = document.querySelector('#item');
+            window.ended = false;
+            window.prevents = false;
+            ${script}
+          }`)})`);
+          const [step, when] = moment ?? ['none', 'before'];
+          const move = "await new Promise((resolve) => setTimeout(resolve, 50)); await realSend(target, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: 30, y: 400, button: 'none', buttons: 0 });";
+          await aroundStep(worker, tabId, step, { [when]: move });
+          const result = await call('drag', { from: '150,62', to: '500,200' });
+          if (moment && cut) assert.match(String(result), /^INPUT_INTERRUPTED: .*mouse moved.*check the page/i, `${what}: ${JSON.stringify(result)}`);
+          else assert.ok(typeof result === 'object', `${what}: ${result}`);
+          if (script) assert.equal(await page.evaluate(`${view}.ended`), !(moment && cut), what);
+        }
+      }
+    }
+  });
+});
+
+test('a press of the Agent that lands on the Dock, because the Dock moved, does not use it', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, batch, tabId } = await openBrokerPage(harness, 'Moving Dock', `${harness.urls.main}/input.html`);
+    const worker = await extensionWorker(harness);
+    const dock = dockOn(page);
+    await dock.button('Take over');
+    await page.evaluate(`new Promise((resolve) => {
+      document.body.innerHTML = '<iframe style="position: fixed; inset: 0; width: 100%; height: 100%; border: 0"></iframe>';
+      const frame = document.querySelector('iframe');
+      frame.onload = resolve;
+      frame.src = '/input-next.html';
+    })`);
+    const size = await page.evaluate<{ width: number; height: number }>('({ width: innerWidth, height: innerHeight - 150 })');
+    const small = { ...size, deviceScaleFactor: 0, mobile: false };
+    // Where the button is once the window has become smaller.
+    await page.command('Emulation.setDeviceMetricsOverride', small);
+    await waitFor(() => page.evaluate('innerHeight'), (height) => height === size.height, 'The page should become smaller');
+    await delay(200);
+    const at = await dock.center(await dock.button('Take over'));
+    await page.command('Emulation.clearDeviceMetricsOverride');
+    await waitFor(() => page.evaluate('innerHeight'), (height) => height !== size.height, 'The page should be as before');
+    await delay(200);
+    await page.evaluate("window.onDock = 0, addEventListener('resize', () => { onDock++; })");
+    await aroundStep(worker, tabId, 'mousePressed', {
+      before: `await realSend(target, 'Emulation.setDeviceMetricsOverride', ${JSON.stringify(small)});
+        await realSend(target, 'Runtime.evaluate', { awaitPromise: true, expression: 'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))' });`,
+    });
+    await page.evaluate(`window.got = []; for (const [name, view] of [['page', window], ['frame', document.querySelector('iframe').contentWindow]]) {
+      for (const type of ['mousedown', 'mouseup', 'click']) view.addEventListener(type, () => got.push(name + ' ' + type), true);
+    }`);
+    const mouse = (type: string, buttons: number, button = 'left') => (
+      { method: 'Input.dispatchMouseEvent' as const, params: { type, ...at, button, buttons, clickCount: 1 } });
+    const reply = await batch([mouse('mouseMoved', 0, 'none'), mouse('mousePressed', 1), mouse('mouseReleased', 0)]);
+    assert.equal(await page.evaluate('onDock'), 1, 'The Dock should have moved during the action');
+    // No document got the click, and the Agent must not hear that it worked.
+    assert.deepEqual(await page.evaluate('got'), []);
+    assert.match(brokerError(reply, 'INPUT_INTERRUPTED').message, /did not arrive where it was aimed.*check the page/i);
+    await dock.button('Take over');
+    // The same place is the Person's again.
+    await page.click(at);
+    await dock.button('Give back');
   });
 });

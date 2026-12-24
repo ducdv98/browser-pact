@@ -47,6 +47,9 @@ interface AgentJob extends Job {
   queuedSignal?: AbortSignal;
 }
 
+/** Counts down only while the Agent may work. A pause that lasts too long ends the command too. */
+interface Countdown { pause(): void; resume(): void }
+
 function commandError(code: ErrorCode, message: string) {
   return Object.assign(new Error(message), { code });
 }
@@ -66,21 +69,63 @@ function createJob<T>(run: () => T | PromiseLike<T>) {
   return { job, promise };
 }
 
-async function runWithDeadline<T>(run: Command<T>['run'], requested = COMMAND_TIMEOUT_MS): Promise<T> {
+const pausedTooLong = (ms: number) => commandError(
+  'AGENT_PAUSED_TIMEOUT', `The human paused the agent and did not resume within ${ms} ms.`);
+
+/** A timer that stands still between `pause` and `resume`. */
+export function pausableTimer(ms: number, run: () => void) {
+  let left = ms;
+  let startedAt = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const resume = () => {
+    if (timer !== undefined) return;
+    startedAt = Date.now();
+    timer = setTimeout(run, left);
+  };
+  const clear = () => {
+    clearTimeout(timer);
+    timer = undefined;
+  };
+  resume();
+  return {
+    resume, clear,
+    pause() {
+      if (timer === undefined) return;
+      clear();
+      left = Math.max(0, left - (Date.now() - startedAt));
+    },
+  };
+}
+
+async function runWithDeadline<T>(
+  run: Command<T>['run'], requested = COMMAND_TIMEOUT_MS, pauseTimeoutMs: number, watch: (countdown: Countdown) => () => void,
+): Promise<T> {
   const deadlineMs = Number.isNaN(requested)
     ? COMMAND_TIMEOUT_MS
     : Math.min(MAX_DEADLINE_MS, Math.max(MIN_DEADLINE_MS, requested));
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      reject(commandError('TIMEOUT', `The command did not finish within ${deadlineMs} ms. Check the page before retrying.`));
-    }, deadlineMs);
+  const { promise: ended, reject } = Promise.withResolvers<never>();
+  const timer = pausableTimer(deadlineMs, () => {
+    reject(commandError('TIMEOUT', `The command did not finish within ${deadlineMs} ms. Check the page before retrying.`));
+  });
+  let pauseTimer: ReturnType<typeof setTimeout> | undefined;
+  const unwatch = watch({
+    pause() {
+      timer.pause();
+      pauseTimer ??= setTimeout(() => reject(pausedTooLong(pauseTimeoutMs)), pauseTimeoutMs);
+    },
+    resume() {
+      timer.resume();
+      clearTimeout(pauseTimer);
+      pauseTimer = undefined;
+    },
   });
 
   try {
-    return await Promise.race([run(), timeout]);
+    return await Promise.race([run(), ended]);
   } finally {
-    clearTimeout(timer);
+    unwatch();
+    timer.clear();
+    clearTimeout(pauseTimer);
   }
 }
 
@@ -92,15 +137,39 @@ export class SpaceExecutor {
   readonly #exclusive = new Set<Job>();
   #running: 'command' | 'exclusive' | null = null;
   #activeBypass = 0;
+  #paused = false;
+  #pauses = 0;
+  readonly #countdowns = new Set<Countdown>();
 
   constructor({ gate, pauseTimeoutMs = PAUSE_TIMEOUT_MS }: ExecutorOptions) {
     this.#gate = gate;
     this.#pauseTimeoutMs = pauseTimeoutMs;
   }
 
+  get paused() { return this.#paused; }
+  /** How often the Person has paused the Agent. */
+  get pauses() { return this.#pauses; }
+
+  /** Commands that are at work go on during a pause, but its time does not count for their deadlines. */
+  setPaused(paused: boolean): void {
+    if (paused === this.#paused) return;
+    this.#paused = paused;
+    if (paused) this.#pauses += 1;
+    for (const countdown of this.#countdowns) {
+      if (paused) countdown.pause();
+      else countdown.resume();
+    }
+  }
+
+  #watchPauses(countdown: Countdown) {
+    this.#countdowns.add(countdown);
+    if (this.#paused) countdown.pause();
+    return () => { this.#countdowns.delete(countdown); };
+  }
+
   enqueue<T>({ agent, method, deadlineMs, queuedSignal, run }: Command<T>): Promise<T> {
     if (queuedSignal?.aborted) return Promise.reject(queuedSignal.reason);
-    const { job, promise } = createJob(() => runWithDeadline(run, deadlineMs));
+    const { job, promise } = createJob(() => runWithDeadline(run, deadlineMs, this.#pauseTimeoutMs, (countdown) => this.#watchPauses(countdown)));
     const command: AgentJob = { ...job, agent, queuedSignal };
     const bypass = method !== undefined && BYPASS_METHODS.has(method);
     const queue = bypass ? this.#bypass : this.#queue;
@@ -158,10 +227,7 @@ export class SpaceExecutor {
       if (decision.kind === 'wait') {
         job.pauseTimer ??= setTimeout(() => {
           this.#remove(job, queue);
-          job.reject(commandError(
-            'AGENT_PAUSED_TIMEOUT',
-            `The human paused the agent and did not resume within ${this.#pauseTimeoutMs} ms.`,
-          ));
+          job.reject(pausedTooLong(this.#pauseTimeoutMs));
           this.#drain();
         }, this.#pauseTimeoutMs);
         return false;
