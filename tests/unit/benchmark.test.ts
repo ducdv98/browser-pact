@@ -209,9 +209,10 @@ test('the compare command reads the downloaded folders and exits by the differen
 
 const workflow = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
 
-/** Runs the workflow's own planning step and returns the ids of its e2e jobs. */
-function plannedJobs(t: TestContext, env: NodeJS.ProcessEnv) {
+/** Runs the workflow's own planning step and returns its output. */
+function planned(t: TestContext, env: NodeJS.ProcessEnv, timings: Record<string, number>[] = []) {
   const directory = mkdtempSync(join(tmpdir(), 'ci-plan-'));
+  timings.forEach((part, index) => writeFileSync(join(directory, `e2e-timings-${index + 1}.json`), JSON.stringify(part)));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const script = /<<'NODE'\n([^]*?)\n {10}NODE\n/.exec(workflow)![1];
   const output = join(directory, 'output');
@@ -220,8 +221,17 @@ function plannedJobs(t: TestContext, env: NodeJS.ProcessEnv) {
     env: { FULL_CI: 'false', NIGHTLY_CI: 'false', BENCHMARK: 'false', ...env, RUNNER_TEMP: directory, GITHUB_OUTPUT: output },
   });
   assert.equal(status, 0, stderr);
-  return JSON.parse(/^matrix=(.+)$/m.exec(readFileSync(output, 'utf8'))![1]).include as Record<string, unknown>[];
+  return readFileSync(output, 'utf8');
 }
+
+const plannedJobs = (t: TestContext, env: NodeJS.ProcessEnv) =>
+  JSON.parse(/^matrix=(.+)$/m.exec(planned(t, env))![1]).include as Record<string, unknown>[];
+
+test('the plan joins the durations that the parts of the last nightly run measured', (t) => {
+  const timings = (parts: Record<string, number>[]) => JSON.parse(/^timings=(.+)$/m.exec(planned(t, {}, parts))![1]);
+  assert.deepEqual(timings([]), {});
+  assert.deepEqual(timings([{ a: 1 }, { b: 2 }, { c: 3 }]), { a: 1, b: 2, c: 3 });
+});
 
 test('a benchmark dispatch plans one headless job with the pinned Chrome on the benchmark machine', (t) => {
   assert.deepEqual(plannedJobs(t, { FULL_CI: 'true', BENCHMARK: 'true' }), [

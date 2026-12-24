@@ -111,11 +111,9 @@ jobs:
               add('linux-chrome-stable', 'ubuntu-24.04', 'headless', 'stable', 3);
             }
           }
-          const timings = {};
-          for (const part of [1, 2, 3]) {
-            const file = join(process.env.RUNNER_TEMP, `e2e-timings-${part}.json`);
-            if (existsSync(file)) Object.assign(timings, JSON.parse(readFileSync(file, 'utf8')));
-          }
+          const file = join(process.env.RUNNER_TEMP, 'e2e-timings.json');
+          const parts = [1, 2, 3].map((part) => file.replace('.json', `-${part}.json`)).filter((path) => existsSync(path));
+          const timings = Object.assign({}, ...parts.map((path) => JSON.parse(readFileSync(path, 'utf8'))));
           appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify({ include })}\n`);
           appendFileSync(process.env.GITHUB_OUTPUT, `timings=${JSON.stringify(timings)}\n`);
           NODE
