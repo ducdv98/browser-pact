@@ -2,6 +2,7 @@ import { springStep } from './agent-field-math.ts';
 import type { DockState } from './dock.ts';
 import type { CursorUpdate } from './overlay-messages.ts';
 import { pageFocus } from './page-focus.ts';
+import { listen } from './kept-listeners.ts';
 
 type Point = Pick<CursorUpdate, 'x' | 'y'>;
 type Control = DockState['control'] | undefined;
@@ -100,7 +101,7 @@ export function createAgentCursor() {
     }
   }
 
-  document.addEventListener('visibilitychange', sync);
+  listen(document, 'visibilitychange', sync);
   reduced.addEventListener('change', sync);
 
   return {

@@ -3,6 +3,7 @@ import type { CursorUpdate } from './overlay-messages.ts';
 import { ambientFrameMs, falloff, rippleRadius, shouldRequestFrame } from './agent-field-math.ts';
 import { createCanvasRenderer, createWebGLRenderer } from './agent-field-renderer.ts';
 import type { FieldRenderer, RGB } from './agent-field-renderer.ts';
+import { listen } from './kept-listeners.ts';
 
 const spacing = 8;
 const trailSamples = 15;
@@ -187,7 +188,7 @@ export function createAgentField() {
     if (!renderer && preferWebGL) {
       renderer = createWebGLRenderer(canvas);
       if (renderer) {
-        canvas.addEventListener('webglcontextlost', () => {
+        listen(canvas, 'webglcontextlost', () => {
           useCanvasFallback();
           if (renderer) canvas.dataset.renderer = renderer.kind;
           refresh();
@@ -269,8 +270,8 @@ export function createAgentField() {
     return true;
   }
 
-  window.addEventListener('resize', refresh);
-  document.addEventListener('visibilitychange', () => {
+  listen(window, 'resize', refresh);
+  listen(document, 'visibilitychange', () => {
     if (!visible() && fade) clear();
     refresh();
   });

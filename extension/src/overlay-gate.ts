@@ -1,6 +1,7 @@
 import { checkTypingFocus, describeElement, findFocusedElement } from '../../shared/focus.ts';
 import { CLAIM_KEY } from './overlay-messages.ts';
 import type { AgentPoint, Box, GateRequest, HitResult, Permit, PermitReport } from './overlay-messages.ts';
+import { listen } from './kept-listeners.ts';
 import { nextPaint } from './next-paint.ts';
 
 const INPUT_NOT_JUDGED = /^(iframe|frame|embed|object|fencedframe|portal)$/;
@@ -91,6 +92,20 @@ function accepted({ defaultPrevented, dataTransfer }: DragEvent) {
   const { dropEffect = 'none', effectAllowed = 'none' } = dataTransfer ?? {};
   return defaultPrevented && dropEffect !== 'none'
     && (effectAllowed === 'all' || effectAllowed === 'uninitialized' || effectAllowed.toLowerCase().includes(dropEffect));
+}
+
+/**
+ * Where a window is among all the frames of the tab, as Chrome has it, so no page can pretend another place. Frames in a
+ * shadow tree are not in the list of their parent; each of them counts as -1.
+ */
+function placeOf(frame: Window) {
+  const path: number[] = [];
+  for (let at = frame; at !== at.parent; at = at.parent) {
+    let index = at.parent.length - 1;
+    while (index >= 0 && at.parent[index] !== at) index -= 1;
+    path.push(index);
+  }
+  return path.join('.');
 }
 
 export function createGate(options: {
@@ -300,9 +315,21 @@ export function createGate(options: {
   }
 
   function frameResult(element: HTMLIFrameElement | HTMLFrameElement): HitResult {
-    const nonce = crypto.randomUUID();
-    try { element.contentWindow?.postMessage({ [CLAIM_KEY]: nonce }, '*'); } catch { /* the frame may be gone */ }
-    return { kind: 'frame', nonce, box: content(element), sameOrigin: !!element.contentDocument };
+    let nonce: string = crypto.randomUUID();
+    const sameOrigin = !!element.contentDocument;
+    const frame = element.contentWindow;
+    try {
+      if (sameOrigin) {
+        // The overlay's own function in that frame. Scripts of the page have another world and cannot see it.
+        const claim = (frame as unknown as Record<string, unknown> | null)?.[CLAIM_KEY];
+        if (typeof claim === 'function') claim(nonce);
+      } else if (frame) {
+        frame.postMessage({ [CLAIM_KEY]: nonce }, '*');
+        // Only the frame in this place can answer, so a page that read the message cannot use it for another.
+        nonce += `:${placeOf(frame)}`;
+      }
+    } catch { /* the frame may be gone */ }
+    return { kind: 'frame', nonce, box: content(element), sameOrigin };
   }
 
   function hit(x: number, y: number): HitResult {
@@ -441,22 +468,20 @@ export function createGate(options: {
     }
   }
 
-  window.addEventListener('message', (event) => {
+  Object.assign(window, { [CLAIM_KEY]: options.claim });
+  listen<MessageEvent>(window, 'message', (event) => {
     if (event.source !== window.parent || event.source === window) return;
     const data: unknown = event.data;
     const nonce = data && typeof data === 'object' ? (data as Record<string, unknown>)[CLAIM_KEY] : undefined;
-    if (typeof nonce === 'string') options.claim(nonce);
-  });
+    if (typeof nonce !== 'string') return;
+    event.stopImmediatePropagation();
+    options.claim(`${nonce}:${placeOf(window)}`);
+  }, { capture: true });
 
-  function noteCapture() { if (press) press.followed = true; }
-  function noteSelection(event: Event) { if (press && event.isTrusted) press.selects = event; }
+  listen(window, 'gotpointercapture', () => { if (press) press.followed = true; }, { capture: true });
+  listen(window, 'selectstart', (event) => { if (press && event.isTrusted) press.selects = event; }, { capture: true });
 
   return {
-    /** Again does nothing, unless the page took the listeners away with document.open(). */
-    listen() {
-      window.addEventListener('gotpointercapture', noteCapture, true);
-      window.addEventListener('selectstart', noteSelection, true);
-    },
     setAgentPoint(point: AgentPoint) { agentPoint = point; },
     admits, handle, isAgentInput, atAgentPlace, notePerson,
     get armed() { return armed; },
