@@ -209,7 +209,7 @@ The client times out a request after 60 s by default (per-call override), failin
 | `tabs.navigate` | `tabId`, `url` | navigation |
 | `downloads.list` | `spaceId` | `browser_downloads` |
 | `cdp` | `tabId`, `method`, `params`, `sessionId?`, `deadlineMs?` | every CDP command (`deadlineMs` clamped to 1–300 s) |
-| `input.batch` | `tabId`, `steps[]`, `label?`, `deadlineMs?`, `documents?` (up to 3 of `{frameId, loaderId, sessionId?}`: where the input may go) | every input action |
+| `input.batch` | `tabId`, `steps[]`, `label?`, `deadlineMs?`, `documents?` (up to 3 of `{frameId, loaderId, sessionId?}`: where the input may go), `typing?` (the action whose noted focus counts) | every input action |
 | `screenshot` | `tabId`, capture options | `browser_screenshot`, reports |
 | `record.state` | `tabId`, `mode` (`live`, `clean`, null), `startedAt?` | recordings: hide effects, REC marks |
 | `panel.report` | `tabId`, `report?`, `recording?` | push report and recording data to the side panel |
