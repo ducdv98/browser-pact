@@ -299,9 +299,9 @@ test('a request that the MCP server gives up on, or whose tab closes, is over al
     brokerResult(await batch([{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: 1, y: 1 } }]));
     await page.evaluate("document.querySelector('#editor').focus()");
     const steps = Array.from('x'.repeat(200), (letter) => [keyStep('keyDown', letter), keyStep('keyUp', letter)]).flat();
-    const typing = broker.request('input.batch', { tabId, steps, deadlineMs: 60_000, requestId: 'typing' }, 60_000);
+    const typing = broker.request('input.batch', { tabId, steps, deadlineMs: 60_000, cancelId: 'typing' }, 60_000);
     await typedSome(page);
-    const behind = broker.request('cdp', { tabId, method: 'Runtime.evaluate', params: { expression: "document.title = 'late'" }, requestId: 'behind' }, 60_000);
+    const behind = broker.request('cdp', { tabId, method: 'Runtime.evaluate', params: { expression: "document.title = 'late'" }, cancelId: 'behind' }, 60_000);
     await person('pause');
     const held = await settled(() => editor(page));
     assert.ok(held.length < 200, 'The pause should come in the middle');

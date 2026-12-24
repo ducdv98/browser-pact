@@ -205,7 +205,7 @@ export interface OperationArgs {
   'record.state': TabIdArgs & { mode: 'live' | 'clean' | null };
   'panel.report': TabIdArgs & { report?: PanelReport; recording?: PanelRecording | null };
   'panel.report-copy': TabIdArgs & { requestId: string; chunk: string; done: boolean };
-  /** Ends what waits of a run, or one request by its `requestId`. */
+  /** Ends what waits of a run, or one request by its `cancelId`. */
   'run.cancel': { runId: string };
 }
 
@@ -216,7 +216,7 @@ export type Request<Op extends Operation = Operation> = {
     t: 'req';
     id: number;
     op: Name;
-    args: OperationArgs[Name] & { runId?: string; requestId?: string };
+    args: OperationArgs[Name] & { runId?: string; cancelId?: string };
   };
 }[Op];
 

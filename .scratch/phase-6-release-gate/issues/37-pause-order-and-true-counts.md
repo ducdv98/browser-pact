@@ -23,7 +23,7 @@
 
 - `shared/executor.ts`: a command that a pause cuts short gives back `CUT_SHORT` and keeps its place at the head of the queue. Each command has one pause timer, whether it waits or is at work.
 - `tab-ops.ts`: the extension sends the rest of a burst itself after Resume, so the MCP server no longer does. One place puts `data.dispatched` on each error.
-- `mcp/broker-client.ts`: each request has a `requestId`. If the client gives up on it, or its tool call has ended, `run.cancel` with that id ends what still waits. The time for a reply begins again after each pause.
+- `mcp/broker-client.ts`: each request has a `cancelId`. If the client gives up on it, or its tool call has ended, `run.cancel` with that id ends what still waits. The time for a reply begins again after each pause.
 - `mcp/tool-call.ts`: `told()` is the only place that puts the count into words, for each error of an input tool.
 - `input-gate.ts`: an action that fails lets go of its keys, with a permit, so the page gets the `keyup`.
 
@@ -32,7 +32,7 @@
 1. **The wire carries only data on the count.** Alternative: words in both places, which gave two counts in one answer. A client that talks to the Broker itself reads `data.dispatched`. The check in `take-over` now proves the data on the wire, and a new test the text of the tool. Undo: the messages in `shared/input-deadline.ts` and `input-gate.ts`.
 2. **A click or drag that has only begun is told as `0 of 1 drags (1 begun, not finished)`.** Alternative: count the press.
 3. **An action that is aimed again has no place in the queue.** Input that has not gone out is looked up again after Resume with new requests, so a call that waited behind it can come first, as it can between any two requests of a call without a pause. Alternative: a lock on the Space for a whole tool call, which would also hold back calls that today run side by side.
-4. **`run.cancel` also takes a `requestId`.** Alternative: a new operation, which an older Broker would refuse.
+4. **`run.cancel` also takes a `cancelId`.** Alternative: a new operation, which an older Broker would refuse.
 
 ## For the merge
 

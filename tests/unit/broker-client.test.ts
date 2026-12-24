@@ -237,9 +237,9 @@ test('each pause gives a request its whole time again, and one that is given up 
   t.mock.timers.tick(180_001);
   await assert.rejects(queued, { code: 'TIMEOUT' });
   const cancel = await socket.receive('req');
-  const { requestId } = wire.args as { requestId: string };
-  assert.equal(typeof requestId, 'string');
-  assert.partialDeepStrictEqual(cancel, { op: 'run.cancel', args: { runId: requestId } });
+  const { cancelId } = wire.args as { cancelId: string };
+  assert.equal(typeof cancelId, 'string');
+  assert.partialDeepStrictEqual(cancel, { op: 'run.cancel', args: { runId: cancelId } });
 });
 
 test('fails in-flight calls on a drop and reconnects on the next request with the same identity', async (t) => {

@@ -49,7 +49,7 @@ interface Harness {
   callTool(agent: number, name: string, args?: Record<string, unknown>): Promise<unknown>;
   connectBroker(): Promise<{
     /** Waits 2 s for the reply, or `ms`. */
-    request<Op extends Operation>(op: Op, args: OperationArgs[Op] & { requestId?: string }, ms?: number): Promise<Response>;
+    request<Op extends Operation>(op: Op, args: OperationArgs[Op] & { cancelId?: string }, ms?: number): Promise<Response>;
   }>;
 }
 

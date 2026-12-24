@@ -219,7 +219,7 @@ async function handleRequest(connection: chrome.runtime.Port, request: BrokerReq
       ? runRequests.cancel(agent, request.args.runId)
       : await runRequests.request(agent, request.args.runId, (run) =>
         // The MCP server can give up on one request, as well as end a whole run.
-        runRequests.request(agent, request.args.requestId, (own) => operate(agent, request, run && own ? AbortSignal.any([run, own]) : run ?? own)));
+        runRequests.request(agent, request.args.cancelId, (own) => operate(agent, request, run && own ? AbortSignal.any([run, own]) : run ?? own)));
     send(connection, { t: 'res', id: request.id, ok: true, result });
   } catch (error) {
     send(connection, { t: 'res', id: request.id, ok: false, error: protocolError(checkedFailure(error)) });

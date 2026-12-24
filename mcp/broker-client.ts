@@ -92,7 +92,7 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
     return this.call.getStore();
   }
 
-  /** Ends what waits of a run, or a request by its `requestId`. */
+  /** Ends what waits of a run, or a request by its `cancelId`. */
   async cancelRun(runId: string) {
     if (!this.connection || this.connection.socket.destroyed) return;
     await this.outsideRun(() => this.request('run.cancel', { runId }, 1_000)).catch(() => undefined);
@@ -109,8 +109,8 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
     if (cancellation?.aborted) return Promise.reject(cancellation.reason);
     const connection = this.connection ?? this.outsideRun(() => this.connect());
     const id = ++this.nextId;
-    const requestId = `request-${id}`;
-    const giveUp = () => { if (op !== 'run.cancel') void this.cancelRun(requestId); };
+    const cancelId = `request-${id}`;
+    const giveUp = () => { if (op !== 'run.cancel') void this.cancelRun(cancelId); };
     const replyBudget = timeoutMs + (pausable.has(op) ? PAUSE_TIMEOUT_MS : 0);
     return new Promise((resolve, reject) => {
       const finish = (result: unknown, error?: Error) => {
@@ -143,7 +143,7 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
       void connection.ready.then(() => {
         if (!connection.pending.has(id)) return;
         try {
-          connection.socket.write(JSON.stringify({ t: 'req', id, op, args: { ...args, ...(run ? { runId: run.id } : {}), requestId } }) + '\n');
+          connection.socket.write(JSON.stringify({ t: 'req', id, op, args: { ...args, ...(run ? { runId: run.id } : {}), cancelId } }) + '\n');
         } catch {
           finish(undefined, new ProtocolFailure({ code: 'BAD_REQUEST', message: 'Invalid request.' }));
         }
