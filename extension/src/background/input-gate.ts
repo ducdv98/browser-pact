@@ -497,8 +497,9 @@ export class InputGate {
               gapNext && !this.sessions.hasCrossSiteFrames(tab) && setCovered(true, false).catch(() => undefined)]);
             unreported = !reported;
             // The other document can have got the release, but only the first knows of the press.
-            const { pressTarget, canDrag, followed } = { ...other, ...reported };
-            report = other && (other.saw || other.refusedLate) ? { ...other, pressTarget: pressTarget ?? other.pressTarget, canDrag: !!canDrag, followed: !!followed } : reported;
+            report = other && (other.saw || other.refusedLate) ? { ...other, ...(reported && {
+              pressTarget: reported.pressTarget ?? other.pressTarget, canDrag: reported.canDrag, followed: reported.followed,
+            }) } : reported;
           }
         }
         if (detached && !report?.saw) throw detached;
