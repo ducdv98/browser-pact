@@ -10,6 +10,10 @@ const MOUSE_TYPES = new Set([
   'pointerenter', 'pointerleave', 'mousedown', 'mouseup', 'mousemove', 'mouseover', 'mouseout', 'mouseenter',
   'mouseleave', 'click', 'auxclick', 'dblclick', 'contextmenu',
 ]);
+/** Chrome also makes these for a pointer that rests, when the shield or the page changes under it. They show no input. */
+const HOVER_TYPES = new Set([
+  'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave',
+]);
 const TOUCH_TYPES = new Set(['touchstart', 'touchmove', 'touchend', 'touchcancel']);
 /** What a press or a release makes besides pointer moves. A step of one kind never admits the other kind. */
 const BUTTON_TYPES = {
@@ -257,7 +261,7 @@ export function createGate(options: {
 
   /** Called for every trusted input event the shield sees. Returns true when the event is admitted. */
   function admits(event: Event): boolean {
-    seenSinceArm += 1;
+    if (!HOVER_TYPES.has(event.type)) seenSinceArm += 1;
     if (DRAG_TYPES.has(event.type) && event instanceof DragEvent) {
       if (event.type === 'dragstart') dragPress = undefined;
       const marked = dragSecret !== undefined && Array.from(event.dataTransfer?.types ?? []).includes(DRAG_MARK);

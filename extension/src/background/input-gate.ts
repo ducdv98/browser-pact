@@ -824,7 +824,7 @@ export class InputGate {
     if (report.refusedLate) {
       throw failure('INPUT_INTERRUPTED', 'The page was too busy to take the last input in time, so it did not get it. Check the page before you retry.');
     }
-    if ((isPress(step) || printable(step)) && report.saw === 0 && destination.interactive && !report.lateOverlay) {
+    if ((isPress(step) || printable(step)) && report.seenSinceArm === 0 && destination.interactive && !report.lateOverlay) {
       const others = await Promise.all(this.channel.frameIds(tab.tabId).map((frameId) =>
         ask<{ seenSinceArm: number; lateOverlay: boolean }>({ frameId }, { type: 'gate-seen' }).catch(() => undefined)));
       const anySeen = others.some((entry) => !entry || entry.seenSinceArm > 0 || entry.lateOverlay);

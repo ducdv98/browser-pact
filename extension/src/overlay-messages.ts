@@ -34,7 +34,7 @@ export type HitResult =
 export interface PermitReport {
   /** Trusted input events of any origin seen since the permit was installed. */
   saw: number;
-  /** Trusted input events of any origin seen since the gate was armed. */
+  /** Trusted input events of any origin seen since the gate was armed, without those that a resting pointer makes. */
   seenSinceArm: number;
   /** The document got the press of this step. */
   pressed: boolean;
