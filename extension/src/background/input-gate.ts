@@ -278,11 +278,23 @@ export class InputGate {
       const { movedAt } = this.channel.dock(tabId);
       const seenAt = movedAt >= gapAt ? performance.now() : movedAt;
       gapAt = performance.now();
+      const still = () => performance.now() - Math.max(seenAt, this.channel.dock(tabId).movedAt) >= FOLLOW_REST_MS;
+      if (still()) return;
       const from = performance.now();
       const before = followed;
-      while (followed < MOUSE_FOLLOW_MS && performance.now() - Math.max(seenAt, this.channel.dock(tabId).movedAt) < FOLLOW_REST_MS
-        && !atDock() && !this.channel.pressingBeside(tabId) && !unshielded.size && !signal.aborted && !deadline.expired) {
-        await pause();
+      let asked = false;
+      while (followed < MOUSE_FOLLOW_MS && !atDock() && !this.channel.pressingBeside(tabId) && !unshielded.size && !signal.aborted && !deadline.expired) {
+        if (!still()) {
+          asked = false;
+          await pause();
+        } else if (asked) {
+          return;
+        } else {
+          asked = true;
+          // A page that stands still has not told of the moves that wait for it. It has handled them when it has painted.
+          await this.channel.request(tabId, 0, { type: 'gate-cover', covered: true, paint: true },
+            Math.min(MOUSE_FOLLOW_MS - followed, deadline.remainingMs()), signal).catch(() => undefined);
+        }
         followed = before + performance.now() - from;
       }
     };

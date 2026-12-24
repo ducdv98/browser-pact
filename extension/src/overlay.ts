@@ -166,6 +166,12 @@ function filterInput(event: Event) {
     if (event.type !== 'pointerdown') event.preventDefault();
     return;
   }
+  if (overDock && event instanceof MouseEvent && event.type === 'click' && event.detail && !fromTouch(event) && dockPointer?.spent) {
+    // Its press has had its effect. Now the button can mean the opposite.
+    event.stopImmediatePropagation();
+    event.preventDefault();
+    return;
+  }
   if (overDock && event instanceof KeyboardEvent) {
     // The page must not act on keys meant for the Dock, and a held key must not press a button twice.
     event.stopImmediatePropagation();
