@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate as turn } from 'node:timers/promises';
 import { createContext, runInContext } from 'node:vm';
-import { watcherSource } from '../../mcp/page-watch.ts';
-import type { PageReaction, Reaction } from '../../mcp/page-watch.ts';
+import { UNSEEN, watcherSource } from '../../mcp/page-watch.ts';
+import type { PageReaction, Reaction, TextLook, TextSeen } from '../../mcp/page-watch.ts';
 
 interface Watcher {
-  look(text: string | null): object;
+  look(text: string | null): { text: TextSeen };
+  appeared(text: string, before?: TextSeen): TextLook;
+  forget(text: string): void;
   react(how: Reaction, modalBefore: boolean): Promise<PageReaction>;
   settle(idleMs: number): Promise<true>;
 }
@@ -20,7 +22,10 @@ function pageWithClock() {
   let changed: ((records: object[]) => void) | undefined;
   const page = {
     animations: [] as object[], frame: null as object | null, modal: null as object | null,
-    performance: { now: () => now },
+    /** How often the text is there, whether what held it at the last count is untouched, and what a count of the page takes. */
+    texts: 0, held: true, countMs: 0, counted: 0,
+    countPage: () => { page.counted += 1; page.held = true; now += page.countMs; return page.texts; },
+    performance: { now: () => now, timeOrigin: 5 },
     scheduler: { postTask: (_run: () => void, { delay = 0 } = {}) => new Promise<void>((resolve) => at(delay, resolve)) },
     requestAnimationFrame: (run: () => void) => at(16, run),
     location: { href: 'https://shop.example/' },
@@ -35,7 +40,8 @@ function pageWithClock() {
   };
   const context = createContext(Object.assign(page, { window: page }));
   const watcher = runInContext(watcherSource({
-    openModal: { toString: () => '() => modal' } as never, countText: () => 0,
+    openModal: { toString: () => '() => modal' } as never,
+    countText: { toString: () => '() => countPage()' } as never, stillHeld: { toString: () => '() => held' } as never,
   }), context) as Watcher;
   return {
     watcher, page,
@@ -110,4 +116,78 @@ test('a picture waits for 120 ms without a change, for short animations, and nev
   assert.equal(await settle(({ change, after }) => { const again = () => { change(); after(100, again); }; again(); }), 1_500, 'Changes without end');
   assert.equal(await settle(({ page }) => { page.animations = [animation(Infinity, Infinity), animation(501, 60_000)]; }), 0, 'Animations that take long');
   assert.equal(await settle(({ page, after }) => { page.animations = [animation(300)]; after(300, () => { page.animations = []; }); }), 300, 'A short fade');
+});
+
+const TEXT = 'Already saved';
+
+test('text that stays on the page costs no count of the page at a change', () => {
+  const { watcher, page, change, pass } = pageWithClock();
+  Object.assign(page, { texts: 1, countMs: 100 });
+  watcher.look(TEXT);
+  for (let i = 0; i < 50; i += 1) { pass(100); change(); }
+  assert.equal(page.counted, 1);
+});
+
+test('counting a large page takes a twentieth of the time while it changes, and a fifth while the text is asked for', async () => {
+  const { watcher, page, after, change, pass, took } = pageWithClock();
+  Object.assign(page, { texts: 1, countMs: 100 });
+  watcher.look(TEXT);
+  // The page draws the old text again and again.
+  const again = () => { page.held = false; change(); after(10, again); };
+  again();
+  assert.equal(page.counted, 2, 'The first change is looked at right away');
+  await took(new Promise<void>((resolve) => { after(5_000, resolve); }));
+  assert.ok(page.counted > 3 && page.counted <= 5, `${page.counted} counts in 5 s`);
+  assert.equal(watcher.appeared(TEXT).restMs, 400);
+  // A new action does not wait for the rest of the one before it.
+  pass(10);
+  watcher.look(TEXT);
+  const { counted } = page;
+  page.held = false;
+  change();
+  assert.equal(page.counted, counted + 1);
+});
+
+test('old text that went away counts again, also when the page had to be left alone at that moment', async () => {
+  const { watcher, page, after, change, took } = pageWithClock();
+  Object.assign(page, { texts: 1, countMs: 10 });
+  const { text } = watcher.look(TEXT);
+  Object.assign(page, { held: false });
+  change();
+  Object.assign(page, { held: false, texts: 0 });
+  change();
+  after(260, () => { page.texts = 1; change(); });
+  await took(new Promise<void>((resolve) => { after(270, resolve); }));
+  assert.equal(watcher.appeared(TEXT, text).appeared, true);
+});
+
+test('nothing of the wait for a text goes on once it has ended, or 10 s after nobody could end it', async () => {
+  for (const end of ['told', 'not told'] as const) {
+    const { watcher, page, after, change, took } = pageWithClock();
+    Object.assign(page, { texts: 1, countMs: 100 });
+    const { text } = watcher.look(TEXT);
+    watcher.appeared(TEXT, text);
+    // A look is due after the rest.
+    page.held = false;
+    change();
+    const wait = (ms: number) => took(new Promise<void>((resolve) => { after(ms, resolve); }));
+    if (end === 'told') {
+      watcher.forget('Another text');
+      watcher.forget(TEXT);
+    } else await wait(10_001);
+    const { counted } = page;
+    for (let i = 0; i < 20; i += 1) { page.held = false; change(); await wait(1_000); }
+    assert.equal(page.counted, counted, end);
+  }
+});
+
+test('after a look that failed, text that is there does not count as new, except in a new document', () => {
+  for (const [before, expected] of [[UNSEEN, false], [undefined, true], [{ count: 1, document: 4 }, true], [{ count: 1, document: 5 }, false]] as const) {
+    const { watcher, page } = pageWithClock();
+    page.texts = 1;
+    assert.equal(watcher.appeared(TEXT, before).appeared, expected, JSON.stringify(before));
+    if (expected) continue;
+    page.texts = 2;
+    assert.equal(watcher.appeared(TEXT, before).appeared, true, 'What comes after it is new');
+  }
 });

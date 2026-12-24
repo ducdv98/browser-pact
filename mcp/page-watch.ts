@@ -2,8 +2,8 @@ import { ProtocolFailure } from '../shared/protocol-error.ts';
 import type { TabSummary } from '../shared/protocol.ts';
 import { CONTEXT_GONE } from './engine.ts';
 import type { Engine, NavigationCount, TabState } from './engine.ts';
-import { countText, expression, openModal } from './page-scripts.ts';
-import type { Modal } from './page-scripts.ts';
+import { countText, expression, openModal, stillHeld } from './page-scripts.ts';
+import type { Modal, TextHolders } from './page-scripts.ts';
 import { MAX_RECEIPT_REQUESTS } from './receipt.ts';
 
 /** How long after an action a modal still counts as opened by it, when something shows that the page reacts. */
@@ -17,10 +17,21 @@ const SETTLE_LIMIT_MS = 1_500;
 const ANIMATION_LIMIT_MS = 500;
 /** How long a page may take to answer before a tool goes on without it. Settling gets this on top of its own limit. */
 const ANSWER_MS = 3_000;
+/**
+ * After a look for a text the page is left alone for this many times as long as the look took: longer if the page only
+ * changed, as input can be under way.
+ */
+const TEXT_REST = { asked: 4, changed: 20 };
+/** How long the watcher follows old text without being asked. After Take over or a lost connection nobody can tell it to stop. */
+const FOLLOW_TEXT_MS = 10_000;
 
 export interface PagePlace { url: string; title: string; modal: Modal | null }
-/** How often a text was in a document, which is known by the time it began. */
-export interface TextSeen { count: number; document: number }
+/** How often a text was in a document, which is known by the time it began. Without `document` it is the one that is there. */
+export interface TextSeen { count: number; document?: number }
+/** For a look that failed: whatever is there at the first look after the action can be old. */
+export const UNSEEN: TextSeen = { count: Number.MAX_SAFE_INTEGER };
+/** `restMs`: how long to leave the page alone before the next look. */
+export interface TextLook { appeared: boolean; restMs: number }
 export interface Reaction {
   /** How long to wait although nothing shows that the page reacts, because that could not be seen. */
   allowMs: number;
@@ -36,7 +47,9 @@ export interface PageReaction extends PagePlace { changed?: boolean }
  * waits with `scheduler.postTask`, which has no number. It notes when the DOM last changed, so a page that has been
  * quiet needs no new wait to prove it.
  */
-function watchPage(quietMs: number, settleLimitMs: number, animationLimitMs: number, reactionMs: number) {
+function watchPage(
+  quietMs: number, settleLimitMs: number, animationLimitMs: number, reactionMs: number, textRest: typeof TEXT_REST, followTextMs: number,
+) {
   let lastChange = performance.now();
   let changes = 0;
   let seen = 0;
@@ -45,7 +58,40 @@ function watchPage(quietMs: number, settleLimitMs: number, animationLimitMs: num
   /** The text that the action waits for, and the least often that it has been in the page since the action began. */
   let wanted: string | undefined;
   let least = 0;
+  /** What held the text at the last count. While it is untouched, the old text has not gone. */
+  const holders: TextHolders = new Map();
+  let looked = { at: 0, took: 0 };
+  let followUntil = 0;
+  /** The rest after which old text is looked at again. */
+  let resting: Promise<void> | undefined;
   let wake: (() => void) | undefined;
+  const after = (ms: number) => scheduler.postTask(() => undefined, { delay: ms });
+  const measured = <T>(work: () => T) => {
+    const start = performance.now();
+    const result = work();
+    const at = performance.now();
+    looked = { at, took: at - start };
+    return result;
+  };
+  const restMs = (times: number) => looked.at + looked.took * times - performance.now();
+  const count = (text: string) => measured(() => {
+    holders.clear();
+    return countText(text, holders);
+  });
+  /** The old text can go and come again before anybody asks. */
+  const followText = () => {
+    if (!least || resting || performance.now() > followUntil) return;
+    const rest = restMs(textRest.changed);
+    if (rest > 0) {
+      const own = after(rest);
+      resting = own;
+      void own.then(() => {
+        if (resting !== own) return;
+        resting = undefined;
+        followText();
+      });
+    } else if (!measured(() => stillHeld(holders))) least = Math.min(least, count(wanted!));
+  };
   const ownOverlay = (node: Node) => (node as Element).localName === 'browser-pact-overlay';
   new MutationObserver((records) => {
     const page = records.some(({ type, target, addedNodes, removedNodes }) => !ownOverlay(target)
@@ -53,8 +99,7 @@ function watchPage(quietMs: number, settleLimitMs: number, animationLimitMs: num
     if (!page) return;
     lastChange = performance.now();
     changes += 1;
-    // The old text can go and come again before anybody asks.
-    if (least > 0) least = Math.min(least, countText(wanted!));
+    followText();
     wake?.();
   }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
 
@@ -62,7 +107,6 @@ function watchPage(quietMs: number, settleLimitMs: number, animationLimitMs: num
     window.addEventListener(type, (event) => { if (event.isTrusted) inputAt = performance.now(); }, { capture: true, passive: true });
   }
 
-  const after = (ms: number) => scheduler.postTask(() => undefined, { delay: ms });
   const changedOr = (ms: number) => Promise.race([after(ms), new Promise<void>((resolve) => { wake = resolve; })]);
   const place = () => ({ url: location.href, title: document.title, modal: openModal() });
   /** The observer sees neither into frames nor into shadow roots. A custom element does not say whether it has a closed one. */
@@ -86,19 +130,31 @@ function watchPage(quietMs: number, settleLimitMs: number, animationLimitMs: num
       seen = changes;
       lookedAt = performance.now();
       wanted = text ?? undefined;
-      least = wanted === undefined ? 0 : countText(wanted);
+      least = wanted === undefined ? 0 : count(wanted);
+      // The first change is looked at right away.
+      looked.took = 0;
+      resting = undefined;
+      followUntil = performance.now() + followTextMs;
       return { ...place(), text: { count: least, document: performance.timeOrigin } };
     },
     /** Whether text has come that was not there at the look `before` the action. Another document had none of it then. */
-    appeared(text: string, before?: TextSeen) {
+    appeared(text: string, before?: TextSeen): TextLook {
       if (wanted !== text) {
         wanted = text;
-        least = before?.document === performance.timeOrigin ? before.count : 0;
+        least = before && (before.document ?? performance.timeOrigin) === performance.timeOrigin ? before.count : 0;
       }
-      const count = countText(text);
-      if (count <= least) { least = count; return false; }
+      followUntil = performance.now() + followTextMs;
+      const found = count(text);
+      const appeared = found > least;
+      least = appeared ? 0 : found;
+      return { appeared, restMs: Math.max(0, restMs(textRest.asked)) };
+    },
+    /** Ends the wait for a text. */
+    forget(text: string) {
+      if (wanted !== text) return;
+      wanted = undefined;
       least = 0;
-      return true;
+      holders.clear();
     },
     async react({ allowMs, fromNow }: Reaction, modalBefore: boolean) {
       // Lets the tasks that the action queued run first.
@@ -146,7 +202,7 @@ async function loadedPage(limitMs: number) {
 
 /** The script that makes the watcher of a document. */
 export const watcherSource = (helpers: Parameters<typeof expression>[2]) =>
-  expression(watchPage, [QUIET_MS, SETTLE_LIMIT_MS, ANIMATION_LIMIT_MS, REACTION_MS], helpers);
+  expression(watchPage, [QUIET_MS, SETTLE_LIMIT_MS, ANIMATION_LIMIT_MS, REACTION_MS, TEXT_REST, FOLLOW_TEXT_MS], helpers);
 
 function startWatcher(engine: Engine, state: TabState) {
   state.watcher ??= (async () => {
@@ -155,7 +211,7 @@ function startWatcher(engine: Engine, state: TabState) {
     const { executionContextId } = await engine.cdp<{ executionContextId: number }>(tabId, 'Page.createIsolatedWorld', { frameId, worldName: 'browser-pact' });
     const { result } = await engine.cdp<{ result: { objectId: string } }>(tabId, 'Runtime.evaluate', {
       contextId: executionContextId,
-      expression: watcherSource({ openModal, countText }),
+      expression: watcherSource({ openModal, countText, stillHeld }),
     });
     return result;
   })();
@@ -257,7 +313,16 @@ export const lookAtPage = (engine: Engine, state: TabState, text?: string) =>
 
 /** Whether the text of an action has appeared since the look `before` it. */
 export const textAppeared = (engine: Engine, state: TabState, text: string, before: TextSeen | undefined, deadlineMs: number) =>
-  ask<boolean>(engine, state, 'appeared', [text, before], deadlineMs);
+  ask<TextLook>(engine, state, 'appeared', [text, before], deadlineMs);
+
+/** Ends the wait for a text, also when the call around it has ended. A new document has none to end. */
+export async function forgetText(engine: Engine, state: TabState, text: string) {
+  // A dialog would hold this back, and the tools after it too.
+  if (!state.watcher || state.dialog) return;
+  const { objectId } = await state.watcher;
+  await engine.broker.outsideRun(() =>
+    engine.callOn(state.tabId, objectId, 'function(text) { this.forget(text); }', [text], undefined, true, 1_000));
+}
 
 /** For tools that are no actions: looks for what the page did after the last receipt, if none has looked late enough. */
 export async function lookForMore(engine: Engine, state: TabState) {

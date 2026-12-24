@@ -8,7 +8,7 @@ import { CONTEXT_GONE, Engine, fail } from './engine.ts';
 import type { Resolved, TabState } from './engine.ts';
 import { chordSteps, keyDescriptor } from './keys.ts';
 import { declaration, elementState, expression, fieldValue, focusDeps, focusedField, focusReport, placeAfterFrames, readScroll, trackScroll, type ScrollReport, type Toggles } from './page-scripts.ts';
-import { countNavigations, isTimeout, lookAtPage, newPage, noteLate, pageReaction, REACTION_MS, settlePage, textAppeared, TOGGLE_MS, type PageReaction, type Reaction } from './page-watch.ts';
+import { countNavigations, forgetText, isTimeout, lookAtPage, newPage, noteLate, pageReaction, REACTION_MS, settlePage, textAppeared, TOGGLE_MS, UNSEEN, type PageReaction, type Reaction } from './page-watch.ts';
 import { tools } from './tool-schemas.ts';
 import { mergeEmulation } from './emulation.ts';
 import type { Emulation } from './emulation.ts';
@@ -98,8 +98,16 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
 
   /** With `early`, the action starts while the page before it is still being read, and awaits `look.done` before its first input. */
   async function runAction(options: ActionOptions, perform: Perform, early = false) {
+    const state = await engine.ensureTab(options.tabId);
+    try {
+      return await act(state, options, perform, early);
+    } finally {
+      if (options.waitForText) void forgetText(engine, state, options.waitForText).catch(() => undefined);
+    }
+  }
+
+  async function act(state: TabState, options: ActionOptions, perform: Perform, early: boolean) {
     const { tabId } = options;
-    const state = await engine.ensureTab(tabId);
     const { topDocument } = state;
     // What the page does during a pause is not the work of this action.
     if (state.pausedAt !== undefined) await engine.resumed(state);
@@ -176,18 +184,21 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     if (state.navigating !== undefined) await engine.leftPage(state);
     await engine.requestsDone(state, limit - performance.now());
 
+    const moved = () => state.navigations > navigations;
     if (options.waitForText) {
       const deadline = engine.time(state) + (options.waitTimeoutMs ?? 10_000);
       for (;;) {
         engine.goOn(state);
-        if (await textAppeared(engine, state, options.waitForText, before.text, Math.max(1_000, Math.ceil(deadline - engine.time(state)))).catch(() => false)) break;
+        const { appeared, restMs } = await textAppeared(engine, state, options.waitForText, before.text ?? (moved() ? undefined : UNSEEN),
+          Math.max(1_000, Math.ceil(deadline - engine.time(state)))).catch(() => ({ appeared: false, restMs: 0 }));
+        if (appeared) break;
         if (engine.time(state) > deadline) {
           fail('TIMEOUT', `The action ran, but "${options.waitForText}" did not appear within ${options.waitTimeoutMs ?? 10_000} ms. Do not repeat the action; check the page.`);
         }
-        await sleep(50);
+        // The last look comes at the deadline.
+        await sleep(Math.max(50, Math.min(restMs, deadline - engine.time(state))));
       }
     }
-    const moved = () => state.navigations > navigations;
     const lookAgain = options.waitForText || (!silent && (!page || engine.requestedSince(state, startedAt)));
     if (lookAgain && !moved()) {
       silent = false;

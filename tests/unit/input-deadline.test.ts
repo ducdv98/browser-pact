@@ -115,6 +115,29 @@ test('input that nobody answered for is not reported as a timeout, which would b
   });
 });
 
+test('after a lost connection the Agent hears that input can have gone out, unless none was sent', async () => {
+  const lost = new ProtocolFailure({ code: 'EXTENSION_NOT_CONNECTED', message: 'Lost.' });
+  const unknown = 'More of the last input can have gone out. Check the page before you go on.';
+  const told = async (failures: ProtocolFailure[], ended?: ProtocolFailure) => {
+    const call = new ToolCall();
+    if (ended) call.end(ended);
+    const broker = {
+      on() { /* no events */ }, toolCall: call,
+      request: async () => { const error = failures.shift(); if (error) throw error; return { dispatched: click.length }; },
+    };
+    const engine = new Engine(broker as unknown as BrokerClient);
+    let error: unknown;
+    while (!error) await engine.inputBatch(1, click).catch((cause) => { error = cause; });
+    return (await call.told(error) as Error).message;
+  };
+  assert.equal(await told([lost]), `Lost. ${unknown}`);
+  assert.equal(await told([undefined as never, lost]), `Lost. Already sent to the page: 1 of 1 clicks, 0 of 1 clicks. ${unknown}`);
+  const none = 'No click, key or text was sent to the page.';
+  assert.equal(await told([new ProtocolFailure({ code: 'TAB_CLOSED', message: 'Closed.', data: { dispatched: 0 } })]), `Closed. ${none}`);
+  // The call ended before this input, so the count in its error belongs to another one.
+  assert.equal(await told([], new ProtocolFailure({ code: 'STOPPED', message: 'Stopped.', data: { dispatched: 3 } })), `Stopped. ${none}`);
+});
+
 test('an ended call counts a click or a drag once it is finished, and a drag as a drag', async () => {
   const stopped = new ProtocolFailure({ code: 'STOPPED', message: 'Stopped.' });
   const { pointer, native } = buildDragPaths({ x: 1, y: 1 }, { x: 90, y: 90 });

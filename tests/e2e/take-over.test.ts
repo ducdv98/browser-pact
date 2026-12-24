@@ -381,6 +381,23 @@ test('an action that Stop or a closed tab ends after a press says how much input
   });
 });
 
+test('a tool whose connection is lost in the middle does not say that nothing was sent', { timeout: 60_000 }, async () => {
+  await withHarness({}, async (harness) => {
+    const { page, call } = await openPage(harness, 'Lost connection', `${harness.urls.main}/input.html`);
+    await page.evaluate("document.querySelector('#editor').focus()");
+    // The connection ends while Chrome has the fifth of 100 steps.
+    const answer = await holdAnswer(await extensionWorker(harness), "method === 'Input.dispatchKeyEvent'", 5);
+    const pressing = call('press', { keys: 'a', repeat: 50 });
+    await answer.held();
+    process.kill(harness.pids.broker, 'SIGKILL');
+    const error = expectToolError(await pressing, 'EXTENSION_NOT_CONNECTED');
+    assert.match(error, /More of the last input can have gone out\. Check the page/);
+    assert.doesNotMatch(error, /No click, key or text/);
+    assert.equal(await page.evaluate("document.querySelector('#editor').value"), 'aaa');
+    await answer.goOn();
+  });
+});
+
 test('a tool that a closed tab or Stop ends says once how much input went out', { timeout: 120_000 }, async () => {
   await withHarness({}, async (harness) => {
     const worker = await extensionWorker(harness);
