@@ -1,6 +1,6 @@
 /** Runs Claude Code once without interaction, with only the browser-pact tools, inside fixed limits. */
 import { execFile, spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -116,8 +116,10 @@ async function workingIn(directory: string) {
   // lsof also fails when it could not look at every process, and has printed the others.
   const { stdout } = await promisify(execFile)('/usr/sbin/lsof', ['-w', '-a', '-u', String(process.getuid!()), '-d', 'cwd', '-F', 'pn'],
     { timeout: 5_000, maxBuffer: 16 * 1024 * 1024 }).catch((error: { stdout?: string }) => ({ stdout: error.stdout ?? '' }));
-  const folder = `${realpathSync(directory)}/`;
   const found = new Set<number>();
+  // Without its folder, the other signs still count.
+  if (!existsSync(directory)) return found;
+  const folder = `${realpathSync(directory)}/`;
   let pid = 0;
   for (const line of stdout.split('\n')) {
     if (line.startsWith('p')) pid = Number(line.slice(1));
