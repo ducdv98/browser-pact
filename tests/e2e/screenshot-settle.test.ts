@@ -43,8 +43,9 @@ test('screenshot waits for what the page cannot be asked about and for running a
     const black = [0, 0, 0, 255];
 
     /**
-     * Starts a change in the page and takes a picture, until the page changed after the picture was asked for and before
-     * `limitMs`, the longest that a picture surely waits for such a change: a busy machine can be too late with either, and then the picture shows nothing about the wait.
+     * Starts a change in the page and takes a picture, until the page changed after the picture was asked for and within
+     * `limitMs`, for which a picture surely waits: a busy machine can be too late with either, and then the picture shows
+     * nothing about the wait.
      */
     const whileChanging = async (start: string, limitMs: number, x: number, y: number) => {
       for (let attempt = 1; ; attempt += 1) {
