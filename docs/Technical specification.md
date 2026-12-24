@@ -653,6 +653,8 @@ While the Space is in `AGENT_CONTROL` or `AGENT_PAUSED`, the overlay in every fr
 - exempts the dock, so Take over is always clickable (during an agent action too: see “The person’s click on the Dock”);
 - removes itself within 2 s if the extension runtime dies (heartbeat): fail open.
 
+**A page that comes back from the browser’s memory** (back/forward cache). When Chrome keeps a page for a step back or forward, it closes the overlay’s connection to the service worker in every frame, and the page is not told. So on `pageshow` with `persisted`, the overlay of each frame drops the old connection with everything that belonged to it (permit, inert blocker, drag secret) and connects again. If the shield was up when the page was kept, it stays up until the worker says who is in control now, and the dock and effects stay hidden until then, because what they showed may be over. If it was not up, it comes with the worker’s answer, as on a new page.
+
 ### Layer 2: the native gate (during an agent burst)
 
 **The document of an input.** A burst can wait in the queue behind an action that navigates. So the engine names, by frame and `loaderId`, the page’s document when the call came and the document each target was found in (for a target in a frame, the frame’s). Once a step has its destination document, and before anything is sent to it, the worker asks Chrome whether the named documents are still there; if not, the step fails with `PAGE_NAVIGATED` (`INPUT_INTERRUPTED` once input went out). The question goes out together with the request for the permit and only once for each destination document: the permit holds for one document, so a later one gets nothing. Coordinates, and keys and text without a target, have only the page’s document. Raw input through `browser_cdp` names none and goes to whatever page is there. A route change through the History API keeps the document.
@@ -1229,7 +1231,7 @@ The harness launches the installed Chrome with a temporary profile (never the pe
 | --- | --- |
 | Acceptance | Create a Space, snapshot, click, type, navigate, take over, give back, pause, stop, hand-off; 10,000+ human clicks during a typing burst land nowhere while all agent keys land |
 | Spaces and control | Two Agents stay in their own Spaces, new windows stay in the background, take over, give back and stop, badge and shortcut, close Space |
-| Input | Navigation during input, human input racing agent clicks, blocked input, one click on the Dock during each kind of agent input, input deadlines, drags |
+| Input | Navigation during input, a page that comes back from the browser’s memory (also its dock and frames), human input racing agent clicks, blocked input, one click on the Dock during each kind of agent input, input deadlines, drags |
 | Selectors and iframes | Search order, refs across snapshots, cross-site frames, shadow roots, `text=` rules |
 | Results | Receipts: requests, modals, same-document navigation, url/title only when changed, waitForText |
 | CDP scope | Deny-list and site scope with real Chrome; isolated profile shares nothing |
