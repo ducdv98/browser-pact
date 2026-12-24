@@ -89,6 +89,7 @@ export function screenshotMeta(reply: ToolReply) {
   return toolResult<{
     mimeType: string; scale: number; bytes: number; savedTo?: string;
     viewport: { width: number; height: number };
+    contentSize: { width: number; height: number };
     clip?: { width: number; height: number }; fullPage: boolean;
   }>(JSON.parse(item.text));
 }

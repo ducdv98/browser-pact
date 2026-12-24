@@ -7,8 +7,8 @@ import { Blocks, json, text } from './blocks.ts';
 import { CONTEXT_GONE, Engine, fail } from './engine.ts';
 import type { Resolved, TabState } from './engine.ts';
 import { chordSteps, keyDescriptor } from './keys.ts';
-import { countText, declaration, elementState, expression, fieldValue, focusDeps, focusedField, focusReport, placeAfterFrames, readScroll, trackScroll, type ScrollReport, type Toggles } from './page-scripts.ts';
-import { countNavigations, isTimeout, lookAtPage, newPage, noteLate, pageReaction, REACTION_MS, settlePage, TOGGLE_MS, type PageReaction, type Reaction } from './page-watch.ts';
+import { declaration, elementState, expression, fieldValue, focusDeps, focusedField, focusReport, placeAfterFrames, readScroll, trackScroll, type ScrollReport, type Toggles } from './page-scripts.ts';
+import { countNavigations, isTimeout, lookAtPage, newPage, noteLate, pageReaction, REACTION_MS, settlePage, textAppeared, TOGGLE_MS, type PageReaction, type Reaction } from './page-watch.ts';
 import { tools } from './tool-schemas.ts';
 import { mergeEmulation } from './emulation.ts';
 import type { Emulation } from './emulation.ts';
@@ -113,7 +113,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       if (!state.navigator?.running) state.navigator = undefined;
       const looked = Promise.all([
         lookAtPage(engine, state, options.waitForText)
-          .catch(() => ({ url: state.lastUrl ?? '', title: state.lastTitle ?? '', modal: null, count: 0 })),
+          .catch(() => ({ url: state.lastUrl ?? '', title: state.lastTitle ?? '', modal: null, text: undefined })),
         spaceOfTab(tabId),
       ]).then((found) => {
         noteLate(engine, state, found[0].modal, found[1]?.tabs, askedAt);
@@ -179,8 +179,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       const deadline = engine.time(state) + (options.waitTimeoutMs ?? 10_000);
       for (;;) {
         engine.goOn(state);
-        const count = await engine.evaluate<number>(tabId, expression(countText, [options.waitForText]), { deadlineMs: Math.max(1_000, Math.ceil(deadline - engine.time(state))) }).catch(() => 0);
-        if (count > before.count) break;
+        if (await textAppeared(engine, state, options.waitForText, before.text, Math.max(1_000, Math.ceil(deadline - engine.time(state)))).catch(() => false)) break;
         if (engine.time(state) > deadline) {
           fail('TIMEOUT', `The action ran, but "${options.waitForText}" did not appear within ${options.waitTimeoutMs ?? 10_000} ms. Do not repeat the action; check the page.`);
         }
@@ -396,10 +395,10 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     const steps: InputStep[] = [];
     if (args.clear) {
       const select = chordSteps('ControlOrMeta+a', process.platform);
-      select[0].focus = { check: true };
+      select[0].focus = args.target === undefined ? { mark: true } : { check: true };
       steps.push(...select, ...chordSteps('Backspace', process.platform));
     }
-    const first = steps.length === 0;
+    const afterClear = steps.length;
     if (args.slowly) {
       for (const char of Array.from(args.text)) {
         const descriptor = keyDescriptor(char);
@@ -416,8 +415,9 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     } else if (args.text) {
       steps.push({ method: 'Input.insertText', params: { text: args.text } });
     }
-    if (first && steps.length && args.target !== undefined) steps[0].focus = { check: true };
+    if (!args.clear && steps.length && args.target !== undefined) steps[0].focus = { check: true };
     if (args.submit) steps.push(...chordSteps('Enter', process.platform));
+    if (args.clear && steps.length > afterClear) steps[afterClear].focus = { check: true };
     const prepareTyping = async () => {
       await look.done;
       if (!focusTarget?.objectId) password = (await focused())?.password ?? true;

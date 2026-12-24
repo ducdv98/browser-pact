@@ -116,10 +116,8 @@ export class Capture {
     try {
       const [metrics, evaluated] = await Promise.all([
         command<LayoutMetrics>('Page.getLayoutMetrics'),
-        command<{ result?: { value?: [number, number, number, number, number] } }>('Runtime.evaluate', {
-          expression: `[window.devicePixelRatio, innerWidth, innerHeight,
-            Math.max(document.body?.scrollWidth ?? 0, innerWidth),
-            Math.max(document.body?.scrollHeight ?? 0, innerHeight)]`,
+        command<{ result?: { value?: [number, number, number] } }>('Runtime.evaluate', {
+          expression: '[window.devicePixelRatio, innerWidth, innerHeight]',
           returnByValue: true,
         }),
       ]);
@@ -145,7 +143,7 @@ export class Capture {
       const outputScale = (args.hiDpi && !preview ? dpr : 1) * (viewportShot ? zoom : 1);
       let clip;
       if (fullPage) {
-        clip = { x: 0, y: 0, width: page?.[3] ?? size.width, height: page?.[4] ?? size.height };
+        clip = { x: 0, y: 0, ...contentSize };
         params.captureBeyondViewport = true;
       } else if (target) {
         clip = { ...target, x: target.x + layout.pageX, y: target.y + layout.pageY };

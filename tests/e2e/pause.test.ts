@@ -110,6 +110,37 @@ test('what is left of the text goes only to the field it was meant for', { timeo
   });
 });
 
+test('a pause after the clearing does not make the field with the focus the right one', { timeout: 60_000 }, async () => {
+  await withHarness({}, async (harness) => {
+    const { page, call, person } = await openSpace(harness, 'Pause after clearing', '/input.html');
+    const worker = await extensionWorker(harness);
+    // Holds back Chrome's answer to the last key of the clearing, until the Person has paused the Agent.
+    await worker.evaluate(`{
+      const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+      const { promise, resolve } = Promise.withResolvers();
+      globalThis.goOn = resolve;
+      chrome.debugger.sendCommand = async (target, method, params) => {
+        const result = await send(target, method, params);
+        if (params?.type === 'keyUp' && params.key === 'Backspace') { globalThis.cleared = true; await promise; }
+        return result;
+      };
+    }`);
+    await page.evaluate(`void (() => {
+      const field = document.querySelector('#editor');
+      field.value = 'old';
+      field.addEventListener('input', () => document.querySelector('#other').focus(), { once: true });
+    })()`);
+    const typing = call('type', { target: '#editor', text: 'private', clear: true });
+    await waitFor(() => worker.evaluate('globalThis.cleared'), Boolean, 'The field should be cleared');
+    await person('pause');
+    await worker.evaluate('goOn()');
+    await delay(150);
+    await person('resume');
+    assert.match(expectToolError(await typing, 'ELEMENT_NOT_ACTIONABLE'), /focus moved/);
+    assert.deepEqual([await editor(page), await page.evaluate("document.querySelector('#other').value")], ['', '']);
+  });
+});
+
 test('a click that was paused before it went out finds its target again at Resume', { timeout: 90_000 }, async () => {
   await withHarness({}, async (harness) => {
     const { page, action, person } = await openSpace(harness, 'Pause a click', '/input.html');

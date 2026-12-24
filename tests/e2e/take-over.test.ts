@@ -309,6 +309,28 @@ test('an action that Chrome held up before any input went out is safe to retry',
   });
 });
 
+test('typing that Chrome held up after the click on its field does not say that nothing was sent', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, call } = await openPage(harness, 'Click sent', `${harness.urls.main}/input.html`);
+    const worker = await extensionWorker(harness);
+    await worker.evaluate(`{
+      const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+      let phase = 'click';
+      chrome.debugger.sendCommand = (target, method, params) => {
+        if (phase === 'click' && params?.type === 'mouseReleased') phase = 'focus';
+        // The check of the focus comes between the two bursts.
+        else if (phase === 'focus' && method === 'Runtime.callFunctionOn') phase = 'text';
+        else if (phase === 'text' && method === 'Input.setIgnoreInputEvents') { phase = 'lost'; return new Promise(() => {}); }
+        return send(target, method, params);
+      };
+    }`);
+    const error = expectToolError(await call('type', { target: '#editor', text: 'late' }), 'INPUT_INTERRUPTED');
+    assert.match(error, /1 of 1 clicks, 0 of 1 texts.*check the page/i);
+    assert.doesNotMatch(error, /safe to retry|nothing was dispatched/i);
+    assert.equal(await page.evaluate("document.querySelector('#editor').value"), '');
+  });
+});
+
 test('input that Chrome never answers does not hold up the next action', async () => {
   await withHarness({}, async (harness) => {
     const { page, call } = await openPage(harness, 'Lost answer', `${harness.urls.main}/input.html`);

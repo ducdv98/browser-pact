@@ -32,6 +32,17 @@ for (const inFrame of [false, true]) {
         target: inFrame ? '#frame-press-target' : '#press-target',
       }), 'INPUT_BLOCKED');
       assert.match(mouse, /hand off/i);
+      // Only a pointer move went out before the press.
+      assert.doesNotMatch(mouse, /check.*before retry/);
+      // A press beside the content is not judged.
+      const place = await page.evaluate<string>(`(() => {
+        const box = ${win}.document.createElement('div');
+        box.style = 'position:fixed;left:200px;top:10px;width:100px;height:100px;border:20px solid;transform:rotate(90deg)';
+        ${win}.document.body.append(box);
+        const { x, y } = ${win}.frameElement?.getBoundingClientRect() ?? { x: 0, y: 0 };
+        return [x + ${win === 'window' ? 0 : 2} + 270, y + ${win === 'window' ? 0 : 2} + 20].join();
+      })()`);
+      toolResult(await call('click', { target: place, force: true }));
       assert.equal(await page.evaluate(`${target}.value`), 'a');
 
       await page.evaluate(`${win}.document.querySelector('#picker').focus()`);
@@ -39,6 +50,46 @@ for (const inFrame of [false, true]) {
     });
   });
 }
+
+test('a click on a scrollbar is no lost click', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, action } = await openPage(harness, 'Scrollbars', `${harness.urls.main}/blocked-input.html`);
+    await page.evaluate(`void (() => {
+      const style = document.createElement('style');
+      style.textContent = '::-webkit-scrollbar { width: 20px; height: 20px; background: silver; } ::-webkit-scrollbar-thumb { background: gray; }'
+        + '.box { position: absolute; box-sizing: border-box; width: 120px; height: 90px; overflow: scroll; border: 12px solid; } .box > div { width: 400px; height: 400px; }';
+      document.head.append(style);
+      document.body.style.height = '3000px';
+      for (const [id, css] of Object.entries({
+        plain: 'left:20px;top:150px', rtl: 'left:180px;top:150px;direction:rtl', scaled: 'left:360px;top:150px;transform:scale(1.5)',
+        rotated: 'left:20px;top:320px;transform:rotate(90deg)', zoomed: 'left:120px;top:220px;zoom:1.5',
+      })) {
+        const box = document.createElement('div');
+        Object.assign(box, { id, className: 'box' }).style = css;
+        box.append(document.createElement('div'));
+        document.body.append(box);
+      }
+      window.pressed = [];
+      addEventListener('mousedown', ({ target }) => pressed.push(target.id || target.localName), true);
+    })()`);
+    const places = await page.evaluate<[string, string][]>(`(() => {
+      const side = (id) => document.getElementById(id).getBoundingClientRect();
+      const [plain, rtl, scaled, rotated, zoomed] = ['plain', 'rtl', 'scaled', 'rotated', 'zoomed'].map(side);
+      const middle = ({ x, width }) => x + width / 2;
+      const centre = ({ y, height }) => y + height / 2;
+      return [
+        ['plain', plain.right - 20, centre(plain)], ['plain', middle(plain), plain.bottom - 20], ['rtl', rtl.x + 20, centre(rtl)],
+        ['scaled', scaled.right - 30, centre(scaled)], ['rotated', middle(rotated), rotated.bottom - 20], ['zoomed', zoomed.right - 30, centre(zoomed)],
+        ['html', innerWidth - 10, 300],
+      ].map(([id, x, y]) => [id, x + ',' + y]);
+    })()`);
+    for (const [id, target] of places) {
+      await action('click', { target });
+      assert.equal(await page.evaluate('pressed.pop()'), id);
+    }
+    assert.ok(await page.evaluate<number>('scrollY') > 0, 'The page should have scrolled');
+  });
+});
 
 test('blocked input after an earlier dispatched key advises checking before retrying', async () => {
   await withHarness({}, async (harness) => {
