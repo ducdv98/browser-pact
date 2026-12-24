@@ -414,7 +414,7 @@ export class InputGate {
           if (!permitHasTime(installedAt + permit.lifetimeMs, performance.now())) {
             throw failure('TIMEOUT', 'The input permit expired before the step was sent.');
           }
-          if (takesFocus(step)) await focusClient.keepFocusThroughPress(space.windowId, () => space.summary.control === 'AGENT_CONTROL', dragging ? () => !!state.pressed : undefined);
+          if (takesFocus(step)) await focusClient.keepFocusThroughPress(space.windowId, () => space.summary.control === 'AGENT_CONTROL', () => nativeOpen, dragging ? () => !!state.pressed : undefined);
           requireControl();
           try {
             await native.want('step', true);

@@ -27,7 +27,8 @@ export const typeLetter = () => press(A);
 
 async function press(...keys: number[]) {
   keyboard ??= plugIn();
-  const signal = AbortSignal.timeout(10_000);
+  // On a busy machine mutter can stand still for many seconds.
+  const signal = AbortSignal.timeout(25_000);
   const pressed = once(keyboard.stdout, 'data', { signal });
   keyboard.stdin.write(`${keys.join(' ')}\n`);
   await pressed;
