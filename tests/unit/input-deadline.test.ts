@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 // @ts-ignore Input deadline accounting is added by a later ticket.
-import { askTimeoutMs, createInputDeadline, inputOutcome, permitHasTime } from '../../shared/input-deadline.ts';
+import { askTimeoutMs, createInputDeadline, inputDeadlineMs, inputOutcome, permitHasTime } from '../../shared/input-deadline.ts';
 import { ProtocolFailure } from '../../shared/protocol-error.ts';
 import type { ErrorCode, InputStep, JsonObject } from '../../shared/protocol.ts';
 import type { BrokerClient } from '../../mcp/broker-client.ts';
@@ -19,6 +19,14 @@ test('the timer and dispatch share the expired state', () => {
   deadline.expire();
   assert.equal(deadline.expired, true);
   assert.equal(deadline.remainingMs(), 0);
+});
+
+test('the deadline of an input grows with its steps, and leaves the queue time to end it', () => {
+  assert.equal(inputDeadlineMs(1), 10_100);
+  // 237 slow keys on a computer that takes 117 ms for each, as hosted macOS did.
+  const keys = 237;
+  assert.ok(inputDeadlineMs(keys * 2, keys) > keys * 117 * 1.5);
+  assert.equal(inputDeadlineMs(5_000, 2_500), 297_000);
 });
 
 test('the input outcome depends on dispatch and confirmation, including late gate restore', () => {

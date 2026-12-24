@@ -125,6 +125,22 @@ test('a 120-event typing burst admits all 60 Agent keys and none of 10,001 Perso
   });
 });
 
+test('slow typing keeps its pace in a browser that runs the extension worker\'s timers late', async () => {
+  // macOS delays the timers of a process without a visible page by up to 80 ms. Here it is 200 ms, to tell it from a busy machine.
+  const workerSetup = `{
+    const { setTimeout } = globalThis;
+    globalThis.setTimeout = (run, ms = 0, ...args) => setTimeout(run, ms > 0 ? ms + 200 : ms, ...args);
+  }`;
+  await withHarness({ workerSetup }, async (harness) => {
+    const { page, action } = await openPage(harness, 'Late timers', `${harness.urls.main}/input.html`);
+    const text = 'abcdefghijklmnopqrstuvwxyz';
+    assert.equal((await action<{ value: string }>('type', { target: '#editor', text, slowly: true })).value, text);
+    const times = await page.evaluate<number[]>('observed.keys.filter(({ type }) => type === "keydown").map(({ time }) => time)');
+    const gaps = times.slice(1).map((time, index) => time - times[index]).sort((a, b) => a - b);
+    assert.ok(gaps[gaps.length >> 1] < 200, `The gaps between the keys in ms: ${gaps.map(Math.round).join(' ')}`);
+  });
+});
+
 test('a Person\'s clicks and keys stay off a frame that the page wrote itself, while the Agent uses its pointer', async () => {
   await withHarness({}, async (harness) => {
     const { page, batch } = await openBrokerPage(harness, 'Written frame', `${harness.urls.main}/input.html`);
@@ -148,7 +164,7 @@ test('a Person\'s clicks and keys stay off a frame that the page wrote itself, w
     const agent = (async () => {
       while (!done) {
         brokerResult(await batch(Array.from({ length: 30 }, (_, step) => (
-          { method: 'Input.dispatchMouseEvent' as const, params: { type: 'mouseMoved', x: 2 + step % 2, y: 2 }, delayMs: 20 }))));
+          { method: 'Input.dispatchMouseEvent' as const, params: { type: 'mouseMoved', x: 2 + step % 2, y: 2 }, delayMs: 20 })), 8_000, 10_000));
       }
     })();
     const at = { x: 380, y: 100 };

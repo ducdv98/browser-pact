@@ -47,6 +47,26 @@ test('a second finger goes to the document of the first', () => {
   assert.equal(routeInputDocument({ method: 'Input.dispatchTouchEvent', params: { type: 'touchStart' } }, { ...state, ongoingTouch: undefined }), 'child');
 });
 
+test("a pause of an action ends with the page's timer or the worker's, whichever comes first", async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const channel = new OverlayChannel();
+  const posted: { type: string; id: number; ms: number }[] = [];
+  const port = { postMessage: (message: never) => posted.push(message), onDisconnect: { addListener() {} } };
+  channel.register(1, 0, port as never);
+  const ended: string[] = [];
+  const wait = (name: string, tabId: number) => channel.wait(tabId, 25).then(() => ended.push(name));
+  const byPage = wait('page', 1);
+  assert.deepEqual(posted, [{ type: 'gate-wait', ms: 25, id: posted[0].id }]);
+  channel.handle(1, 0, port as never, { type: 'gate-reply', id: posted[0].id });
+  await byPage;
+  const byWorker = [wait('silent page', 1), wait('no page', 2)];
+  t.mock.timers.tick(24);
+  await new Promise(setImmediate);
+  assert.deepEqual(ended, ['page']);
+  t.mock.timers.tick(1);
+  await Promise.all(byWorker);
+});
+
 test('a frame claim that nobody takes expires, and a replaced document is not asked', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const port = () => {

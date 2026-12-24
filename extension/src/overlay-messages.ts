@@ -70,6 +70,8 @@ export type GateRequest =
   | { type: 'gate-mark'; id: number }
   | { type: 'gate-check'; id: number }
   | { type: 'gate-seen'; id: number }
+  /** Replies after that time. */
+  | { type: 'gate-wait'; id: number; ms: number }
   | { type: 'gate-reset'; id: number };
 
 export type CursorUpdate = { type: 'cursor'; x: number; y: number; eventType: string };
