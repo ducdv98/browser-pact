@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { beforeEach, test, type TestContext } from 'node:test';
-import { SpaceExecutor } from '../../shared/executor.ts';
+import { CUT_SHORT, SpaceExecutor } from '../../shared/executor.ts';
 
 const owner = 'agent-a';
 const otherAgent = 'agent-b';
@@ -148,36 +148,99 @@ test('a paused command waits until notify rechecks the gate on Resume', async (c
   assert.deepEqual(started, ['command']);
 });
 
-test('a paused command times out 120 s after it first waits at the head', async (context) => {
+/** An executor that the Person can pause, as a Space does it: the gate first, then the clock, then the queue. */
+function pausable() {
   let decision: typeof run | typeof wait = run;
   const executor = new SpaceExecutor({ gate: () => decision });
-  const active = Promise.withResolvers<void>();
-  const first = executor.enqueue({ agent: owner, run: () => active.promise });
-  const paused = executor.enqueue({
-    agent: owner,
-    run: () => assert.fail('The paused command reached the browser'),
-  });
-  const settled = observeSettlement(paused);
+  return {
+    executor,
+    setPaused(paused: boolean) {
+      decision = paused ? wait : run;
+      executor.setPaused(paused);
+      executor.notify();
+    },
+  };
+}
 
+test('a pause ends all waiting commands 120 s after it began, or after they came if that was later', async (context) => {
+  const { executor, setPaused } = pausable();
+  const active = Promise.withResolvers<void>();
+  const reached: string[] = [];
+  const enqueue = (name: string) => {
+    const command = executor.enqueue({ agent: owner, run: () => { reached.push(name); } });
+    void command.catch(() => undefined);
+    return { command, settled: observeSettlement(command) };
+  };
+  const first = executor.enqueue({ agent: owner, run: () => active.promise });
+  const before = ['second', 'third'].map(enqueue);
   await nextTurn();
   await advanceClock(context, 10_000);
-  decision = wait;
+  setPaused(true);
   active.resolve();
   await first;
-  await nextTurn();
-
   await advanceClock(context, 60_000);
   executor.notify();
-  await nextTurn();
+  const during = enqueue('fourth');
   await advanceClock(context, 59_999);
-  assert.equal(settled(), false);
-
+  assert.deepEqual(before.map(({ settled }) => settled()), [false, false]);
   await advanceClock(context, 1);
-  assert.equal(settled(), true);
-  await assert.rejects(paused, {
-    code: 'AGENT_PAUSED_TIMEOUT',
-    message: 'The human paused the agent and did not resume within 120000 ms.',
-  });
+  assert.deepEqual([...before, during].map(({ settled }) => settled()), [true, true, false]);
+  for (const { command } of before) {
+    await assert.rejects(command, {
+      code: 'AGENT_PAUSED_TIMEOUT',
+      message: 'The human paused the agent and did not resume within 120000 ms.',
+    });
+  }
+  await advanceClock(context, 59_999);
+  assert.equal(during.settled(), false);
+  await advanceClock(context, 1);
+  await assert.rejects(during.command, { code: 'AGENT_PAUSED_TIMEOUT' });
+  setPaused(false);
+  await nextTurn();
+  assert.deepEqual(reached, [], 'A command that has been answered is not carried out');
+});
+
+test('a command that a pause cut short keeps its place, its clock and its cancellation', async (context) => {
+  const { executor, setPaused } = pausable();
+  const order: string[] = [];
+  let cut = Promise.withResolvers<typeof CUT_SHORT>();
+  const typing = (signal?: AbortSignal) => {
+    let runs = 0;
+    const command = executor.enqueue({ agent: owner, queuedSignal: signal, run: () => {
+      order.push(`typing ${runs += 1}`);
+      return runs === 1 ? cut.promise : 'typed';
+    } });
+    void command.catch(() => undefined);
+    return command;
+  };
+  const typed = typing();
+  const behind = executor.enqueue({ agent: owner, run: () => { order.push('behind'); } });
+  await nextTurn();
+  setPaused(true);
+  cut.resolve(CUT_SHORT);
+  await nextTurn();
+  assert.equal(await executor.exclusive(() => 'status'), 'status', 'Other work goes on while it waits');
+  assert.deepEqual(order, ['typing 1']);
+  setPaused(false);
+  assert.equal(await typed, 'typed');
+  await behind;
+  assert.deepEqual(order, ['typing 1', 'typing 2', 'behind']);
+
+  cut = Promise.withResolvers();
+  const controller = new AbortController();
+  const [cancelled, late] = [typing(controller.signal), typing()];
+  await nextTurn();
+  setPaused(true);
+  cut.resolve(CUT_SHORT);
+  await advanceClock(context, 60_000);
+  controller.abort(new Error('Given up'));
+  await assert.rejects(cancelled, { message: 'Given up' });
+  await advanceClock(context, 60_000);
+  await assert.rejects(late, { code: 'AGENT_PAUSED_TIMEOUT' });
+  order.length = 0;
+  setPaused(false);
+  await nextTurn();
+  assert.deepEqual(order, []);
 });
 
 test('a pause stops the deadline of a running command and ends it after 120 s', async (context) => {

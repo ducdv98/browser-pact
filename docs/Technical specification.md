@@ -174,7 +174,7 @@ A socket that has not authenticated within 5 s is destroyed. On success the brok
 {"t":"res","id":7,"ok":false,"error":{"code":"NOT_OWNER","message":"...","data":{...}}}
 ```
 
-The client times out a request after 60 s by default (per-call override), failing with `TIMEOUT` and `data.noReply: true`. Inside a `browser_run` call every request also carries `args.runId`. If the broker has no extension yet: `EXTENSION_NOT_CONNECTED`. While an update switches versions: `EXTENSION_NOT_CONNECTED` "browser-pact is installing an update and restarts in a few seconds. Retry then." When the socket closes, all pending requests fail with `EXTENSION_NOT_CONNECTED` and the client emits an `extension` event with `connected: false`.
+The client times out a request after 60 s by default (per-call override), failing with `TIMEOUT` and `data.noReply: true`. Inside a `browser_run` call every request also carries `args.runId`. Every request has an `args.requestId` too: when the client gives up on a request, or the tool call that made it has ended, it sends `run.cancel` with that id, and the extension does not carry out what still waits. The time for a reply allows for one pause of 120 s and begins again after each pause. If the broker has no extension yet: `EXTENSION_NOT_CONNECTED`. While an update switches versions: `EXTENSION_NOT_CONNECTED` "browser-pact is installing an update and restarts in a few seconds. Retry then." When the socket closes, all pending requests fail with `EXTENSION_NOT_CONNECTED` and the client emits an `extension` event with `connected: false`.
 
 **Events** from broker to client: `{"t":"evt","event":{...}}`, one of:
 
@@ -334,9 +334,9 @@ Two derived predicates: `shieldActive` = AGENT or PAUSED (block the person’s p
 
 - **When the pause begins:** A click, a double click, a drag and a key that is down are finished first, because Chrome forgets a button that is held while the Person moves the mouse. Everything else waits.
 - **Input that has not gone out:** The page can change during the pause. So nothing keeps an old place: the target is found and checked again after Resume. The page’s document must still be the one of the call, else `PAGE_NAVIGATED`.
-- **Typing and pressing cut short:** The burst ends with the number of its steps that the page got, and the MCP server sends the rest after Resume. The rest goes only to the element that had the focus at the pause. If another one has it, the tool fails with `ELEMENT_NOT_ACTIONABLE`; if the page navigated, with `INPUT_INTERRUPTED`. Both say how much was sent.
+- **Typing and pressing cut short:** The burst keeps its place at the head of the Space’s queue, and the extension sends the rest after Resume, before any call that waited behind it. The rest goes only to the element that had the focus at the pause. If another one has it, the tool fails with `ELEMENT_NOT_ACTIONABLE`; if the page navigated, with `INPUT_INTERRUPTED`. Both say how much was sent.
 - **Limits:** The time of a pause does not count for the deadlines of commands and navigations, `browser_wait`, `waitForText` and the wait for a file chooser.
-- **A pause longer than 120 s** ends the tool with `AGENT_PAUSED_TIMEOUT`. For an input tool the message also says what the page has already got (`Already sent to the page: 1 of 1 clicks, 12 of 40 keys.`), that nothing was sent, or that only the result is missing. Nothing more is sent after that, also not at a later Resume.
+- **A pause longer than 120 s** ends every waiting call with `AGENT_PAUSED_TIMEOUT`. All share one clock, which runs from the start of the pause, or from when a request came if that was later. For an input tool the message also says what the page has already got (`Already sent to the page: 1 of 1 clicks, 12 of 40 keys.`, see Deadline and results), that nothing was sent, or that only the result is missing. Nothing more is sent after that, also not at a later Resume.
 - **Take over and Stop**, also during a pause, end the tool at once with `USER_IN_CONTROL` or `STOPPED`, whatever it was doing, with the same words about what was sent.
 
 The emulation lift waits for any screenshot capture in flight on the tab (up to 5 s), because Chrome restores the view size a capture started with. If a capture ends while the person has control, the lift is run again. Before each command of a delayed lift the extension checks the person still has the page, so it never undoes a re-apply made after control came back. A debugger detach also waits up to 5 s for a capture in flight.
@@ -702,15 +702,17 @@ Chrome drops a press while the native gate is closed, and nothing can bring it b
 
 Every document asked during a step is revoked at its end, since an unanswered request may still have installed a permit. A burst that no longer owns the tab’s gate asks for no permit and does not re-arm the top document.
 
-**Deadline and results.** The input deadline and its timer share one object: the timer marks it expired before answering, so no step starts after. A step counts as dispatched once its command goes to Chrome. If Chrome never answers it, the Space’s queue ends the action 3 s after the deadline, with the same outcome. An action that ends early after it sent input cancels its native drag and releases a held button or touch (without a permit, so the page is not told), unless Take over has already ended the debugger session; Chrome then forgets the button at the Person’s next mouse move.
+**Deadline and results.** The input deadline and its timer share one object: the timer marks it expired before answering, so no step starts after. A step counts as dispatched once its command goes to Chrome. If Chrome never answers it, the Space’s queue ends the action 3 s after the deadline, with the same outcome. An action that ends early after it sent input cancels its native drag and releases a held button or touch (without a permit, so the page is not told), unless Take over has already ended the debugger session; Chrome then forgets the button at the Person’s next mouse move. A key that is down is released too, with a permit, so the page gets its `keyup`. **Limit:** after Take over, Stop or anything else that ended the debugger session, no key can be released, and the page gets no `keyup` for a key that was down at that moment.
 
 | Outcome | Error |
 | --- | --- |
 | Nothing dispatched before the deadline | `TIMEOUT` (safe to retry) |
 | Some steps dispatched, then deadline, a timeout, or the debugger or the page went away | `INPUT_INTERRUPTED` with `data.dispatched` (check the page first) |
 | Chrome ends the debugger during the last step, as it does when the page opens another program | success if the page’s document says that it got the step, else `INPUT_INTERRUPTED` |
-| Other errors, and Stop, Take over or a closed tab in the middle of the action | keep their code, add the dispatched count |
+| Other errors, and Stop, Take over or a closed tab in the middle of the action | keep their code, with `data.dispatched` |
 | All steps on the path dispatched and confirmed | success, even if the deadline passes while only the gate is being restored |
+
+**How much was sent** is data on the wire (`data.dispatched`, and `data.dragged` once the release or the drop of a drag went out). Only the MCP server puts it into words, once for the whole tool call, in every error of an input tool that sent more than pointer moves: `Already sent to the page: 1 of 1 clicks, 12 of 40 keys.` A click or a drag counts once its button was released; before that it is `0 of 1 drags (1 begun, not finished)`. A click that was aimed again after a pause counts once.
 
 ### Human input racing the agent’s click
 

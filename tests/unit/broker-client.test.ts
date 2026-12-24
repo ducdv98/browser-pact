@@ -212,6 +212,36 @@ for (const op of ['tabs.list', 'input.batch'] as const) test(`allows the pause t
   await assert.rejects(queued, { code: 'AGENT_PAUSED_TIMEOUT' });
 });
 
+test('each pause gives a request its whole time again, and one that is given up is cancelled', async (t) => {
+  const { firstConnection, request } = await fixture(t);
+  const initial = request();
+  const socket = await firstConnection;
+  welcome(socket, await socket.receive());
+  reply(socket, await socket.receive('req'), { spaces: [] });
+  await initial;
+
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const queued = request('input.batch', { tabId: 41, steps: [] });
+  let settled = false;
+  void queued.catch(() => { settled = true; });
+  const wire = await socket.receive('req');
+  for (let pause = 0; pause < 3; pause += 1) {
+    socket.send({ t: 'evt', event: { type: 'control', space: { spaceId: 17, control: 'AGENT_PAUSED' } } });
+    t.mock.timers.tick(100_000);
+    socket.send({ t: 'evt', event: { type: 'control', space: { spaceId: 17, control: 'AGENT_CONTROL' } } });
+    const asked = request();
+    reply(socket, await socket.receive('req'), {});
+    await asked;
+  }
+  assert.equal(settled, false);
+  t.mock.timers.tick(180_001);
+  await assert.rejects(queued, { code: 'TIMEOUT' });
+  const cancel = await socket.receive('req');
+  const { requestId } = wire.args as { requestId: string };
+  assert.equal(typeof requestId, 'string');
+  assert.partialDeepStrictEqual(cancel, { op: 'run.cancel', args: { runId: requestId } });
+});
+
 test('fails in-flight calls on a drop and reconnects on the next request with the same identity', async (t) => {
   const { client, firstConnection, nextConnection, request, connections } = await fixture(t);
   const firstCall = request();

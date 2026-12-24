@@ -150,7 +150,8 @@ export class InputGate {
     };
     chrome.debugger.onEvent.addListener(onDebugger);
     /** Chrome or the page can forget a button or key that is held through a pause, so what has begun ends first. */
-    const keysHeld = new Set<unknown>();
+    const keysHeld = new Map<unknown, Frame>();
+    const { confirmed: confirmedBefore } = progress;
     let pressing = false;
     let next = 0;
     const results: JsonObject[] = [];
@@ -200,17 +201,13 @@ export class InputGate {
       }
     };
 
-    const interrupted = (reason: string) => new ProtocolFailure({
-      code: 'INPUT_INTERRUPTED',
-      message: `${reason} Check the page before retrying (${progress.dispatched} step(s) dispatched).`,
-      data: { dispatched: progress.dispatched },
-    });
+    const interrupted = (reason: string) => failure('INPUT_INTERRUPTED', `${reason} Check the page before retrying.`);
 
     const requireControl = () => {
       signal.throwIfAborted();
       const decision = this.registry.decision(space, agent);
       if (decision.kind === 'reject') throw failure(decision.code, decision.message);
-      if (decision.kind === 'wait' && !pressing && !keysHeld.size && !state.pressed && !state.touch) throw inputPaused(progress.confirmed);
+      if (decision.kind === 'wait' && !pressing && !keysHeld.size && !state.pressed && !state.touch) throw inputPaused();
       if (navigated) throw failure('PAGE_NAVIGATED', 'The page navigated during the input.');
     };
 
@@ -251,6 +248,7 @@ export class InputGate {
     const requireTargets = async ({ document }: Frame) => {
       if (!args.documents?.length || known.has(document)) return;
       if (!await this.sessions.hold(tab, args.documents, signal)) {
+        if (steps[0].focus?.resumed) throw interrupted('The page navigated while the agent was paused, so the rest of the input was not sent.');
         throw failure('PAGE_NAVIGATED', 'The page or frame of the target navigated before the input.');
       }
       known.add(document);
@@ -484,7 +482,8 @@ export class InputGate {
               this.hold(state, step, destination);
               // From here on, a pause waits until what has begun is over.
               if (isPress(step)) { pressing = true; pressedAt = performance.now(); canDrag = follows = personMoved = false; }
-              if (step.method === 'Input.dispatchKeyEvent' && step.params.type !== 'keyUp') keysHeld.add(step.params.code ?? step.params.key);
+              if (step.method === 'Input.dispatchKeyEvent' && step.params.type !== 'keyUp') keysHeld.set(step.params.code ?? step.params.key, frame);
+              if (dragging && (isRelease(step) || step.params.type === 'drop')) progress.dragged = true;
             }).then(() => {
               if (isRelease(step)) state.pressed = undefined;
               if (step.params.type === 'touchEnd' || step.params.type === 'touchCancel') state.touch = undefined;
@@ -551,6 +550,8 @@ export class InputGate {
         if (report?.refusedLate && canSendAgain(step)) {
           // The page never got it, so it is safe to send again under a new permit, until the deadline.
           sendingAgain = true;
+          // The page must not hear of the release of a key whose press it did not get.
+          if (step.params.type !== 'keyUp') keysHeld.delete(step.params.code ?? step.params.key);
           index -= 1;
           continue;
         }
@@ -567,7 +568,7 @@ export class InputGate {
         if (report && (!step.drag || report.refusedLate)) await this.judge(tab, step, destination, report, progress, ask);
         // The page may have blocked that button, or the click with it, and cannot say so.
         if (unreported && isRelease(step) && step.params.button === 'left' && !step.drag && this.channel.takeHumanButton(tabId)) {
-          throw this.unconfirmed('the click could not be confirmed', progress);
+          throw this.unconfirmed('the click could not be confirmed');
         }
         if (step.drag === 'pointer') await new Promise((resolve) => setTimeout(resolve, 15));
         if (step.focus?.mark) await this.noteFocus(tab, args.typing, ask, deadline, signal);
@@ -588,7 +589,7 @@ export class InputGate {
     } catch (error) {
       failureError = error;
       // A step with a check goes to the element that was noted before, whatever has the focus now.
-      if (isInputPaused(error) && progress.confirmed && canSendAgain(steps[next]) && !steps[next].focus?.check) {
+      if (isInputPaused(error) && progress.confirmed > confirmedBefore && canSendAgain(steps[next]) && !steps[next].focus?.check) {
         await this.noteFocus(tab, args.typing, ask, deadline, signal);
       }
     } finally {
@@ -608,6 +609,9 @@ export class InputGate {
       // Nor is the release of the Agent's button the Person's, wherever it comes down.
       if (state.last) this.channel.post(tabId, 0, { type: 'agent-point', ...state.last });
       if (progress.dispatched && (failed || dragging)) await bounded(this.letGo(state, undo), dialogOpen ? 100 : 2_500);
+      if (failed && keysHeld.size && this.sessions.attachment(tab) === attachment) {
+        await bounded(this.letGoOfKeys(tabId, steps.slice(next), keysHeld, undo), dialogOpen ? 100 : 2_500);
+      }
       // A page that navigated or a Person who took over ends the attachment or the document, and what was held with it.
       const { last, pressed, touch } = state;
       if (pressed || touch) this.held.set(tab, { last, pressed, touch, attachment });
@@ -625,11 +629,10 @@ export class InputGate {
     }
 
     if (failureError !== undefined) {
-      const reason = failureError instanceof ProtocolFailure ? failureError : undefined;
       const errCode = errorCode(failureError);
       if (!errCode) throw failureError;
       const message = failureError instanceof Error ? failureError.message : 'The input failed.';
-      if (reason?.data?.dispatched !== undefined) throw failureError;
+      if (isInputPaused(failureError)) throw failureError;
       const outcome = inputOutcome({ ...progress, error: { code: errCode, message } });
       if (!outcome.ok) throw new ProtocolFailure(outcome.error);
     }
@@ -678,6 +681,26 @@ export class InputGate {
     // The gate stays open: the burst ends by opening it, and a late command to close it would shut the Person out.
   }
 
+  /** Lets go of the keys that an action held when it ended. With a permit, or the page would not hear of it. */
+  private async letGoOfKeys(
+    tabId: number, left: InputStep[], held: Map<unknown, Frame>,
+    undo: (method: string, params: JsonObject, own: AbortSignal) => Promise<unknown>,
+  ) {
+    await undo('Input.setIgnoreInputEvents', { ignore: false }, AbortSignal.timeout(600)).catch(() => undefined);
+    for (const step of left) {
+      const key = step.params.code ?? step.params.key;
+      const frame = step.params.type === 'keyUp' && held.get(key);
+      if (!frame) continue;
+      held.delete(key);
+      const { frameId, document } = frame;
+      const tell = (message: Parameters<OverlayChannel['request']>[2]) =>
+        this.channel.request(tabId, frameId, message, PERMIT_REASK_MS, undefined, document).catch(() => undefined);
+      await tell({ type: 'gate-permit', permit: this.permitFor(step, []) });
+      await undo(step.method, step.params, AbortSignal.timeout(600)).catch(() => undefined);
+      await tell({ type: 'gate-revoke' });
+    }
+  }
+
   /** Drag events cannot reach a frame that another process draws, so such a drag would end halfway. */
   private async refuseCrossSite(command: Command, params: JsonObject) {
     if (!isPoint(params)) return;
@@ -697,12 +720,8 @@ export class InputGate {
     }
   }
 
-  private unconfirmed(detail: string, { dispatched }: InputProgress) {
-    return new ProtocolFailure({
-      code: 'INPUT_INTERRUPTED',
-      message: `The page got the press and release, but ${detail}. A Person's mouse input may have interfered. Check the page before retrying (${dispatched} step(s) dispatched).`,
-      data: { dispatched },
-    });
+  private unconfirmed(detail: string) {
+    return failure('INPUT_INTERRUPTED', `The page got the press and release, but ${detail}. A Person's mouse input may have interfered. Check the page before retrying.`);
   }
 
   private withMark(data: JsonObject, secret: string): JsonObject {
@@ -791,31 +810,19 @@ export class InputGate {
     ask: Ask,
   ) {
     if (report.refusedLate) {
-      throw new ProtocolFailure({
-        code: 'INPUT_INTERRUPTED',
-        message: `The page was too busy to take the last input in time, so it did not get it. ${progress.dispatched} of ${progress.total} input step(s) were dispatched. Check the page before you retry.`,
-        data: { dispatched: progress.dispatched },
-      });
+      throw failure('INPUT_INTERRUPTED', 'The page was too busy to take the last input in time, so it did not get it. Check the page before you retry.');
     }
     if ((isPress(step) || printable(step)) && report.saw === 0 && destination.interactive && !report.lateOverlay) {
       const others = await Promise.all(this.channel.frameIds(tab.tabId).map((frameId) =>
         ask<{ seenSinceArm: number; lateOverlay: boolean }>({ frameId }, { type: 'gate-seen' }).catch(() => undefined)));
       const anySeen = others.some((entry) => !entry || entry.seenSinceArm > 0 || entry.lateOverlay);
       if (!anySeen) {
-        throw new ProtocolFailure({
-          code: 'INPUT_BLOCKED',
-          message: inputBlockedMessage(progress.dispatched > 1),
-          data: { dispatched: progress.dispatched },
-        });
+        throw failure('INPUT_BLOCKED', inputBlockedMessage(progress.dispatched > 1));
       }
     }
     // Every other document refuses the press, and so does the Dock.
     if (isPress(step) && !report.pressed && destination.interactive && !report.lateOverlay) {
-      throw new ProtocolFailure({
-        code: 'INPUT_INTERRUPTED',
-        message: `The press did not arrive where it was aimed, most likely because something moved or opened there at that moment. Check the page before retrying (${progress.dispatched} step(s) dispatched).`,
-        data: { dispatched: progress.dispatched },
-      });
+      throw failure('INPUT_INTERRUPTED', 'The press did not arrive where it was aimed, most likely because something moved or opened there at that moment. Check the page before retrying.');
     }
     const release = isRelease(step) && step.params.button === 'left' && !step.drag && report.pressTarget !== undefined;
     if (release && !report.clicked) {
@@ -823,7 +830,7 @@ export class InputGate {
       const detail = same && report.humanButtons === 0
         ? 'no click event reached the page'
         : 'the click could not be confirmed';
-      throw this.unconfirmed(detail, progress);
+      throw this.unconfirmed(detail);
     }
   }
 }

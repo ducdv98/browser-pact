@@ -49,7 +49,7 @@ interface Harness {
   callTool(agent: number, name: string, args?: Record<string, unknown>): Promise<unknown>;
   connectBroker(): Promise<{
     /** Waits 2 s for the reply, or `ms`. */
-    request<Op extends Operation>(op: Op, args: OperationArgs[Op], ms?: number): Promise<Response>;
+    request<Op extends Operation>(op: Op, args: OperationArgs[Op] & { requestId?: string }, ms?: number): Promise<Response>;
   }>;
 }
 
@@ -368,12 +368,22 @@ export async function withHarness<T>(options: Options, run: (harness: Harness) =
           throw new HarnessError('Broker did not welcome the test Agent with the extension connected');
         }
         let nextId = 0;
+        const waiting = new Map<number, (reply: Response) => void>();
         return {
           async request(op, args, ms) {
             const id = ++nextId;
+            const reply = Promise.withResolvers<Response>();
+            waiting.set(id, reply.resolve);
             peer.send({ t: 'req', id, op, args });
-            const response = await peer.receive('res', ms) as Response;
-            if (response.id !== id) throw new HarnessError('Broker returned the wrong request id');
+            // Requests at the same time can be answered in any order.
+            void peer.receive('res', ms).then((message) => {
+              const next = message as Response;
+              const deliver = waiting.get(next.id);
+              if (!deliver) throw new HarnessError('Broker returned the wrong request id');
+              waiting.delete(next.id);
+              deliver(next);
+            }).catch((error) => { waiting.delete(id); reply.reject(error); });
+            const response = await reply.promise;
             if (!response.ok) sawPlaceholder(`${response.error.code}: ${response.error.message}`);
             return response;
           },

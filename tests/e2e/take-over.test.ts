@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createSpace, expectToolError, toolResult, waitFor } from './g1-tools.ts';
 import { brokerError, brokerResult, center, openBrokerPage, openPage } from './g2-tools.ts';
-import { extensionWorker, focusWindow, spaces } from './g3-tools.ts';
+import { extensionWorker, focusWindow, holdAnswer, spaces } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 
 import { dockOn } from './person.ts';
@@ -350,7 +350,7 @@ test('input that Chrome never answers does not hold up the next action', async (
     }`);
     const first = await call('click', { target: '#human' });
     // TIMEOUT would promise the Agent that the page got nothing: the move and the press went out.
-    assert.match(expectToolError(first, 'INPUT_INTERRUPTED'), /2 of 3 input step.*check the page/i);
+    assert.match(expectToolError(first, 'INPUT_INTERRUPTED'), /check the page.* Already sent to the page: 0 of 1 clicks \(1 begun, not finished\)\.$/i);
     // The cleanup goes on after the reply.
     await waitFor(() => worker.evaluate<string[]>('buttons'), (sent) => sent.join() === 'mousePressed,mouseReleased', 'The held button should be let go');
     toolResult(await call('click', { target: '#human' }));
@@ -374,8 +374,39 @@ test('an action that Stop or a closed tab ends after a press says how much input
       assert.equal(reply.ok, false);
       if (reply.ok) continue;
       assert.match(reply.error.code, end === 'close' ? /^(TAB_CLOSED|SPACE_CLOSED)$/ : /^STOPPED$/);
-      assert.match(reply.error.message, /3 of 4 input step\(s\) were dispatched/);
+      // The count is data here. The MCP server puts it into words, as the next test checks.
       assert.equal(reply.error.data?.dispatched, 3);
+      assert.doesNotMatch(reply.error.message, /\d+ (?:of \d+ )?(?:input )?step/);
+    }
+  });
+});
+
+test('a tool that a closed tab or Stop ends says once how much input went out', { timeout: 120_000 }, async () => {
+  await withHarness({}, async (harness) => {
+    const worker = await extensionWorker(harness);
+    const text = 'the quick brown fox jumps over the lazy dog '.repeat(3).trim();
+    const sent = async (reply: Promise<unknown>, code: RegExp) => {
+      const error = String(await reply);
+      assert.match(error.split(':')[0], code);
+      assert.doesNotMatch(error, /input step/);
+      return error.slice(error.indexOf('Already sent'));
+    };
+    const typing = await openPage(harness, 'Closed while typing', `${harness.urls.main}/input.html`);
+    const typed = typing.call('type', { target: '#editor', text, slowly: true });
+    await waitFor(() => typing.page.evaluate<string>("document.querySelector('#editor').value"), (value) => value.length > 4, 'The Agent should type');
+    await harness.person.closeTab(typing.tabId);
+    assert.match(await sent(typed, /^(TAB|SPACE)_CLOSED$/), new RegExp(`^Already sent to the page: 1 of 1 clicks, [1-9]\\d* of ${text.length} keys\\. Check the page`));
+
+    for (const [tool, args, kind] of [
+      ['click', { target: '#agent' }, 'clicks'], ['drag', { from: '#agent', to: 'h1' }, 'drags'],
+    ] as const) {
+      const { page, call } = await openPage(harness, `Stopped ${tool}`, `${harness.urls.main}/input.html`);
+      const answer = await holdAnswer(worker, "params?.type === 'mousePressed'");
+      const acting = call(tool, args);
+      await answer.held();
+      await dockOn(page).click('Stop');
+      assert.match(await sent(acting, /^STOPPED$/), new RegExp(`^Already sent to the page: 0 of 1 ${kind} \\(1 begun, not finished\\)\\. Check the page`));
+      await answer.goOn();
     }
   });
 });

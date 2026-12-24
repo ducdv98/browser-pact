@@ -1,7 +1,7 @@
 import { failure, string } from './failure.ts';
 import type { Agent } from './spaces.ts';
 
-const cancelled = failure('STOPPED', 'This script run has ended.');
+const cancelled = failure('STOPPED', 'This script run or request has ended.');
 
 interface ActiveRun {
   controller: AbortController;

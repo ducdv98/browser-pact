@@ -1,5 +1,5 @@
 import { ProtocolFailure } from './protocol-error.ts';
-import type { ErrorCode, JsonObject } from './protocol.ts';
+import type { ErrorCode, InputStep, JsonObject } from './protocol.ts';
 
 export const PERMIT_LIFETIME_MS = 1_500;
 export const MIN_PERMIT_LEFT_MS = 100;
@@ -33,18 +33,22 @@ export function askTimeoutMs(askedMs: number, timeoutMs: number, remainingMs: nu
   return Math.max(0, Math.min(timeoutMs, remainingMs));
 }
 
-/** Says that a pause held input back after `dispatched` steps. The MCP server sends the rest after Resume. */
-export const inputPaused = (dispatched: number) => new ProtocolFailure({
-  code: 'USER_IN_CONTROL', message: 'The Person paused the agent.', data: { dispatched, paused: true },
+/** Says that a pause held input back. The MCP server gets it only for input that has to be aimed again after Resume. */
+export const inputPaused = () => new ProtocolFailure({
+  code: 'USER_IN_CONTROL', message: 'The Person paused the agent.', data: { paused: true },
 });
-export const isInputPaused = (error: unknown): error is ProtocolFailure & { data: { dispatched: number } } =>
+export const isInputPaused = (error: unknown): error is ProtocolFailure =>
   error instanceof ProtocolFailure && error.data?.paused === true;
+
+export const isPointerMove = ({ method, params }: InputStep) => method === 'Input.dispatchMouseEvent' && params.type === 'mouseMoved';
 
 export interface InputProgress {
   dispatched: number;
   confirmed: number;
   total: number;
   expired?: boolean;
+  /** The release or the drop of a drag went out. */
+  dragged?: boolean;
   /** Set once all input arrived and only cleanup remains. */
   receipt?: { dispatched: number; kind: 'pointer' | 'html5' };
   error?: { code: ErrorCode; message: string };
@@ -59,7 +63,7 @@ const SESSION_END: ReadonlySet<ErrorCode> = new Set(['DEBUGGER_DETACHED', 'TAB_C
 function interrupted(progress: InputProgress, cause: string) {
   return {
     code: 'INPUT_INTERRUPTED' as const,
-    message: `${cause} ${progress.dispatched} of ${progress.total} input step(s) were dispatched. Check the page before you retry.`,
+    message: `${cause} Check the page before you retry.`,
     data: { dispatched: progress.dispatched },
   };
 }
