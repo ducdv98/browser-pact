@@ -6,6 +6,7 @@ import { createDock, overlayStyles } from './overlay-dock.ts';
 import { HEARTBEAT_MS, OVERLAY_PORT } from './overlay-messages.ts';
 import type { OverlayRequest, OverlayUpdate, RecordingMode } from './overlay-messages.ts';
 import { createGate, fromTouch } from './overlay-gate.ts';
+import { listen } from './kept-listeners.ts';
 import { nextPaint } from './next-paint.ts';
 import { pageFocus, restoreFocus } from './page-focus.ts';
 
@@ -205,12 +206,8 @@ function returnFocus() {
   frameFocus = null;
 }
 
-if (!topFrame) window.addEventListener('focus', (event) => { if (event.target === window) returnFocus(); }, true);
-/** Again does nothing, unless the page took the listeners away with document.open(). */
-function listen() {
-  for (const type of inputEvents) window.addEventListener(type, filterInput, { capture: true, passive: false });
-}
-listen();
+if (!topFrame) listen(window, 'focus', (event) => { if (event.target === window) returnFocus(); }, { capture: true });
+for (const type of inputEvents) listen(window, type, filterInput, { capture: true, passive: false });
 
 function raiseInto(parent: Element) {
   if (host.parentElement !== parent) parent.append(host);
@@ -282,9 +279,8 @@ function removeForeignFrame(frame: HTMLIFrameElement | HTMLFrameElement) {
 
 const observer = new MutationObserver((records) => {
   if (!state) return;
-  let repair = !host.isConnected;
   // document.open() removes the overlay with the rest of the page.
-  if (repair) listen();
+  let repair = !host.isConnected;
   for (const record of records) {
     if (record.type === 'attributes') {
       if (record.target instanceof HTMLIFrameElement || record.target instanceof HTMLFrameElement) {
@@ -305,7 +301,7 @@ const observer = new MutationObserver((records) => {
   if (repair) raise();
 });
 
-document.addEventListener('fullscreenchange', raise);
+listen(document, 'fullscreenchange', raise);
 function checkShadowFocus(event: Event) {
   // A newly attached shadow root can open a modal before the observer sees it.
   if (!state || !(event.target instanceof HTMLElement) || event.target === host) return;
@@ -313,15 +309,15 @@ function checkShadowFocus(event: Event) {
   if (!root || observed.has(root)) return;
   queueMicrotask(raise);
 }
-document.addEventListener('focusin', checkShadowFocus, true);
-document.addEventListener('toggle', (event) => {
+listen(document, 'focusin', checkShadowFocus, { capture: true });
+listen(document, 'toggle', (event) => {
   if (event.target === host) {
     if (!host.matches(':popover-open')) raise();
   } else if (event.target instanceof HTMLElement && event.target.matches(':popover-open')) {
     raise();
   }
-}, true);
-window.addEventListener('resize', () => dock?.place());
+}, { capture: true });
+listen(window, 'resize', () => dock?.place());
 
 function setState(next: DockState | null) {
   const entering = !state && next;
@@ -349,8 +345,6 @@ function setState(next: DockState | null) {
     host.remove();
     return;
   }
-  // The page can have written the document anew before the overlay knew that it is needed.
-  listen();
   if (entering) {
     if (dock) send({ type: 'position-get' });
     observer.observe(document, observerOptions);
@@ -479,7 +473,7 @@ function connect() {
 connect();
 
 // Chrome closes the ports of a page that it keeps for a step back, and does not tell the page.
-window.addEventListener('pageshow', (event) => {
+listen<PageTransitionEvent>(window, 'pageshow', (event) => {
   if (!event.isTrusted || !event.persisted) return;
   const kept = shield ? state : null;
   connection?.disconnect();
