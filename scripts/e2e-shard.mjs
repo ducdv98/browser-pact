@@ -1,15 +1,36 @@
+import { basename } from 'node:path';
+
+/** What a file takes in ms when no file has been measured. Otherwise the average of the measured ones stands for it. */
+const TYPICAL_MS = 8_000;
+
 /**
- * How many times as long as the average file these take. Only for files that the nightly run on main has not measured yet.
+ * What the long files take in seconds on hosted Linux. The nightly run on main measures each file, but it can miss a new
+ * one, and a file can have grown since. The longer of the two figures counts.
  * @type {Readonly<Record<string, number>>}
  */
 const LONG_FILES = {
-  'tests/e2e/dock-click.test.ts': 18,
-  'tests/e2e/pause.test.ts': 12,
-  'tests/e2e/demo-video.test.ts': 4,
-  'tests/e2e/agent-benchmark.test.ts': 3,
+  pause: 195,
+  results: 130,
+  'dock-click': 100,
+  'dock-click-pointer': 100,
+  'dock-mouse': 85,
+  'take-over': 80,
+  'demo-video': 60,
+  'input-deadline': 55,
+  'agent-benchmark': 52,
+  'human-input-race': 40,
+  'isolated-profile': 35,
+  iframes: 30,
+  'person-focus': 25,
+  'record-first-frame': 25,
+  'claude-session': 20,
+  'kept-page': 20,
+  'navigate-input': 20,
+  'written-page': 18,
 };
 
 /**
+ * Gives each file to the shard with the least to do so far, the longest first.
  * @param {readonly string[]} files
  * @param {number} count
  * @param {Readonly<Record<string, number>>} [timings]
@@ -21,16 +42,11 @@ export function shardFiles(files, count, timings = {}) {
   /** @type {string[][]} */
   const shards = Array.from({ length: count }, () => []);
   const sorted = [...files].sort();
-  const measured = sorted.map((file) => timings[file]).filter((ms) => Number.isFinite(ms) && ms > 0);
-  if (measured.length === 0) {
-    sorted.forEach((file, index) => shards[index % count].push(file));
-    return shards;
-  }
-
-  const estimate = measured.reduce((sum, ms) => sum + ms, 0) / measured.length;
+  const measuredMs = (/** @type {string} */ file) => (Number.isFinite(timings[file]) && timings[file] > 0 ? timings[file] : 0);
+  const measured = sorted.map(measuredMs).filter(Boolean);
+  const estimate = measured.length ? measured.reduce((sum, ms) => sum + ms, 0) / measured.length : TYPICAL_MS;
   const weights = sorted.map((file) => ({
-    file,
-    ms: Number.isFinite(timings[file]) && timings[file] > 0 ? timings[file] : estimate * (LONG_FILES[file] ?? 1),
+    file, ms: Math.max(measuredMs(file), (LONG_FILES[basename(file, '.test.ts')] ?? 0) * 1_000) || estimate,
   }));
   weights.sort((left, right) => right.ms - left.ms);
   const totals = shards.map(() => 0);

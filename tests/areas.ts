@@ -112,6 +112,8 @@ export const e2eAreas: Record<string, readonly string[]> = {
   ],
   Input: [
     'dock-click',
+    'dock-click-pointer',
+    'dock-mouse',
     'human-input-race',
     'iframes', // Drags, touches and held buttons.
     'input-blocked',

@@ -229,6 +229,20 @@ test('a benchmark dispatch plans one headless job with the pinned Chrome on the 
   ]);
 });
 
+test('every part of a platform is planned once, and one job checks the gates', (t) => {
+  for (const env of [{}, { FULL_CI: 'true', NIGHTLY_CI: 'true' }]) {
+    const jobs = plannedJobs(t, env) as { id: string; index: number; count: number }[];
+    for (const id of new Set(jobs.map((job) => job.id))) {
+      const parts = jobs.filter((job) => job.id === id);
+      assert.deepEqual(parts.map(({ index }) => index), Array.from({ length: parts[0].count }, (_, index) => index + 1), id);
+    }
+    assert.equal(jobs.filter(({ id }) => id === 'gates').length, 1);
+    // The nightly run measures the files in as many parts as the planning step reads.
+    const measured = jobs.filter(({ id }) => id === 'linux-chrome-stable');
+    if ('NIGHTLY_CI' in env) assert.deepEqual(measured.map(({ index }) => index), [...workflow.matchAll(/name: Restore the last nightly timings of part (\d)/g)].map(([, part]) => Number(part)));
+  }
+});
+
 test('a pull request, a nightly run and an ordinary dispatch plan no benchmark', (t) => {
   for (const env of [{}, { FULL_CI: 'true' }, { FULL_CI: 'true', NIGHTLY_CI: 'true' }]) {
     const jobs = plannedJobs(t, env);
@@ -248,11 +262,10 @@ test('only the benchmark choice of a manual dispatch starts the benchmark, and i
   assert.match(check, /^inputs\.run != 'benchmark' && \(.+\)$/);
 
   const step = (name: string) => workflow.split(/^ {6}- /m).find((text) => text.startsWith(`name: ${name}\n`)) ?? assert.fail(name);
-  assert.match(step('Run e2e files'), /^ {8}if: matrix\.id != 'benchmark'$/m);
-  // These run only after the e2e step, which a benchmark skips.
-  for (const name of ['Check G1 with e2e retries', 'Check G5 with G1 to G4 and e2e retries']) {
-    assert.match(step(name), /if: .*steps\.run\.outcome != 'skipped'/);
-  }
+  assert.match(step('Run e2e files'), /^ {8}if: matrix\.id != 'benchmark' && matrix\.id != 'gates'$/m);
+  // This runs only after the e2e step, which a benchmark skips, and the check of all gates only in its own job.
+  assert.match(step('Check G1 with e2e retries'), /if: .*steps\.run\.outcome != 'skipped'/);
+  assert.match(step('Check G5 with G1 to G4 and e2e retries'), /^ {8}if: matrix\.id == 'gates'$/m);
   const benchmark = step('Run the scripted benchmark');
   assert.match(benchmark, /^ {8}if: matrix\.id == 'benchmark'$/m);
   assert.match(benchmark, /e2e-display\.sh "\$E2E_DISPLAY_MODE" npm run benchmark -- --out "\$RUNNER_TEMP\/benchmark"$/m);
@@ -261,6 +274,6 @@ test('only the benchmark choice of a manual dispatch starts the benchmark, and i
   // checkout, so that a benchmark that crashed never uploads evidence committed earlier.
   const upload = step('Upload benchmark evidence');
   assert.match(upload, /^ {8}if: \$\{\{ !cancelled\(\) && matrix\.id == 'benchmark' \}\}$/m);
-  assert.match(step('Upload failed e2e attempts'), /if: .*\(steps\.run\.outcome != 'skipped' \|\| matrix\.id == 'benchmark'\)/);
+  assert.match(step('Upload failed e2e attempts'), /if: .*\(steps\.run\.outcome != 'skipped' \|\| matrix\.id == 'benchmark' \|\| matrix\.id == 'gates'\)/);
   assert.match(upload, /path: \$\{\{ runner\.temp \}\}\/benchmark\/benchmark-scripted\.json\n {10}if-no-files-found: error/);
 });

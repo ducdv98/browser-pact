@@ -146,7 +146,7 @@ Create tests first, then build until they pass. A test is never loosened to get 
 | --- | --- | --- |
 | Typecheck | `tsc -p tsconfig.json` (TypeScript 7) | Required on every PR |
 | Unit | 63 files, `node --test tests/unit/*.test.ts`, under a minute | Written first from the spec; every PR |
-| End to end | 48 files, real Chrome with a temporary profile, the extension loaded, the real broker and MCP server; human input simulated as trusted events | Written first from the spec; run per area locally, full suite in CI |
+| End to end | 50 files, real Chrome with a temporary profile, the extension loaded, the real broker and MCP server; human input simulated as trusted events | Written first from the spec; run per area locally, full suite in CI |
 | Manual | 7 `*.manual.ts` scripts (demo video, visual, Claude Code session, site), and one for a GNOME Wayland session | Run before releases on macOS; the GNOME one on Linux |
 | Benchmark | `bench/agent.ts`, `bench/run.ts` against the quiz site | Check the bench |
 
@@ -159,12 +159,12 @@ Create tests first, then build until they pass. A test is never loosened to get 
 
 | Tier | Runs |
 | --- | --- |
-| Every pull request (15 jobs) | Typecheck and unit on macOS and Linux; e2e Linux x86\_64 headless, Xvfb + openbox and GNOME Wayland, each in 3 shards; e2e macOS in 2 shards |
-| Full (nightly, manual, `full-ci` label; 24–25 jobs) | Adds arm64, bare Xvfb, Brave on Linux and macOS, each in 2 shards |
+| Every pull request (18 jobs) | Typecheck and unit on macOS and Linux; e2e Linux x86\_64 headless, Xvfb + openbox and GNOME Wayland, each in 3 shards; e2e macOS in 4 shards; the checks of G1 to G5 in a job of their own |
+| Full (nightly, manual, `full-ci` label; 31 jobs, nightly 34) | Adds arm64, bare Xvfb and Brave on Linux, each in 3 shards, and Brave on macOS in 4; nightly also the current stable Chrome in 3, which measures the files |
 | Benchmark (manual, with `run=benchmark`) | Typecheck and generated-file checks on Linux, then only `npm run benchmark` on the benchmark machine; its evidence is kept as an artifact |
 | Release (tag `vX.Y.Z`) | build → attest (Sigstore provenance) → verify + smoke in headless Chrome → publish |
 
-E2E files are sharded by measured duration (`scripts/e2e-shard.mjs`), and a failing file is retried once and reported as flaky (`scripts/e2e-ci.mjs`).
+A job should end within 13 minutes: its limit is 20, and a slow machine or a retry needs the rest. E2E files are sharded by measured duration, with a list of the long ones (`scripts/e2e-shard.mjs`), and a failing file is retried once and reported as flaky (`scripts/e2e-ci.mjs`).
 
 **Fixed ports:** test site 8765, files test 8766, cross-origin iframes 8767 and 8768, demo shop 8790.
 

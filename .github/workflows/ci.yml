@@ -55,12 +55,24 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-      - name: Restore previous nightly timings
+      - name: Restore the last nightly timings of part 1
         uses: actions/cache/restore@v5
         with:
-          path: ${{ runner.temp }}/e2e-timings.json
-          key: e2e-timings-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: e2e-timings-v1-
+          path: ${{ runner.temp }}/e2e-timings-1.json
+          key: e2e-timings-v2-1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: e2e-timings-v2-1-
+      - name: Restore the last nightly timings of part 2
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/e2e-timings-2.json
+          key: e2e-timings-v2-2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: e2e-timings-v2-2-
+      - name: Restore the last nightly timings of part 3
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/e2e-timings-3.json
+          key: e2e-timings-v2-3-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: e2e-timings-v2-3-
       - name: Plan e2e jobs
         id: plan
         env:
@@ -86,19 +98,24 @@ jobs:
             add('linux-x64-headless', 'ubuntu-24.04', 'headless', 'pinned', 3);
             add('linux-x64-openbox', 'ubuntu-24.04', 'openbox', 'pinned', 3);
             add('linux-x64-wayland', 'ubuntu-24.04', 'wayland', 'pinned', 3);
-            add('macos', 'macos-15', 'native', 'pinned', 2);
+            add('macos', 'macos-15', 'native', 'pinned', 4);
+            // The checks of G1 to G5 run many of the tests again, so they have a machine of their own.
+            add('gates', 'ubuntu-24.04', 'headless');
             if (process.env.FULL_CI === 'true') {
-              add('linux-arm64-headless', 'ubuntu-24.04-arm', 'headless', 'pinned', 2);
+              add('linux-arm64-headless', 'ubuntu-24.04-arm', 'headless', 'pinned', 3);
               add('linux-x64-xvfb', 'ubuntu-24.04', 'xvfb', 'pinned', 3);
-              add('linux-brave', 'ubuntu-24.04', 'headless', 'brave', 2);
-              add('macos-brave', 'macos-15', 'native', 'brave', 2);
+              add('linux-brave', 'ubuntu-24.04', 'headless', 'brave', 3);
+              add('macos-brave', 'macos-15', 'native', 'brave', 4);
             }
             if (process.env.NIGHTLY_CI === 'true') {
-              add('linux-chrome-stable', 'ubuntu-24.04', 'headless', 'stable');
+              add('linux-chrome-stable', 'ubuntu-24.04', 'headless', 'stable', 3);
             }
           }
-          const file = join(process.env.RUNNER_TEMP, 'e2e-timings.json');
-          const timings = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+          const timings = {};
+          for (const part of [1, 2, 3]) {
+            const file = join(process.env.RUNNER_TEMP, `e2e-timings-${part}.json`);
+            if (existsSync(file)) Object.assign(timings, JSON.parse(readFileSync(file, 'utf8')));
+          }
           appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify({ include })}\n`);
           appendFileSync(process.env.GITHUB_OUTPUT, `timings=${JSON.stringify(timings)}\n`);
           NODE
@@ -215,7 +232,7 @@ jobs:
           if-no-files-found: error
       - name: Run e2e files
         id: run
-        if: matrix.id != 'benchmark'
+        if: matrix.id != 'benchmark' && matrix.id != 'gates'
         shell: bash
         env:
           E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
@@ -223,7 +240,7 @@ jobs:
         run: |
           args=(--retry --shard "$E2E_SHARD")
           if [[ "$E2E_BROWSER" == stable ]]; then
-            args+=(--write-timings "$RUNNER_TEMP/e2e-timings.json")
+            args+=(--write-timings "$RUNNER_TEMP/e2e-timings-${{ matrix.index }}.json")
           fi
           bash scripts/e2e-display.sh "$E2E_DISPLAY_MODE" npm run test:e2e -- "${args[@]}"
       - name: Check G1 with e2e retries
@@ -234,7 +251,7 @@ jobs:
           E2E_CHROME_NO_SANDBOX: ${{ runner.os == 'Linux' && '1' || '0' }}
         run: bash scripts/e2e-display.sh "$E2E_DISPLAY_MODE" npm run check:g1
       - name: Check G5 with G1 to G4 and e2e retries
-        if: ${{ !cancelled() && steps.run.outcome != 'skipped' && matrix.id == 'linux-x64-headless' && matrix.index == 1 }}
+        if: matrix.id == 'gates'
         shell: bash
         env:
           E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs/g5
@@ -244,10 +261,10 @@ jobs:
         if: matrix.browser == 'stable'
         uses: actions/cache/save@v5
         with:
-          path: ${{ runner.temp }}/e2e-timings.json
-          key: e2e-timings-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/e2e-timings-${{ matrix.index }}.json
+          key: e2e-timings-v2-${{ matrix.index }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Upload failed e2e attempts
-        if: ${{ !cancelled() && (steps.run.outcome != 'skipped' || matrix.id == 'benchmark') }}
+        if: ${{ !cancelled() && (steps.run.outcome != 'skipped' || matrix.id == 'benchmark' || matrix.id == 'gates') }}
         uses: actions/upload-artifact@v7
         with:
           name: e2e-${{ matrix.id }}-${{ matrix.index }}-logs-${{ github.run_attempt }}

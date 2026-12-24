@@ -14,6 +14,14 @@ test('balances measured durations across shards and estimates new files', () => 
   assert.deepEqual(shardFiles(files, 2, durations), [['a', 'c', 'd'], ['b', 'e']]);
 });
 
+test('counts a long file as long although it was short when it was last measured, or nothing was measured', () => {
+  const files = ['a', 'b', 'c', 'pause', 'results', 'take-over'].map((name) => `tests/e2e/${name}.test.ts`);
+  const long = files.slice(3);
+  for (const durations of [{}, Object.fromEntries(files.map((file) => [file, 5_000]))]) {
+    for (const shard of shardFiles(files, 3, durations)) assert.equal(shard.filter((file) => long.includes(file)).length, 1);
+  }
+});
+
 test('keeps files that are known to be long apart until they have been measured', () => {
   const short = ['a', 'b', 'c', 'd', 'm'].map((name) => `tests/e2e/${name}.test.ts`);
   const long = ['dock-click', 'pause'].map((name) => `tests/e2e/${name}.test.ts`);
