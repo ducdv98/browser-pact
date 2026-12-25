@@ -30,6 +30,7 @@ Run 51071981253 (14) was not clean: the new Dock click test in `take-over` neede
 
 - 51713531061 on a4ea56c: a press on the Dock told as `INPUT_BLOCKED` (ticket 40), a click on a native list on macOS (ticket 42), and two tests that did not wait: the phone link in `input-blocked` and the window in `dock-persistence`. All fixed.
 - 51719637004 on d2715e1: 25 of 31 jobs passed, 6 macOS jobs got no machine. `pause` on macOS needed a retry. **Product defect, fixed with a test:** when the browser stood still for longer than a permit lasts (1.5 s) just before a step, the whole action ended with "The input permit expired", although nothing of the step had gone out. The step now starts again with a new permit, until the input deadline. Test: `input-deadline`, "an action goes on after the browser stood still ...", which holds back each opening of the gate in turn for typing, a click and a drag, and failed at the first one before.
+- 51725595066 on 4a200f9: 27 of 31 jobs passed, 4 macOS jobs got no machine. `results` on macOS needed a retry: "a tab of the Agent is not told as opened by the page" heard nothing with the first result. **Test, and a gap in the specification:** a page that takes over 1 s to answer does not hold a result back, and its news comes with the next one. The page was behind two new tabs. With an answer held back for 1.5 s it is the same here: nothing with the first result, the tab with the second. The test now asks until it hears of the tab, and still checks that it is told once and that the Agent's own tab is not.
 
 **Also seen:**
 

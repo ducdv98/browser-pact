@@ -560,8 +560,14 @@ test('a tab of the Agent is not told as opened by the page', async () => {
     await harness.callTool(0, 'browser_tabs', { action: 'new', spaceId, url: `${harness.urls.main}/results.html?agent` });
     await waitFor(readSpace, (space) => ['/input-next.html?page', '/results.html?agent'].every((path) => space?.tabs.some(({ url }) => url === harness.urls.main + path)),
       'Both tabs should join the Space');
-    assert.deepEqual(lateNews(await reply('evaluate', { expression: '1 + 1' })).map(({ popups }) => popups.map(({ url }: { url: string }) => url)),
-      [[`${harness.urls.main}/input-next.html?page`]]);
+    // The page is behind two other tabs now. If it takes over a second to answer, the news comes with a later result.
+    const news: ReturnType<typeof lateNews> = [];
+    await waitFor(async () => {
+      news.push(...lateNews(await reply('evaluate', { expression: '1 + 1' })));
+      return news.length;
+    }, (count) => count > 0, 'The Agent should hear of the tab that the page opened');
+    news.push(...lateNews(await reply('evaluate', { expression: '1 + 1' })));
+    assert.deepEqual(news.map(({ popups }) => popups.map(({ url }: { url: string }) => url)), [[`${harness.urls.main}/input-next.html?page`]]);
   });
 });
 
