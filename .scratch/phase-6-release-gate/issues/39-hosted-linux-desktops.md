@@ -19,3 +19,22 @@
 - [ ] `record-first-frame` on Wayland, passed on retry: the Dock should have stayed hidden
 - [ ] A product defect has a test that fails without its fix; no test is skipped or loosened
 - [ ] The files above pass five times in a row on their hosted platform
+
+## What was found
+
+The hosted machines use the pinned Chrome 159; the local runs of ticket 33 used 161. The Wayland focus failures come from that, not from the speed of the machine. The other causes show here with either version.
+
+- **`claude-session`, test.** The test looked every 50 ms and then every 1 ms for temporary files that are there for about 0.13 s. If it came too late, it looked for ever, while the script waited for an answer. With a look 2.5 s late the hang is the same here. Now a file watcher sends the signal, each wait for an end has a limit of 40 s, and the script is killed when its test ends.
+- **`take-over`, test.** The real mouse of an X11 display rests in the middle of the screen, over the page. When a press brings a window to the front, X reports that mouse again, also between the press and the release of the test's click on Stop. For the Dock the Person had then left the button, so Stop never ran and the action went on to its own end. That gave `INPUT_INTERRUPTED` and `true !== false`. A Person has one mouse, so ticket 37 has no defect here. The test now puts the real mouse on the button too.
+- **`site`, test.** The same mouse rested on the video, so its controls stayed.
+- **`files`, limit of Chrome.** Chrome gives a page no folder while other windows cover its window completely; openbox puts all windows in one place. Behind: no files; in front: the files; behind again: none; a single file always arrives. The test brings the page to the front. The limit is in the specification.
+- **`human-input-race`, test.** Chrome lays out a page behind another window late on Wayland, so the test counted an older change of size too.
+- **`record-first-frame`, test, cause not proven.** Such a late change also moves the page on the screen, and the Dock follows the mouse by its place on the screen. The failure did not come back in 12 hosted runs before the change or in 6 local ones. The window now comes to the front first.
+- **`screenshot-settle`, test.** The fade of 400 ms begins and ends with a drawn frame, and ended 416 and 425 ms after the request; the test allowed 415. A picture waits for animations that end within 500 ms, so the test now uses that. The check of the picture is the same.
+- **`person-focus`, product.** Chrome 150 to 160 on Wayland asks mutter for the focus with the serial of the last real key, which belongs to the window that lost it, and mutter refuses. Chrome 161 uses the serial of the focus itself. Seen in the Wayland messages of 159 and 161. The extension gave up after 1 s, so a Person who typed later lost every letter. Now it asks for up to 10 s, and after that at each key that the page reports: one letter is lost.
+
+## Decisions for the owner to review
+
+- **On Wayland with Chrome before 161, `person-focus` types a letter until the focus is back.** The compositor accepts nothing else there (proof above). All other platforms and versions must give it back without a key, as before. Alternative: pin Chrome 161 once it is stable, which would hide the limit that people with 159 have today. Undo: `needsKey` in `person-focus.test.ts`.
+- **The extension asks for 10 s there, until the Person's mouse moves in the Space.** Asking only after a reported key failed in 10 of 10 runs, because Chrome does not always pass the key on to the page. Price: a Person who clicks in the tab strip or address bar of the Space in those 10 s can be sent back once. Undo: let `needsKey` in `focus-client.ts` return false.
+- **Only the tests that need it move the real mouse.** Alternative: park it for all X11 runs, which would no longer try the Agent's input with a mouse that rests on the page.
