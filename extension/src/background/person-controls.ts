@@ -75,6 +75,7 @@ export function registerPersonControls(registry: SpaceRegistry, recovered: Promi
         const windowId = registry.byTab(tabId)?.space.windowId;
         if (windowId !== undefined && request.type === 'human-key') focusClient.keyTyped(windowId);
         if (windowId !== undefined && request.type === 'mouse-moved') focusClient.mouseMoved(windowId);
+        if (windowId !== undefined && (request.type === 'human-press' || (request.type === 'dock-pointer' && request.pressed))) focusClient.personStays(windowId);
       } else if (request?.type === 'heartbeat') {
         send(port, { type: 'state', state: stateFor(tabId) });
       } else if (request?.type === 'dock-focus') {

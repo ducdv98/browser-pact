@@ -20,7 +20,7 @@ const isolation = 'input-isolation {"personClicks":10001,"personEventsLanded":0,
 function hostedRun(): HostedRun {
   const names = [
     'typecheck (ubuntu-24.04)', 'typecheck (macos-15)', 'test (ubuntu-24.04)', 'test (macos-15)',
-    ...e2ePlatforms.flatMap((id) => [`E2E (${id}, 1/2)`, `E2E (${id}, 2/2)`]),
+    ...e2ePlatforms.flatMap((id) => [`E2E (${id}, 1/2)`, `E2E (${id}, 2/2)`]), 'E2E (gates, 1/1)',
   ];
   return {
     url: 'https://github.com/example/browser-pact/actions/runs/1', commit, conclusion: 'success',
@@ -188,6 +188,10 @@ test('an unreadable hosted run, job or log counts as missing', () => {
   run.jobs = run.jobs.filter(({ name }) => !['test (macos-15)', 'E2E (macos-brave, 2/2)'].includes(name));
   assert.equal(check('unit-tests').verdict, 'missing');
   assert.equal(check('e2e-tests').verdict, 'missing');
+  const other = hostedRun();
+  other.jobs = other.jobs.filter(({ name }) => name !== 'E2E (gates, 1/1)');
+  input.run = other;
+  assert.equal(check('ci-matrix').verdict, 'missing', 'The checks of G1 to G5 have a job of their own');
   input.run = { unreadable: 'gh failed' };
   for (const id of ['unit-tests', 'e2e-tests', 'input-isolation', 'ci-matrix']) {
     assert.equal(check(id).verdict, 'missing');

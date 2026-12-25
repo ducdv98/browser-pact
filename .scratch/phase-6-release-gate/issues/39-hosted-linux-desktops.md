@@ -43,3 +43,12 @@ The hosted machines use the pinned Chrome 159; the local runs of ticket 33 used 
 ## Checks
 
 On 92b662d (the code of fcc0e49): the hosted runs above, each file once headless here, and 743 unit tests without `check-g0`. On 8ed04bd, with the same product code: `person-focus` here on Wayland with Chrome 161 (3 runs) and on openbox with 161 and 159 (2 each), and a hosted round of five with the same result. Codex was not available, so the review on both axes was by the author only.
+
+## After the independent review (2026-12-25)
+
+A reviewer who had not written the code read the changes of 38, 39 and 41. One fault and three smaller points, all fixed:
+
+- **Product (39): a Person who used the Space on purpose was sent away by their next key.** The memory of a focus that could not be given back outlived Take over with Give back, and a click in the page. Seen on GNOME Wayland with Chrome 159. A click in the page or on the Dock, and any change of control, now ends it. Tests: "a Person who uses the Space after a click of the Agent stays there when they type" in `person-focus` (failed before, both ways) and the unit test in `focus-guard`.
+- **Product (39): the rule "a key brings the focus back" also held on X11 and with Chrome 161 and later,** which the documents did not say and which is not needed there. It is now limited to Wayland with Chrome before 161. The unit test expected a return after a key there too; it now expects none.
+- **Product (38): after Take over the watcher of a page kept the last parts that held the text,** also removed ones. It now lets go of them 10 s after nobody asked. Test: `page-watch`.
+- **Gate (41): `check:g6` did not notice when the job with the checks of G1 to G5 was missing.** It now asks for `E2E (gates, 1/1)`. Test: `check-g6`.

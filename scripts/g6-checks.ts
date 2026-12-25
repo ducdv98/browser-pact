@@ -140,7 +140,9 @@ function e2ePass(run: HostedRun) {
 
 function matrixPasses(run: HostedRun) {
   const typecheck = jobsPass(run, ['typecheck (ubuntu-24.04)', 'typecheck (macos-15)']);
-  const parts = [typecheck, jobsPass(run, ['test (ubuntu-24.04)', 'test (macos-15)']), e2ePass(run)];
+  const parts = [typecheck, jobsPass(run, ['test (ubuntu-24.04)', 'test (macos-15)']), e2ePass(run),
+    // The checks of G1 to G5.
+    jobsPass(run, ['E2E (gates, 1/1)'])];
   const failures = unsuccessful(run.jobs);
   if (!failures.length && run.conclusion !== 'success') failures.push(`run: ${run.conclusion || 'no result'}`);
   const missing = parts.filter(({ verdict }) => verdict === 'missing').map(({ detail }) => detail);

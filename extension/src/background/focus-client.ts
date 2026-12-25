@@ -66,7 +66,7 @@ export function createFocusClient(chromeVersion = Number(/Chrome\/(\d+)/.exec(na
    * extension also asks without having seen one.
    */
   const needsKey = () => display === 'wayland' && chromeVersion < 161;
-  /** A loan that could not be given back in time. A key of the Person can still do it. */
+  /** Where Chrome needs a key: a loan that could not be given back in time. A key of the Person can still do it. */
   let refused: Loan | undefined;
   /** How long the focus took to move at each of the last presses; 0 if it stayed. */
   let moves = [FIRST_MOVE_MS];
@@ -132,7 +132,7 @@ export function createFocusClient(chromeVersion = Number(/Chrome\/(\d+)/.exec(na
         return answered > last;
       });
       if (mine.away && mine.away.since + (needsKey() ? GIVE_BACK_AFTER_KEY_MS : GIVE_BACK_MS) < now) {
-        setRefused(mine);
+        if (needsKey()) setRefused(mine);
         break;
       }
       if (!mine.away && !mine.presses.length) break;
@@ -236,6 +236,13 @@ export function createFocusClient(chromeVersion = Number(/Chrome\/(\d+)/.exec(na
       if (!needsKey() || !loan?.away || !loan.from.has(windowId) || performance.now() - loan.away.since < RAISED_MS) return;
       setRefused(loan);
       loan = undefined;
+    },
+    /**
+     * The Person used the mouse on a Space window or changed who controls the Space, so they are there on purpose. What
+     * they type from now on is meant for it.
+     */
+    personStays(windowId: number) {
+      if (refused?.from.has(windowId)) setRefused();
     },
     /** For a Space window that is meant to get the focus. */
     letFocusMove() {

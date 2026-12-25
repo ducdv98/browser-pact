@@ -146,9 +146,9 @@ function filterInput(event: Event) {
     dockPointer?.track(event, gate.armed);
     if (event.type === 'pointermove') reportMouse(event);
     if (overDock) gate.notePerson(event);
-    else if (event.type === 'pointerdown' && gate.armed && performance.now() - pressReportedAt > MOUSE_REPORT_MS) {
+    else if (event.type === 'pointerdown' && shield && performance.now() - pressReportedAt > MOUSE_REPORT_MS) {
       pressReportedAt = performance.now();
-      send({ type: 'human-press' });
+      send({ type: 'human-press', acting: gate.armed });
     }
   } else if (event.type === 'keydown' && shield && !agentInput && performance.now() - keyReportedAt > KEY_REPORT_MS) {
     keyReportedAt = performance.now();

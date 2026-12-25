@@ -114,6 +114,7 @@ export class OverlayChannel {
       this.movedAt.set(tabId, performance.now());
       if (frameId !== 0) this.post(tabId, 0, { type: 'mouse-in-frame', at: message.at });
     } else if (message.type === 'human-press') {
+      if (!message.acting) return;
       this.pressedBesideAt.set(tabId, performance.now());
       this.dockWatchers.get(tabId)?.();
     } else if (message.type === 'human-key') {

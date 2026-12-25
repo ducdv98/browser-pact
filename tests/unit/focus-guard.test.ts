@@ -284,13 +284,16 @@ test('a press that takes the focus gives it back, also when the compositor refus
 });
 
 test('a focus that Chrome could not give back returns with the first key of the Person, unless they moved it since', async (t) => {
-  const { focus, desktop } = await client(t);
+  const { focus, desktop } = await client(t, 'wayland', 160);
   const refused = async (agentControls = () => true) => {
     desktop.focused = PERSON;
     await focus.keepFocusThroughPress(SPACE, agentControls, answered);
     desktop.refusals = Infinity;
     desktop.focused = SPACE;
-    await pause(1_200);
+    await pause(600);
+    // It asks no more once the mouse moves.
+    focus.mouseMoved(SPACE);
+    await pause(30);
     desktop.asked.length = 0;
     // Before Chrome 161 on Wayland it takes a real key in the window that has the focus.
     desktop.refusals = 0;
@@ -326,6 +329,13 @@ test('a focus that Chrome could not give back returns with the first key of the 
   await refused(() => agentControls);
   agentControls = false;
   assert.equal(await key(SPACE), SPACE, 'The Person has taken over');
+  focus.personStays(SPACE);
+  agentControls = true;
+  assert.equal(await key(SPACE), SPACE, 'The Person has given back, and is still in the Space');
+
+  await refused();
+  focus.personStays(OTHER_SPACE);
+  assert.equal(await key(SPACE), PERSON, 'They did something in another Space');
 
   await refused();
   focus.letFocusMove();
@@ -351,7 +361,8 @@ test('Chrome before 161 on Wayland gets more time to give the focus back, until 
     assert.equal(desktop.focused, back ? PERSON : SPACE, `${display} ${version}, mouse ${mouse}`);
     focus.keyTyped(SPACE);
     await pause(30);
-    assert.equal(desktop.focused, PERSON);
+    // Everywhere else Chrome needs no key, so the extension has given up for good.
+    assert.equal(desktop.focused, version === 160 && display === 'wayland' ? PERSON : SPACE, `${display} ${version}, after a key`);
   }
 });
 

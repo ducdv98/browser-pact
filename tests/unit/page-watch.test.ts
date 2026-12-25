@@ -23,7 +23,7 @@ function pageWithClock() {
   const page = {
     animations: [] as object[], frame: null as object | null, modal: null as object | null,
     /** How often the text is there, whether what held it at the last count is untouched, and what a count of the page takes. */
-    texts: 0, held: true, countMs: 0, counted: 0,
+    kept: new Map(), texts: 0, held: true, countMs: 0, counted: 0,
     countPage: () => { page.counted += 1; page.held = true; now += page.countMs; return page.texts; },
     performance: { now: () => now, timeOrigin: 5 },
     scheduler: { postTask: (_run: () => void, { delay = 0 } = {}) => new Promise<void>((resolve) => at(delay, resolve)) },
@@ -41,7 +41,7 @@ function pageWithClock() {
   const context = createContext(Object.assign(page, { window: page }));
   const watcher = runInContext(watcherSource({
     openModal: { toString: () => '() => modal' } as never,
-    countText: { toString: () => '() => countPage()' } as never, stillHeld: { toString: () => '() => held' } as never,
+    countText: { toString: () => '(text, holders) => { holders.set({}, text); kept = holders; return countPage(); }' } as never, stillHeld: { toString: () => '() => held' } as never,
   }), context) as Watcher;
   return {
     watcher, page,
@@ -178,6 +178,7 @@ test('nothing of the wait for a text goes on once it has ended, or 10 s after no
     const { counted } = page;
     for (let i = 0; i < 20; i += 1) { page.held = false; change(); await wait(1_000); }
     assert.equal(page.counted, counted, end);
+    assert.equal(page.kept.size, 0, `${end}: parts that the page removed must not be kept`);
   }
 });
 

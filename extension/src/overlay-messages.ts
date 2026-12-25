@@ -89,8 +89,8 @@ export type DockFocus = { type: 'dock-focus'; backward: boolean };
 export type MouseInFrame = { type: 'mouse-in-frame'; at: number };
 /** The Person's mouse moved over this document at that time (ms since 1970). Sent at most every 50 ms, unless the document is armed. */
 export type MouseMoved = { type: 'mouse-moved'; at: number };
-/** The Person pressed a mouse button beside the Dock while an action runs. Sent at most every 50 ms. */
-export type HumanPress = { type: 'human-press' };
+/** The Person pressed a mouse button beside the Dock while the Agent has control. Sent at most every 50 ms. `acting`: during an action. */
+export type HumanPress = { type: 'human-press'; acting: boolean };
 
 /** Where the Agent's own pointer goes next, in the top document. It is not the Person's, whichever document gets it. */
 export type AgentPoint = { type: 'agent-point'; x: number; y: number };

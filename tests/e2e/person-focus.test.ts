@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { ChromePipe } from './chrome-pipe.ts';
 import { waitFor } from './g1-tools.ts';
 import { openPage } from './g2-tools.ts';
-import { focusWindow } from './g3-tools.ts';
+import { extensionWorker, focusWindow } from './g3-tools.ts';
 import type { Harness } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 import { switchWaylandWindow, typeLetter } from './wayland-keyboard.ts';
@@ -217,6 +217,40 @@ test('a Person who goes on typing after a pause loses at most their first letter
     await delay(300);
     await person.allArrive('After the first letter');
     assert.equal(await space.page.evaluate('document.querySelector("#other").value'), '');
+  });
+});
+
+test('a Person who uses the Space after a click of the Agent stays there when they type', async () => {
+  if (!desktop) return;
+  await withHarness({}, async (harness) => {
+    const { windowId, goTo } = await ownWindow(harness);
+    const worker = await extensionWorker(harness);
+    const space = await openPage(harness, 'They stay', `${harness.urls.main}/input.html`);
+    const toggle = () => worker.evaluate(`chrome.tabs.get(${space.tabId}).then((tab) => chrome.commands.onCommand.dispatch('toggle-control', tab))`);
+    const beside = { x: 300, y: 300 };
+    for (const [name, use] of [
+      ['took over and gave back', async () => {
+        for (const wanted of ['USER_CONTROL', 'AGENT_CONTROL']) {
+          await toggle();
+          await waitFor(async () => (await space.readSpace())?.control, (control) => control === wanted, `The shortcut should lead to ${wanted}`);
+        }
+      }],
+      ['clicked in the page', () => space.page.click(beside)],
+    ] as const) {
+      await goTo();
+      await space.action('click', { target: '#other' });
+      // Where Chrome cannot give the focus back by itself, it stays in the Space.
+      await delay(1_000);
+      await focusWindow(harness, space.windowId);
+      await space.page.moveMouse(beside);
+      await use();
+      await delay(100);
+      for (let key = 0; key < 3; key++) {
+        await typeLetter();
+        await delay(300);
+      }
+      assert.equal((await harness.person.window(windowId)).focused, false, `The Person ${name}, and should still be in the Space`);
+    }
   });
 });
 

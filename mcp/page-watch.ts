@@ -80,7 +80,8 @@ function watchPage(
   });
   /** The old text can go and come again before anybody asks. */
   const followText = () => {
-    if (!least || resting || performance.now() > followUntil) return;
+    if (performance.now() > followUntil) holders.clear();
+    if (!least || resting || !holders.size) return;
     const rest = restMs(textRest.changed);
     if (rest > 0) {
       const own = after(rest);

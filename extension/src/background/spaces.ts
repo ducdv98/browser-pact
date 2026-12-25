@@ -626,6 +626,7 @@ export class SpaceRegistry {
     const { summary } = space;
     const next = transition(summary, event);
     if (next === summary) return;
+    focusClient.personStays(space.windowId);
     if (event.type === 'HUMAN_STOP' || event.type === 'HUMAN_TAKEOVER' || event.type === 'HUMAN_PAUSE') {
       space.reclaim = undefined;
     }
