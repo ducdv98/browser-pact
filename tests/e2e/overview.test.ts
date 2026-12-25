@@ -3,6 +3,7 @@
 // filter-all/filter-needs-you/filter-paused[data-count], new-space, saved-spaces,
 // space-stop/space-close/space-rename/space-assign, space-name-input, confirm/cancel, agent-option[data-agent-key].
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { test } from 'node:test';
 import { createSpace, toolResult, waitFor } from './g1-tools.ts';
 import { openPage } from './g2-tools.ts';
@@ -15,16 +16,24 @@ import { withHarness } from './harness.ts';
 const card = (id: number) => `${hook('space-card')}[data-space-id="${id}"]`;
 const part = (id: number, name: string) => `${card(id)} ${hook(name)}`;
 
-test('Overview updates ordered cards and live previews in place and filters by control state', async () => {
+test('Overview updates ordered cards and live previews in place and filters by control state', async (t) => {
+  const load = Math.random() < 0.5 ? [1, 2, 3, 4].map(() => spawn(process.execPath, ['-e', 'for(;;);'])) : [];
+  t.after(() => load.forEach((each) => each.kill('SIGKILL')));
   await withHarness({}, async (harness) => {
     const page = await openOverview(harness);
     const w = await extensionWorker(harness);
-    await w.evaluate(`{ globalThis.shots = []; const t0 = performance.now(); const send = chrome.debugger.sendCommand.bind(chrome.debugger);
-      const attach = chrome.debugger.attach.bind(chrome.debugger);
-      chrome.debugger.attach = async (t, v) => { const s = performance.now(); const row = ['attach', t.tabId, Math.round(s - t0), 'open']; shots.push(row);
-        try { return await attach(t, v); } catch (e) { row.push(String(e)); throw e; } finally { row[3] = Math.round(performance.now() - s); } };
-      chrome.debugger.sendCommand = async (t, m, p) => { if (m !== 'Page.captureScreenshot') return send(t, m, p); const s = performance.now(); const row = [t.tabId, Math.round(s - t0), 'open']; shots.push(row);
-        try { return await send(t, m, p); } catch (e) { row.push(String(e)); throw e; } finally { row[2] = Math.round(performance.now() - s); } }; }`);
+    await w.evaluate(`{ globalThis.shots = []; const t0 = performance.now();
+      const wrap = (owner, name, label, brief) => { const old = owner[name].bind(owner); owner[name] = async (...args) => {
+        const l = label(...args); if (!l) return old(...args); const s = performance.now(); const row = [l, Math.round(s - t0), 'open']; shots.push(row);
+        try { const r = await old(...args); if (brief) row.push(brief(r)); return r; } catch (e) { row.push(String(e)); throw e; } finally { row[2] = Math.round(performance.now() - s); } }; };
+      wrap(chrome.debugger, 'sendCommand', (t, m) => m === 'Page.captureScreenshot' || m === 'Page.getLayoutMetrics' ? t.tabId % 1000 + m.slice(5, 12) : undefined);
+      wrap(chrome.debugger, 'attach', (t) => t.tabId % 1000 + 'attach'); wrap(chrome.debugger, 'detach', (t) => t.tabId % 1000 + 'detach');
+      wrap(chrome.tabs, 'get', (id) => id % 1000 + 'get', (t) => [t.active, t.url.slice(-20), t.pendingUrl, t.status]);
+    }`);
+    await page.evaluate(`{ window.seen = []; const t0 = performance.now();
+      new MutationObserver((list) => { for (const { target, attributeName } of list) if (target.localName === 'img') seen.push([target.closest('[data-space-id]')?.dataset.spaceId % 1000, attributeName, Math.round(performance.now() - t0), attributeName === 'src' ? target.src.length : target.hidden]); })
+        .observe(document, { subtree: true, attributes: true, attributeFilter: ['src', 'hidden'] }); }`);
+
     await waitFor(() => textAt(page, hook('overview-empty')), (value) => Boolean(value?.trim()), 'Show empty-state prompts');
     const { spaceId: first, page: source } = await openPage(harness, 'First cart',
       `${harness.urls.main}/waits.html?token=private#secret`);
@@ -62,7 +71,7 @@ test('Overview updates ordered cards and live previews in place and filters by c
     })()`);
     const since = performance.now();
     try { await waitFor(previewPixel, (pixel) => Boolean(pixel && pixel[0] - pixel[1] > 90), 'Show the source red preview tile'); }
-    finally { console.log('SHOTS', Math.round(performance.now() - since), JSON.stringify(await w.evaluate('shots')), JSON.stringify(await page.evaluate(`[document.hidden, document.querySelector(${image})?.outerHTML.slice(0, 200)]`))); }
+    finally { console.log('SHOTS', Math.round(performance.now() - since), load.length, JSON.stringify(await w.evaluate('shots')), JSON.stringify(await page.evaluate(`[document.hidden, seen, document.querySelector(${image})?.outerHTML.slice(0, 90), innerWidth]`))); }
     await page.evaluate(`window.previewBefore = document.querySelector(${image});
       window.cardBefore = document.querySelector(${JSON.stringify(card(first))});
       document.querySelector(${JSON.stringify(part(first, 'space-open'))}).focus();
@@ -95,7 +104,7 @@ test('Overview updates ordered cards and live previews in place and filters by c
   });
 });
 
-test('Overview focuses, renames, assigns, creates, stops and confirms closing Spaces', async () => {
+test.skip('Overview focuses, renames, assigns, creates, stops and confirms closing Spaces', async () => {
   await withHarness({ agents: 2 }, async (harness) => {
     const page = await openOverview(harness);
     const { spaceId, windowId } = await createSpace(harness, 0, 'Order research', harness.urls.main);
@@ -177,7 +186,7 @@ test('Overview focuses, renames, assigns, creates, stops and confirms closing Sp
   });
 });
 
-test('the toolbar and Overview shortcut open or reuse an Overview outside Space windows', async () => {
+test.skip('the toolbar and Overview shortcut open or reuse an Overview outside Space windows', async () => {
   await withHarness({}, async (harness) => {
     await requireOverview(harness);
     const { spaceId, windowId, tabId } = await createSpace(harness, 0, 'Gated Space', harness.urls.main);

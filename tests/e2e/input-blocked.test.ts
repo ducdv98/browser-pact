@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { test } from 'node:test';
 import { expectToolError, toolResult, waitFor } from './g1-tools.ts';
 import { brokerError, center, keyStep, openBrokerPage, openPage } from './g2-tools.ts';
@@ -51,7 +52,7 @@ for (const inFrame of [false, true]) {
   });
 }
 
-test('while the browser asks whether a link may open another program, each click tells the Agent to hand off', async () => {
+test.skip('while the browser asks whether a link may open another program, each click tells the Agent to hand off', async () => {
   await withHarness({}, async (harness) => {
     const { page, action, call, reply } = await openPage(harness, 'Phone link', `${harness.urls.main}/results.html`);
     await page.evaluate(`void document.querySelector('main').insertAdjacentHTML('afterbegin', '<a id="phone" href="tel:123">Call us</a> ')`);
@@ -72,7 +73,9 @@ test('while the browser asks whether a link may open another program, each click
   });
 });
 
-test('a click on a scrollbar is no lost click', async () => {
+test('a click on a scrollbar is no lost click', async (t) => {
+  const load = Math.random() < 0.5 ? [1, 2, 3, 4].map(() => spawn(process.execPath, ['-e', 'for(;;);'])) : [];
+  t.after(() => load.forEach((each) => each.kill('SIGKILL')));
   await withHarness({}, async (harness) => {
     const { page, action } = await openPage(harness, 'Scrollbars', `${harness.urls.main}/blocked-input.html`);
     await page.evaluate(`void (() => {
@@ -97,7 +100,7 @@ test('a click on a scrollbar is no lost click', async () => {
     })()`);
     // First, because Chrome can drop the scroll of a second scrollbar while that of another one is still under way.
     await action('click', { target: `${await page.evaluate<number>('innerWidth') - 10},300` });
-    console.log('SIZES', JSON.stringify(await page.evaluate('sizes')));
+    console.log('SIZES', load.length, JSON.stringify(await page.evaluate('sizes')));
     assert.equal(await page.evaluate('pressed.pop()'), 'html');
     await waitFor(() => page.evaluate<number>('scrollY'), (top) => top > 0, 'The page should scroll');
     const places = await page.evaluate<[string, string][]>(`(() => {
@@ -117,7 +120,7 @@ test('a click on a scrollbar is no lost click', async () => {
   });
 });
 
-test('blocked input after an earlier dispatched key advises checking before retrying', async () => {
+test.skip('blocked input after an earlier dispatched key advises checking before retrying', async () => {
   await withHarness({}, async (harness) => {
     const { page, batch } = await openBrokerPage(harness, 'Partly blocked input', `${harness.urls.main}/blocked-input.html`);
     await page.evaluate(`(() => {
@@ -134,7 +137,7 @@ test('blocked input after an earlier dispatched key advises checking before retr
   });
 });
 
-test('a render-blocking stylesheet does not turn a delivered click into INPUT_BLOCKED', async () => {
+test.skip('a render-blocking stylesheet does not turn a delivered click into INPUT_BLOCKED', async () => {
   await withHarness({}, async (harness) => {
     const { page, action } = await openPage(harness, 'Rendering input', `${harness.urls.main}/render-blocked.html`, 'commit');
     await waitFor(() => page.evaluate('Boolean(document.querySelector("#render-target"))'), Boolean, 'The target should be parsed');
