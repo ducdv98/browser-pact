@@ -45,6 +45,8 @@ Run 51071981253 (14) was not clean: the new Dock click test in `take-over` neede
 - 51810660393, 51814624161 and 51819280414 on 4ac63da: only the third was clean. Two causes, both in tests:
   - `emulation` (capture in flight) failed on macOS Brave and needed a retry on macOS. After Take over the page had its own user agent and pixel ratio, but still the phone's size: the overview covered its window, and Chrome can keep the size of a hidden page. In a probe (51826954004) that was so in 4 of 20 rounds, and in front the size was right within 61 ms in all 20, so a Person never sees it. The test now keeps the Space in front. After that, 1 of 30 rounds on macOS (51828150969, 51830122444) still failed with "The capture should end": the test slowed the overview's own pictures down too, so one followed the other for 4.7 of the 5 s it waits, even locally. It now slows and counts only the Agent's screenshots.
   - `input-deadline` on Wayland needed a retry: a question to the page got lost while it loaded again. The test now asks again.
+- 51842624017, 51850424552 and 51853563827 on 72cf04d: the first two were clean (31 of 31), the third needed one retry. The cause was in a test:
+  - `dock-persistence` on macOS Brave: Tab in a cross-site frame did not lead to the Dock. The test pressed it when the frame's document was there, but the frame's shield comes a moment later. With that message 300 ms late it fails the same way locally. The test now waits for the shield.
 
 **Also seen:**
 

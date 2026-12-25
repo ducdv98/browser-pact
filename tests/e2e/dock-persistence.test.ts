@@ -264,6 +264,12 @@ test('the Person reaches and uses the Dock by keyboard while the Agent drives', 
       await child.evaluate("document.querySelector('#editor').focus()");
       return page.evaluate('document.activeElement.localName');
     }, (name) => name === 'iframe', 'The frame should have the focus');
+    // The frame's shield comes a moment after its document. Until then a key goes to the frame and Tab does not lead to the Dock.
+    await waitFor(async () => {
+      const before = await child.evaluate<number>('observed.keys.length');
+      await child.keys({ key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16 });
+      return await child.evaluate<number>('observed.keys.length') === before;
+    }, Boolean, 'The frame should have its shield');
     await child.keys(keys.Tab);
     await focusIs('Take over');
     toolResult(await call('press', { keys: 'b' }));
