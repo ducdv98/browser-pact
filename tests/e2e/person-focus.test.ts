@@ -93,8 +93,21 @@ async function ownWindow(harness: Harness) {
   return { own, windowId, goTo };
 }
 
-const hasFocus = (harness: Harness, windowId: number) =>
-  waitFor(() => harness.person.window(windowId), ({ focused }) => focused, 'The Person should have the focus back after a click');
+/**
+ * Waits until the Person has the focus back. Before version 161, Chrome on Wayland can move the focus only after a real
+ * key in the window that has it, so there the Person types a letter now and then.
+ */
+async function hasFocus(harness: Harness, windowId: number, message = 'The Person should have the focus back after a click') {
+  const { product } = await harness.browser.send<{ product: string }>('Browser.getVersion');
+  const needsKey = platform === 'wayland' && Number(/\/(\d+)/.exec(product)![1]) < 161;
+  await waitFor(async () => {
+    const window = await harness.person.window(windowId);
+    if (window.focused || !needsKey) return window;
+    await typeLetter();
+    await soon(async () => (await harness.person.window(windowId)).focused);
+    return harness.person.window(windowId);
+  }, ({ focused }) => focused, message);
+}
 
 /** An Agent that clicks without a pause, except for what the Person does between two clicks. */
 async function steadyAgent(harness: Harness) {
@@ -175,7 +188,7 @@ test('a Person who types in another window of the browser gets the focus back af
       await person.during(action);
       // Chrome takes the focus at each press. It has to come back, and stay.
       await delay(300);
-      await waitFor(() => harness.person.window(windowId), ({ focused }) => focused, `After "${name}" the Person should have the focus`);
+      await hasFocus(harness, windowId, `After "${name}" the Person should have the focus`);
       await person.allArrive(`After "${name}"`);
     });
     t.diagnostic(`${await person.lost()} letters were lost while the focus was on its way back`);
@@ -185,6 +198,25 @@ test('a Person who types in another window of the browser gets the focus back af
     await space.action('click', { target: '#pointer' });
     await delay(500);
     assert.equal((await harness.person.window(space.windowId)).focused, true);
+  });
+});
+
+test('a Person who goes on typing after a pause loses at most their first letter', async () => {
+  if (!desktop) return;
+  await withHarness({}, async (harness) => {
+    const { own } = await ownWindow(harness);
+    const space = await openPage(harness, 'While they paused', `${harness.urls.main}/input.html`);
+    const person = typist(own);
+    await person.start();
+    // A key just before the click lets the click take the focus on Wayland too.
+    await person.allArrive('Before the click');
+    await space.action('click', { target: '#other' });
+    // Longer than the extension asks for the focus by itself.
+    await delay(1_500);
+    await person.letters(1);
+    await delay(300);
+    await person.allArrive('After the first letter');
+    assert.equal(await space.page.evaluate('document.querySelector("#other").value'), '');
   });
 });
 

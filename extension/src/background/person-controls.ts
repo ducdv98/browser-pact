@@ -5,6 +5,7 @@ import { OVERLAY_PORT } from '../overlay-messages.ts';
 import type { OverlayRequest, OverlayUpdate } from '../overlay-messages.ts';
 import type { SpaceRegistry } from './spaces.ts';
 import { OverlayChannel } from './overlay-channel.ts';
+import { focusClient } from './focus-client.ts';
 import { openPanel } from './panel-open.ts';
 
 const controlEvents = {
@@ -71,6 +72,8 @@ export function registerPersonControls(registry: SpaceRegistry, recovered: Promi
         || request?.type === 'dock-pointer' || request?.type === 'human-key' || request?.type === 'mouse-moved'
         || request?.type === 'human-press') {
         channel.handle(tabId, sender.frameId ?? 0, port, request);
+        const space = request.type === 'human-key' && registry.byTab(tabId)?.space;
+        if (space) focusClient.keyTyped(space.windowId);
       } else if (request?.type === 'heartbeat') {
         send(port, { type: 'state', state: stateFor(tabId) });
       } else if (request?.type === 'dock-focus') {
