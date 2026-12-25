@@ -30,13 +30,13 @@
 
 ## Evidence
 
-Hosted, each file without a retry, 2026-12-25. `results` ran on the last code commit 5a4bedf on Linux; the other files on 6a156a8 or 36ac987, which differ from it only in the first test of `results` and in this ticket.
+Hosted, each file without a retry, 2026-12-25. `results` ran on the last code commit 5a4bedf; the other files on 6a156a8 or 36ac987, which differ from it only in the first test of `results` and in this ticket.
 
 | File | Linux Brave | macOS Brave | macOS |
 |---|---|---|---|
 | `agent-field`, `input-blocked`, `input-deadline` | 5 of 5 (51692441453) | 5 of 5 (51692441453) | 2 of 2 (51679237007) |
 | `kept-page` | 5 of 5 (51692441453) | 5 of 5 (51692441453) | 5 of 5 (51706134532, on 5a4bedf) |
-| `results` | 5 of 5, twice (51706106468, 51708115114) | 4 of 5 (51702739568) before the change to its first test; after it GitHub gave no machine | 2 of 2 (51679237007) |
+| `results` | 5 of 5 (51710163403) | 4 of 5 (51702739568) before the change to its first test, 5 of 5 after it (51710163403) | 2 of 2 (51679237007) |
 | `dock-click` | 5 of 5 (51695830636, 51697463072, 51697677405) | 2 of 3: "one click works on each Dock button while the Agent types" passed its deadline, which ticket 41 has and fixes | not run |
 
 Locally on 5a4bedf: 742 unit tests without `check-g0`, and `results` 19 of 19. On 6a156a8 the other five files. `iframes` also passes with the extension from before this ticket and the new server, and the other way round.
