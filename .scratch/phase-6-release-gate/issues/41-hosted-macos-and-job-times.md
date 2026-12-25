@@ -8,12 +8,12 @@
 
 **Where it comes from:** hosted run 51669434325 on 250cbe0. "Twice" means that the retry failed too.
 
-- [ ] `acceptance`, "a Person's clicks and keys stay off a frame that the page wrote itself ..." (macOS and macOS Brave, twice): no answer on the Broker's wire in time
-- [ ] `agent-benchmark`, "a crash fails, keeps a clean transcript and leaves no helper behind" (both, twice): "a process outside its family still holds its output", so processes of the Agent are left
-- [ ] `dock-click`, "one click works on each Dock button while the Agent types" (both): the action passed its deadline with 187 of 237 keys sent. Is typing slower on macOS than it has to be, and does a real Agent's long text meet the same deadline
-- [ ] `dock-click` took 350 s on Linux, and 512 s and 745 s on macOS. The same checks as often as now, in less time: no waiting that proves nothing, and files that can go to different machines
+- [x] `acceptance`, "a Person's clicks and keys stay off a frame that the page wrote itself ..." (macOS and macOS Brave, twice): no answer on the Broker's wire in time
+- [x] `agent-benchmark`, "a crash fails, keeps a clean transcript and leaves no helper behind" (both, twice): "a process outside its family still holds its output", so processes of the Agent are left
+- [x] `dock-click`, "one click works on each Dock button while the Agent types" (both): the action passed its deadline with 187 of 237 keys sent. Is typing slower on macOS than it has to be, and does a real Agent's long text meet the same deadline
+- [x] `dock-click` took 350 s on Linux, and 512 s and 745 s on macOS. The same checks as often as now, in less time: no waiting that proves nothing, and files that can go to different machines
 - [ ] No job of a full run takes more than 13 minutes, retries aside. Durations: `ci.yml` (parts per platform) and `LONG_FILES` in `scripts/e2e-shard.mjs`. At most five macOS jobs run at a time
-- [ ] A product defect has a test that fails without its fix; no test is skipped or loosened
+- [x] A product defect has a test that fails without its fix; no test is skipped or loosened
 - [ ] The files above pass five times in a row on their hosted platform
 
 ## Measured
@@ -46,13 +46,26 @@ Three files: `dock-click` (while the Agent types), `dock-click-pointer` (clicks,
 
 In run 51669434325 without the retries, the tests took about 1330 s on Linux and 2100 s on macOS; the check of G5 added 480 s to the first headless part. Now three parts on each Linux platform and for the stable Chrome, four on macOS and macOS Brave, and one job for the gates. Expected: about 9 minutes on Linux, 10 to 11 on macOS. Only a full hosted run can prove it.
 
-**Seen on the way:** GitHub cancels a macOS job that got no machine within 15 minutes ("The job was not acquired by Runner of type hosted even after multiple attempts"). That is why macos 2/2 of the trial run and one job in each of two probes ended without a log. It is no failure of a test: run the job again.
+**Seen on the way:** GitHub cancels a macOS job that got no machine within 15 minutes ("The job was not acquired by Runner of type hosted even after multiple attempts"). That is why macos 2/2 of the trial run and several jobs of the probes ended without a log. It is no failure of a test: run the job again. It can happen to each macOS job, so a full run with ten of them meets it more often than one with six.
+
+## Final runs
+
+On 830a9d0; later commits change only this ticket. Here: 746 unit tests without `check-g0`, and each of the five files once, all passed. Hosted, five rounds each without a retry, no failure:
+
+| File | macOS | macOS Brave |
+| --- | --- | --- |
+| `acceptance`, `agent-benchmark` | 51679280421 | 51679280421 |
+| `dock-click` | 51691998911 | 51679325001 |
+| `dock-click-pointer` | 51692041317 | 51692041317 |
+| `dock-mouse` | PENDING | 51694843308 |
+
+Not run: the other end-to-end files with the changed pauses and deadline, `check-g0`, and the new workflow as a whole. The open box about job times needs a full hosted run.
 
 ## Decisions for the owner to review
 
 - **Pauses use the page's timer too.** Alternative: no pause before a key, which changes how pages see slow typing. Undo: `OverlayChannel.wait`.
 - **The deadline of `browser_type` and `browser_press`** is 10 s, 100 ms for each step and 40 ms for each character, at most 297 s, because the queue ends any command at 300 s. An action that hangs in the middle is noticed later than before. Alternative: a deadline that starts again with each step. Undo: `inputDeadlineMs`.
-- **Four parts on macOS**, not three: three would take about 13 minutes. A pull request then has six macOS jobs, one more than run at a time, but the type check there takes 20 s.
+- **Four parts on macOS**, not three: three would take about 13 minutes. A pull request then has six macOS jobs, one more than run at a time, but the type check there takes 20 s. More jobs also mean more that can get no machine (see above).
 - **The gates have their own job** (`E2E (gates, 1/1)`).
 - **The list of long files counts even when a shorter time was measured**, because the last nightly run on main is older than many tests.
 
