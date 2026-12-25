@@ -165,7 +165,8 @@ async function agentWork(harness: Harness, around: (name: string, action: Promis
   await around('open the list', action('click', { target: 'select' }));
   await around('press', action('press', { keys: 'ArrowDown' }));
   await around('press', action('press', { keys: 'Enter' }));
-  assert.equal(await page.evaluate('document.querySelector("select").value'), 'Three');
+  // On macOS the list belongs to the system, and no key that comes through Chrome reaches it. browser_select does not need it.
+  assert.equal(await page.evaluate('document.querySelector("select").value'), process.platform === 'darwin' ? 'Two' : 'Three');
   // In a covered window too, the page sees itself as focused and gets frames.
   assert.deepEqual(await page.evaluate(`Promise.race([
     new Promise((resolve) => requestAnimationFrame(() => resolve([document.hasFocus(), document.visibilityState]))),

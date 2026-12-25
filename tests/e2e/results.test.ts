@@ -532,6 +532,26 @@ test('a frame that moves to another process during the search gives no element o
   });
 });
 
+test('a click on a native list opens it, and the page gets one click', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, action } = await openPage(harness, 'Native list', `${harness.urls.main}/results.html`);
+    await page.evaluate(`{
+      document.querySelector('main').insertAdjacentHTML('afterbegin', '<select id="list"><option>One<option>Two</select>');
+      window.clicks = 0;
+      document.querySelector('#list').addEventListener('click', () => { clicks += 1; });
+    }`);
+    for (let count = 1; count <= 3; count += 1) {
+      assert.match((await action<{ clicked: string }>('click', { target: '#list' })).clicked, /select#list/);
+      assert.equal(await page.evaluate('clicks'), count);
+      // Another click closes the list again.
+      await action('click', { target: '#noop' });
+    }
+    assert.equal(await page.evaluate('counted'), 3);
+    assert.deepEqual(await action('select', { target: '#list', values: 'Two' }), { selected: ['Two'] });
+    assert.equal(await page.evaluate("document.querySelector('#list').value"), 'Two');
+  });
+});
+
 test('a tab of the Agent is not told as opened by the page', async () => {
   await withHarness({}, async (harness) => {
     const { page, spaceId, reply, action, readSpace } = await openPage(harness, 'Whose tab', `${harness.urls.main}/results.html`);

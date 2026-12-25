@@ -14,6 +14,8 @@ const MOUSE_TYPES = new Set([
 const HOVER_TYPES = new Set([
   'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave',
 ]);
+/** What Chrome makes of the end of a press. */
+const END_TYPES = new Set(['pointerup', 'mouseup', 'click']);
 const TOUCH_TYPES = new Set(['touchstart', 'touchmove', 'touchend', 'touchcancel']);
 /** What a press or a release makes besides pointer moves. A step of one kind never admits the other kind. */
 const BUTTON_TYPES = {
@@ -155,7 +157,7 @@ export function createGate(options: {
   /** The Agent's press on something that can be dragged, until a drag starts. */
   let dragPress: Event | undefined;
   /** The Agent's last press, and whether Chrome itself, not only the page, follows the mouse from it. */
-  let press: { path: EventTarget[]; pointerId: number; down?: Event; selects?: Event; followed: boolean } | undefined;
+  let press: { path: EventTarget[]; pointerId: number; down?: Event; selects?: Event; followed: boolean; ended: Set<string> } | undefined;
   /** The last place of the Agent's native drag here, until its drop. The Person's mouse can move that drag too. */
   let dragAt: { event: DragEvent; agent: boolean } | undefined;
   /** The place of the Agent's last step of a native drag here. */
@@ -251,7 +253,17 @@ export function createGate(options: {
     return false;
   }
 
+  /**
+   * On macOS Chrome ends a press on a native list itself while the list opens. The page gets a release and the click
+   * with the time of the press, and later the Agent's own release without a click.
+   */
+  function endsPress(event: Event) {
+    return !!press?.down && END_TYPES.has(event.type) && event.timeStamp === press.down.timeStamp
+      && event.composedPath()[0] === press.path[0] && !press.ended.has(event.type);
+  }
+
   function isAgentInput(event: Event) {
+    if (endsPress(event)) return true;
     if (!permit || !inTime(event, permit)) return false;
     if (matches(event, permit)) return true;
     if (!(event instanceof MouseEvent)) return false;
@@ -279,6 +291,11 @@ export function createGate(options: {
       if (marked && event.type !== 'dragleave') dragAt = { event, agent: atDragPoint(event) };
       return marked;
     }
+    if (endsPress(event)) {
+      press!.ended.add(event.type);
+      if (event.type === 'click') lastClickTarget = event.target;
+      return true;
+    }
     if (!permit || !inTime(event, permit)) {
       if (permit && event.timeStamp > permit.until && matches(event, permit)) refusedLate = true;
       return refuse(event);
@@ -302,7 +319,7 @@ export function createGate(options: {
     // The text of the key comes right after it.
     if (endAwaited) setTimeout(() => endAwaited?.());
     if (event instanceof PointerEvent && event.type === 'pointerdown') {
-      press = { path: event.composedPath(), pointerId: event.pointerId, followed: false };
+      press = { path: event.composedPath(), pointerId: event.pointerId, followed: false, ended: new Set() };
       // A move of the Person can take the pointer away again before the worker asks.
       setTimeout(followed);
     }
@@ -397,7 +414,7 @@ export function createGate(options: {
     const canDrag = !!dragPress && !dragPress.defaultPrevented;
     const judged = !!current && (current.kind === 'mouse' && current.press === 'down' ? true : current.kind === 'key');
     return {
-      saw, seenSinceArm, pressed: taken.has('pointerdown') || taken.has('mousedown'), refusedLate: refusedLate && !admitted, clicked, pressTarget, releaseTarget, humanButtons, lateOverlay,
+      saw, seenSinceArm, pressed: taken.has('pointerdown') || taken.has('mousedown'), refusedLate: refusedLate && !admitted, clicked: clicked || !!press?.ended.has('click'), pressTarget, releaseTarget, humanButtons, lateOverlay,
       canDrag, followed: followed(), dropMissing: !!dragAt && (!dragAt.agent || dragAt.event.type === 'dragenter' || accepted(dragAt.event)),
       judged: judged && !!current,
     };
