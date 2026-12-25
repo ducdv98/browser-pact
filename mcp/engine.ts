@@ -581,36 +581,65 @@ export class Engine {
     }
   }
 
+  /** One change of a tab's emulation or interception after the other, so that no two of them mix in Chrome. */
+  private inTurn(state: TabState, work: () => Promise<void>): Promise<void> {
+    const done = (state.applying ?? Promise.resolve()).then(work);
+    state.applying = done.catch(() => undefined);
+    return done;
+  }
+
   /** Sends the emulation and interception the tab should have, to the tab and each cross-site frame. */
   reapply(state: TabState): Promise<void> {
     if (!state.emulation && !state.rules.length) return Promise.resolve();
-    const run = async () => {
+    return this.inTurn(state, async () => {
       this.requireCurrent(state);
       await this.ensureTab(state.tabId);
       await this.applyEmulation(state);
       await this.applyRules(state);
-    };
-    state.applying = (state.applying ?? Promise.resolve()).then(run, run).catch(() => undefined);
-    return state.applying;
+    }).catch(() => undefined);
   }
 
-  async applyEmulation(state: TabState) {
+  /**
+   * Changes the emulation or interception of a tab. The browser can refuse it, most likely because the Person has just
+   * taken over. Then what was there before comes back with control.
+   */
+  changeSettings(state: TabState, change: () => Partial<Pick<TabState, 'emulation' | 'rules'>>): Promise<void> {
+    return this.inTurn(state, async () => {
+      const before = { emulation: state.emulation, rules: state.rules };
+      const next = change();
+      const apply = async () => {
+        if ('emulation' in next) await this.applyEmulation(state);
+        if ('rules' in next) await this.applyRules(state);
+      };
+      Object.assign(state, next);
+      try {
+        await apply();
+      } catch (error) {
+        Object.assign(state, before);
+        // Chrome may have taken a part of it.
+        void this.inTurn(state, apply).catch(() => undefined);
+        throw error;
+      }
+    });
+  }
+
+  private async applyEmulation(state: TabState) {
     for (const { method, params } of emulationCommands(state.emulation)) {
       this.requireCurrent(state);
       await this.cdp(state.tabId, method, params);
     }
   }
 
-  async applyRules(state: TabState) {
-    const sessions = [undefined, ...[...state.frameSessions.values()].map((entry) => entry.sessionId)];
-    for (const sessionId of sessions) {
+  private async applyRules(state: TabState) {
+    const [method, params]: [string, JsonObject] = state.rules.length
+      ? ['Fetch.enable', { patterns: state.rules.map((rule) => ({ urlPattern: rule.urlPattern, requestStage: 'Request' })) }]
+      : ['Fetch.disable', {}];
+    this.requireCurrent(state);
+    await this.cdp(state.tabId, method, params);
+    for (const { sessionId } of [...state.frameSessions.values()]) {
       this.requireCurrent(state);
-      if (!state.rules.length) await this.cdp(state.tabId, 'Fetch.disable', {}, sessionId).catch(() => undefined);
-      else {
-        await this.cdp(state.tabId, 'Fetch.enable', {
-          patterns: state.rules.map((rule) => ({ urlPattern: rule.urlPattern, requestStage: 'Request' })),
-        }, sessionId).catch(() => undefined);
-      }
+      // The frame may be gone.
+      await this.cdp(state.tabId, method, params, sessionId).catch(() => undefined);
     }
   }
 

@@ -34,6 +34,11 @@ Run 51071981253 (14) was not clean: the new Dock click test in `take-over` neede
 - 51730479545 on 4c7f994: **clean, 31 of 31 jobs**, the first one.
 - 51734100345 on 4c7f994: 27 passed, 4 without a machine. `overview` with openbox had no preview: a product defect, ticket 43.
 - 51738636347 on 4c7f994: 27 passed, 4 without a machine. On Wayland a click of `input-blocked`, aimed at the page's scrollbar, landed on the page. **Not reproduced** in 325 more rounds on hosted Linux machines, 80 of them on Wayland (51742515703, 51744443341). Most likely the new window got its last size after the test had measured it, as in `dock-persistence`. The test now brings its window to the front first, and tells the sizes if it fails again.
+- 51753412428, 51758311535 and 51762616870 on 92b3fba: none clean, and 14 macOS jobs got no machine. Four causes:
+  - `agent-field` failed on every macOS machine that ran it. **Test, from ticket 43:** these machines ask for reduced motion, and the test read the state right after it had turned that off. It now waits for it, and Chrome starts with reduced motion on every machine, so it fails locally too without the wait.
+  - `emulation` on x64 Linux needed a retry. **Product defect, fixed with a test:** `browser_emulate` with `reset`, refused with `USER_IN_CONTROL` just after Take over, had already made the engine forget the emulation, so Give back restored nothing. A refused `browser_intercept` was even told as done. A change now counts only when Chrome took it, and changes run one after the other (`tests/unit/emulation.test.ts`).
+  - `human-input-race` on macOS needed a retry: a press meant for the moved Dock reached the page. **Test:** in 16 of 104 rounds on macOS (51768485499) the Dock had not moved yet when the test noted its place, so the press went below the page's smaller view. The test now waits for the Dock.
+  - `dock-click-pointer` on macOS Brave needed a retry. **Test:** it waited 2 s for the answer to a native drag that may take 8 s. This one test now waits 11.5 s; the product's limit is the same.
 
 **Also seen:**
 

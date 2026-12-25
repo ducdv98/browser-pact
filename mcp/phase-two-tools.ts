@@ -656,12 +656,10 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
 
   handle(definition('browser_emulate'), async ({ tabId, reset, ...request }) => {
     const state = await engine.ensureTab(tabId);
-    if (reset) {
-      state.emulation = undefined;
-    } else {
-      try { state.emulation = mergeEmulation(state.emulation, request); } catch (error) { fail('BAD_REQUEST', (error as Error).message); }
-    }
-    await engine.applyEmulation(state);
+    await engine.changeSettings(state, () => {
+      if (reset) return { emulation: undefined };
+      try { return { emulation: mergeEmulation(state.emulation, request) }; } catch (error) { return fail('BAD_REQUEST', (error as Error).message); }
+    });
     await engine.evaluate(tabId, 'new Promise((resolve) => { scheduler.postTask(resolve, { delay: 500 }); requestAnimationFrame(() => requestAnimationFrame(resolve)); })', { awaitPromise: true, deadlineMs: FRAME_WAIT_MS }).catch(() => undefined);
     return { emulation: (state.emulation ?? null) as Emulation | null as unknown as JsonObject };
   });
@@ -669,18 +667,17 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
   handle(definition('browser_intercept'), async (args) => {
     const state = await engine.ensureTab(args.tabId);
     if (args.action === 'list') return { rules: state.rules as unknown as JsonObject[] };
-    if (args.action === 'add') {
-      if (!args.urlPattern) fail('BAD_REQUEST', 'Pass urlPattern to add a rule.');
-      const id = `rule-${++state.ruleCounter}`;
-      state.rules.push({ id, urlPattern: args.urlPattern, block: args.block, status: args.status, body: args.body, contentType: args.contentType, headers: args.headers });
-    } else if (args.action === 'remove') {
-      const before = state.rules.length;
-      state.rules = state.rules.filter((rule) => rule.id !== args.ruleId && rule.urlPattern !== args.urlPattern);
-      if (state.rules.length === before) fail('BAD_REQUEST', 'No rule matches that ruleId or urlPattern.');
-    } else {
-      state.rules = [];
-    }
-    await engine.applyRules(state);
+    await engine.changeSettings(state, () => {
+      if (args.action === 'add') {
+        if (!args.urlPattern) fail('BAD_REQUEST', 'Pass urlPattern to add a rule.');
+        const id = `rule-${++state.ruleCounter}`;
+        return { rules: [...state.rules, { id, urlPattern: args.urlPattern, block: args.block, status: args.status, body: args.body, contentType: args.contentType, headers: args.headers }] };
+      }
+      if (args.action !== 'remove') return { rules: [] };
+      const rules = state.rules.filter((rule) => rule.id !== args.ruleId && rule.urlPattern !== args.urlPattern);
+      if (state.rules.length === rules.length) fail('BAD_REQUEST', 'No rule matches that ruleId or urlPattern.');
+      return { rules };
+    });
     return { rules: state.rules as unknown as JsonObject[] };
   });
 

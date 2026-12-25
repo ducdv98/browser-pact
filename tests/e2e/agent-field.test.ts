@@ -21,7 +21,7 @@ async function attribute(page: PersonPage, hook: string, key: string) {
 }
 
 test('the top-frame field follows the Agent, shows presses, and respects control and reduced motion', async () => {
-  await withHarness({ chromeArgs: ['--disable-webgl'] }, async (harness) => {
+  await withHarness({ chromeArgs: ['--disable-webgl', '--force-prefers-reduced-motion'] }, async (harness) => {
     const frameUrl = `${harness.urls.localhost}/frame.html`;
     const { page, call, windowId } = await openPage(harness, 'Agent visuals',
       `${harness.urls.main}/no-webgl.html?frame=${encodeURIComponent(frameUrl)}`);
@@ -30,7 +30,7 @@ test('the top-frame field follows the Agent, shows presses, and respects control
     assert.equal(await page.evaluate("document.createElement('canvas').getContext('webgl') === null"), true);
     if (!await overlayHook(page, 'agent-edge')) missingFeature('Agent field overlay');
 
-    // Some runners ask for reduced motion, which this test turns on itself later.
+    // Some machines ask for reduced motion, so Chrome starts that way here on all. The test turns it on itself later.
     await page.command('Emulation.setEmulatedMedia', {
       features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
     });
@@ -52,7 +52,7 @@ test('the top-frame field follows the Agent, shows presses, and respects control
       return inspectOverlay<string>(page, node.nodeId, 'function () { return this.toDataURL(); }');
     };
     // The window opened behind the Person's.
-    assert.equal(await motion(), 'still');
+    await waitFor(motion, (value) => value === 'still', 'The dots should stand still in a window behind another');
     assert.equal(await inked(), true, 'The dots should show');
     const still = await picture();
     await delay(300);

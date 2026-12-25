@@ -181,7 +181,9 @@ test("a Person at the Dock during a drag leaves the Agent's drag whole", async (
 
 test('a native drag keeps its gate closed until the drop, and tells when the page did not get the drop', async () => {
   await withHarness({}, async (harness) => {
-    const { page, tabId, batch } = await openBrokerPage(harness, 'Native drag', `${harness.urls.main}/drag.html`);
+    const { page, tabId, batch: send } = await openBrokerPage(harness, 'Native drag', `${harness.urls.main}/drag.html`);
+    // Chrome's own drag alone can take 2 s on a slow machine. How long an action may take is not what this test is about.
+    const batch = (steps: Parameters<typeof send>[0]) => send(steps, 8_000, 11_500);
     const worker = await extensionWorker(harness);
     await focusWindow(harness, await worker.evaluate<number>(`chrome.tabs.get(${tabId}).then(({ windowId }) => windowId)`));
     const dock = dockOn(page);

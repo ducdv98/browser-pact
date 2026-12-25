@@ -264,7 +264,8 @@ test('a press of the Agent that lands on the Dock, because the Dock moved, does 
     await page.command('Emulation.setDeviceMetricsOverride', small);
     await waitFor(() => page.evaluate('innerHeight'), (height) => height === size.height, 'The page should become smaller');
     await delay(200);
-    const at = await dock.center(await dock.button('Take over'));
+    // The Dock follows with the page's next drawing, which can take its time.
+    const at = await waitFor(async () => dock.center(await dock.button('Take over')), ({ y }) => y < size.height, 'The Dock should follow');
     await page.command('Emulation.clearDeviceMetricsOverride');
     await waitFor(() => page.evaluate('innerHeight'), (height) => height !== size.height, 'The page should be as before');
     await delay(200);

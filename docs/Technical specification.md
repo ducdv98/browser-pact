@@ -328,7 +328,7 @@ Two derived predicates: `shieldActive` = AGENT or PAUSED (block the person’s p
 | --- | --- |
 | Take over, hand-off, stop, owner disconnect | Reject queued commands; run `Fetch.disable` on the tab and each cross-site iframe session (lift request interception so nothing hangs); lift device emulation (size, touch, user agent, media, network conditions); lower the shield; broadcast `control` |
 | Pause | Nothing is lifted. Person’s input stays blocked; the action in flight continues at Resume on the same page (see An action that is paused) |
-| Give back, resume, reclaim | Raise the shield; the engine re-applies the emulation it remembers (from `browser_emulate` or the same commands sent raw) |
+| Give back, resume, reclaim | Raise the shield; the engine re-applies the emulation it remembers (from `browser_emulate` or the same commands sent raw). It remembers a change of emulation or interception only when Chrome took it, so one that was refused changes nothing |
 
 **An action that is paused** goes on at Resume and does nothing twice:
 
