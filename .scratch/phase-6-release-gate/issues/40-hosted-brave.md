@@ -16,3 +16,18 @@
 - [ ] `kept-page`, "the Agent works and the Person's input stays out ..." (macOS, twice): `PAGE_NAVIGATED` on a page that came back from the browser's memory
 - [ ] A product defect has a test that fails without its fix; no test is skipped or loosened
 - [ ] The files above pass five times in a row on their hosted platform
+
+## Causes and what was done
+
+- **`agent-field`: the test.** Brave flips the lowest bit of some red, green and blue values that a page reads from a canvas, never the opacity (`brave_session_cache.cc`, `PerturbPixels`). The test now asks whether any pixel has opacity.
+- **`input-deadline`: the test.** The page was made busy by a timer that could start after the keys had arrived. The page now says that it is busy before the keys are sent.
+- **`dock-click`: the test.** Chrome holds all tasks of a page back after each press until it has painted (`DeferRendererTasksAfterInput`). The test pressed about 40 times a second until the receipt came, so once the page did not answer the receipt's question for 3 s; a probe caught it with the note "the page has not answered since". At 8 clicks and 8 keys a second a task waited at most 20 ms. The input now stops when the text is in.
+- **`results`, the link to another program: Brave asks the Person before each `mailto:` link, Chrome does not.** `INPUT_BLOCKED` with the advice to hand off is right. The test's profile now allows it, as it does for the other questions that only Brave asks.
+- **Product defect behind that dialog:** some clicks gave `INPUT_INTERRUPTED` with the advice to check and retry. The shield changes under the resting pointer, and the events of that counted as a sign that input arrived. It happens in Chromium too, with a `tel:` link. Test: `input-blocked`, "while the browser asks whether a link may open another program, each click tells the Agent to hand off".
+- **Product defect, `results`, the frame that goes away:** a frame that moved to another process during the search was searched there, but its result was used in the page's own session. Chrome numbers objects alike in each process (`0.1.1`), so it named the result of an earlier search. Tests: `results`, "a frame that moves to another process during the search gives no element of an earlier search", and `selector-errors` (also for an older extension).
+- **`kept-page`: the test, and macOS rather than Brave.** Chrome tells of a page that came back only after the page itself has noticed (15 to 74 ms after the step on macOS). A call before that was refused as meant for the page before, with nothing sent; the next call worked each time. The test now waits until the Agent has been told.
+
+## Decisions for the owner to review
+
+- **A call in the moment before Chrome tells of a kept page is still refused with `PAGE_NAVIGATED`.** Alternative: ask Chrome for the page's document at the start of each action, which costs each action a round trip. The refusal sends nothing and says what to do. Undo: refresh `topDocument` in `act` (`mcp/phase-two-tools.ts`).
+- **The Brave test profile allows `mailto:` for the test site.** Alternative: expect the question in Brave; the new `tel:` test covers that in both browsers. Undo: take `protocol_handler` out of `tests/e2e/harness.ts`.
