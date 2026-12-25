@@ -73,7 +73,8 @@ test('a capture in flight does not keep device emulation from the Agent or leave
       const send = chrome.debugger.sendCommand.bind(chrome.debugger);
       globalThis.capturing = 0;
       chrome.debugger.sendCommand = (target, method, params) => {
-        if (method !== 'Page.captureScreenshot') return send(target, method, params);
+        // The overview takes its own pictures, which are optimized for speed. They would keep the page busy without an end.
+        if (method !== 'Page.captureScreenshot' || params.optimizeForSpeed) return send(target, method, params);
         capturing += 1;
         void send(target, 'Runtime.evaluate', { expression: 'for (const end = performance.now() + 1500; performance.now() < end;);' }).catch(() => undefined);
         return send(target, method, params).finally(() => { capturing -= 1; });
