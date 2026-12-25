@@ -18,6 +18,13 @@ const part = (id: number, name: string) => `${card(id)} ${hook(name)}`;
 test('Overview updates ordered cards and live previews in place and filters by control state', async () => {
   await withHarness({}, async (harness) => {
     const page = await openOverview(harness);
+    const w = await extensionWorker(harness);
+    await w.evaluate(`{ globalThis.shots = []; const t0 = performance.now(); const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+      const attach = chrome.debugger.attach.bind(chrome.debugger);
+      chrome.debugger.attach = async (t, v) => { const s = performance.now(); const row = ['attach', t.tabId, Math.round(s - t0), 'open']; shots.push(row);
+        try { return await attach(t, v); } catch (e) { row.push(String(e)); throw e; } finally { row[3] = Math.round(performance.now() - s); } };
+      chrome.debugger.sendCommand = async (t, m, p) => { if (m !== 'Page.captureScreenshot') return send(t, m, p); const s = performance.now(); const row = [t.tabId, Math.round(s - t0), 'open']; shots.push(row);
+        try { return await send(t, m, p); } catch (e) { row.push(String(e)); throw e; } finally { row[2] = Math.round(performance.now() - s); } }; }`);
     await waitFor(() => textAt(page, hook('overview-empty')), (value) => Boolean(value?.trim()), 'Show empty-state prompts');
     const { spaceId: first, page: source } = await openPage(harness, 'First cart',
       `${harness.urls.main}/waits.html?token=private#secret`);
@@ -53,7 +60,9 @@ test('Overview updates ordered cards and live previews in place and filters by c
         1, 1, 0, 0, 1, 1);
       return Array.from(context.getImageData(0, 0, 1, 1).data);
     })()`);
-    await waitFor(previewPixel, (pixel) => Boolean(pixel && pixel[0] - pixel[1] > 90), 'Show the source red preview tile');
+    const since = performance.now();
+    try { await waitFor(previewPixel, (pixel) => Boolean(pixel && pixel[0] - pixel[1] > 90), 'Show the source red preview tile'); }
+    finally { console.log('SHOTS', Math.round(performance.now() - since), JSON.stringify(await w.evaluate('shots')), JSON.stringify(await page.evaluate(`[document.hidden, document.querySelector(${image})?.outerHTML.slice(0, 200)]`))); }
     await page.evaluate(`window.previewBefore = document.querySelector(${image});
       window.cardBefore = document.querySelector(${JSON.stringify(card(first))});
       document.querySelector(${JSON.stringify(part(first, 'space-open'))}).focus();

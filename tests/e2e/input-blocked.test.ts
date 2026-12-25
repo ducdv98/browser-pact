@@ -90,11 +90,14 @@ test('a click on a scrollbar is no lost click', async () => {
         box.append(document.createElement('div'));
         document.body.append(box);
       }
-      window.pressed = [];
+      window.pressed = []; window.sizes = [[Math.round(performance.now()), innerWidth, innerHeight, document.documentElement.clientWidth, outerWidth]];
+      addEventListener('resize', () => sizes.push([Math.round(performance.now()), innerWidth, innerHeight, document.documentElement.clientWidth, outerWidth]));
+      addEventListener('mousedown', (e) => sizes.push(['down', Math.round(performance.now()), e.clientX, e.clientY, innerWidth, document.documentElement.clientWidth]), true);
       addEventListener('mousedown', ({ target }) => pressed.push(target.id || target.localName), true);
     })()`);
     // First, because Chrome can drop the scroll of a second scrollbar while that of another one is still under way.
     await action('click', { target: `${await page.evaluate<number>('innerWidth') - 10},300` });
+    console.log('SIZES', JSON.stringify(await page.evaluate('sizes')));
     assert.equal(await page.evaluate('pressed.pop()'), 'html');
     await waitFor(() => page.evaluate<number>('scrollY'), (top) => top > 0, 'The page should scroll');
     const places = await page.evaluate<[string, string][]>(`(() => {
