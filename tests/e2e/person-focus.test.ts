@@ -211,7 +211,7 @@ test('a Person who goes on typing after a pause loses at most their first letter
     // A key just before the click lets the click take the focus on Wayland too.
     await person.allArrive('Before the click');
     await space.action('click', { target: '#other' });
-    // Longer than the extension asks for the focus by itself.
+    // Longer than Chrome needs to give the focus back without a key, where it can.
     await delay(1_500);
     await person.letters(1);
     await delay(300);
