@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { buildDragPaths } from '../../shared/drag-paths.ts';
+import { isNavigating } from './chrome-pipe.ts';
 import { expectToolError, waitFor } from './g1-tools.ts';
 import { brokerError, brokerResult, center, keyStep, openBrokerPage, openPage } from './g2-tools.ts';
 import { extensionWorker } from './g3-tools.ts';
@@ -209,9 +210,11 @@ test('a permit whose acknowledgement got lost is revoked before the button is le
         };
       });
     }`);
-    // The old page still answers for a moment after the call.
+    // The old page still answers for a moment after the call, and a question can get lost between the two pages.
     await page.evaluate('globalThis.old = true; location.reload()').catch(() => undefined);
-    await waitFor(() => page.evaluate("!globalThis.old && document.readyState === 'complete' && !!document.querySelector('#agent')"), Boolean, 'The page should load again');
+    const loaded = () => page.evaluate("!globalThis.old && document.readyState === 'complete' && !!document.querySelector('#agent')")
+      .catch((error: Error) => { if (isNavigating(error)) return false; throw error; });
+    await waitFor(loaded, Boolean, 'The page should load again');
     brokerResult(await batch([{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: 1, y: 1 } }]));
     const at = await center(page, '#agent');
     await worker.evaluate('void (order.length = 0)');

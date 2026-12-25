@@ -30,6 +30,10 @@ interface Pending {
   reject: (error: Error) => void;
 }
 
+/** The page went to another document while it was being read, so ask again. */
+export const isNavigating = (error: Error) =>
+  /Execution context was destroyed|Inspected target navigated or closed|Cannot find default execution context/i.test(error.message);
+
 export class ChromePipe {
   readonly pid: number;
   private readonly exited: Promise<void>;
@@ -126,7 +130,7 @@ export class ChromePipe {
     if (url !== 'about:blank') {
       const ready = () => page.evaluate<boolean>('document.readyState === "complete" && location.href !== "about:blank"', signal)
         .catch((error: Error) => {
-          if (/Execution context was destroyed|Inspected target navigated or closed|Cannot find default execution context/i.test(error.message)) return false;
+          if (isNavigating(error)) return false;
           throw error;
         });
       while (!await ready()) {
