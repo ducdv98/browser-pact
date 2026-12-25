@@ -39,10 +39,12 @@ test('the top-frame field follows the Agent, shows presses, and respects control
     await waitFor(tone, (value) => value === 'red', 'Driving should light the edge red');
     await waitFor(motion, (value) => value === 'ambient', 'An idle Agent should have ambient waves');
     assert.equal(await attribute(page, 'agent-field', 'data-renderer'), '2d');
+    // Brave changes some of the colours that a page reads from a canvas, never the opacity, and only that makes a dot.
     const inked = async () => {
       const node = await overlayHook(page, 'agent-field');
       return node ? inspectOverlay<boolean>(page, node.nodeId, `function () {
-        return this.getContext('2d').getImageData(0, 0, this.width, this.height).data.some(Boolean);
+        const { data } = this.getContext('2d').getImageData(0, 0, this.width, this.height);
+        return data.some((value, index) => index % 4 === 3 && value > 0);
       }`) : false;
     };
     assert.equal(await inked(), true, 'The waves should show dots');
@@ -195,7 +197,7 @@ test('without WebGL the field draws round dots with little work per frame', asyn
           }
         }
         renderer.clear();
-        return { largest, mean: total / inked, colour, left: read(drawn).filter(Boolean).length };
+        return { largest, mean: total / inked, colour, left: read(drawn).filter((value, index) => index % 4 === 3 && value > 0).length };
       })()`);
       assert.ok(difference.largest <= 40 && difference.mean <= 4 && difference.colour <= 2,
         `Dots at scale ${scale} should look like circles: ${JSON.stringify(difference)}`);

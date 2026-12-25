@@ -662,7 +662,14 @@ export class Engine {
       const description = reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text ?? 'The page script failed.';
       fail('BAD_REQUEST', String(description).split('\n')[0]);
     }
-    if (options.byValue === false) return reply.result as T;
+    if (options.byValue === false) {
+      // Processes number their objects alike, so in another session this one would be some other object.
+      // An extension from before this answer had `frameSession` does not say where the frame is.
+      if (reply.frameSession !== undefined && reply.frameSession !== (options.sessionId ?? null)) {
+        fail('CDP_ERROR', 'Cannot find context: the frame moved to another process.');
+      }
+      return reply.result as T;
+    }
     if (options.json && reply.result?.unserializableValue === '-0') return 0 as T;
     if (options.json && ['NaN', 'Infinity', '-Infinity'].includes(reply.result?.unserializableValue)) return null as T;
     return reply.result?.value as T;
@@ -709,6 +716,9 @@ export class Engine {
     const out: FrameInfo[] = [];
     const walk = (node: any, sessionId: string | undefined, parentId: string | undefined, root: boolean) => {
       const frame = node.frame;
+      // A frame that has just moved to another process can still be in the list of the page's own.
+      const before = out.findIndex(({ frameId }) => frameId === frame.id);
+      if (before > 0) out.splice(before, 1);
       out.push({
         frameId: frame.id, loaderId: frame.loaderId, parentId: parentId ?? frame.parentId, url: frame.url, name: frame.name,
         origin: frame.securityOrigin ?? new URL(frame.url, 'about:blank').origin, sessionId, sessionRoot: root,
@@ -772,7 +782,7 @@ export class Engine {
     let objectId: string | undefined;
     let sessionId: string | undefined;
     let frame: FrameInfo | undefined;
-    const find = (spec: TargetSpec, frameId?: string) => this.evaluate<any>(tabId, expression(findElements, [spec]), { frameId, byValue: false })
+    const find = (spec: TargetSpec, frame?: FrameInfo) => this.evaluate<any>(tabId, expression(findElements, [spec]), { frameId: frame?.frameId, sessionId: frame?.sessionId, byValue: false })
       .then((result) => ({ result }), (error: unknown) => ({ result: undefined, error }));
     // The page's own document is nearly always searched, so ask without waiting for the frames.
     const [all, topFind] = await Promise.all([this.frames(tabId), parsed.kind === 'spec' ? find(parsed.spec) : undefined]);
@@ -797,7 +807,7 @@ export class Engine {
       const found: { frame: FrameInfo; matches: Matches; first: Promise<{ objectId?: string } | undefined> }[] = [];
       let lostFrame = false;
       for (const candidate of this.searchOrder(all)) {
-        const { result, error }: { result?: any; error?: unknown } = candidate === all[0] ? topFind! : await find(parsed.spec, candidate.frameId);
+        const { result, error }: { result?: any; error?: unknown } = candidate === all[0] ? topFind! : await find(parsed.spec, candidate);
         if (error instanceof ProtocolFailure && /SyntaxError|XPath|not a valid selector|Evaluation|expression|is not a valid/i.test(error.message)) {
           fail('BAD_REQUEST', `${targetText} is not a valid target: ${error.message}`);
         }

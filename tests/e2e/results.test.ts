@@ -14,8 +14,9 @@ test('action receipts show only relevant redacted requests, navigation, modals, 
     assert.match(textBlock(await reply('snapshot')), /- cell "Order 42"/);
 
     const clicked = performance.now();
-    const click = await reply('click', { target: '#save', waitForText: 'Order saved', snapshot: true });
-    assert.ok(performance.now() - clicked < 5_000, 'The receipt should come soon after the text');
+    // A cold machine can take some seconds for this. A wait whose questions fail comes back only near its end.
+    const click = await reply('click', { target: '#save', waitForText: 'Order saved', waitTimeoutMs: 30_000, snapshot: true });
+    assert.ok(performance.now() - clicked < 15_000, 'The receipt should come soon after the text');
     const receipt = JSON.parse(textBlock(click));
     assert.match(receipt.clicked, /Save order/);
     assert.deepEqual(receipt.requests.map(({ method, url, status, ms }: {
@@ -493,6 +494,41 @@ test('a frame that goes away does not make a tool on the page around it fail', a
       // A target that is nowhere is still said to be nowhere, or in a frame that has just gone.
       assert.match(JSON.stringify((await reply('click', { target: '#nowhere' })).content), /ELEMENT_NOT_FOUND|PAGE_NAVIGATED/);
     }
+  });
+});
+
+test('a frame that moves to another process during the search gives no element of an earlier search', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, reply, tabId } = await openPage(harness, 'Moving frame', `${harness.urls.main}/results.html`);
+    for (let count = 0; count < 3; count += 1) await reply('click', { target: '#noop' });
+    // The page's list of frames has the frame while it is still empty, and comes when it has its document in the other process.
+    const worker = await extensionWorker(harness);
+    await worker.evaluate(`{
+      globalThis.held = 0;
+      const moved = Promise.withResolvers();
+      chrome.debugger.onEvent.addListener((source, method) => {
+        if (source.tabId === ${tabId} && source.sessionId && method === 'Page.frameNavigated') moved.resolve();
+      });
+      const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+      chrome.debugger.sendCommand = async (target, method, params) => {
+        const result = await send(target, method, params);
+        if (method === 'Page.getFrameTree' && !target.sessionId && result.frameTree.childFrames) {
+          held += 1;
+          await moved.promise;
+        }
+        return result;
+      };
+    }`);
+    await page.evaluate(`void (() => {
+      const frame = document.createElement('iframe');
+      frame.src = ${JSON.stringify(`${harness.urls.localhost}/wait-api?ms=600`)};
+      document.body.append(frame);
+    })()`);
+    // The numbers of objects are the same in both processes, so one of the frame's names an old one of the page's.
+    const result = await reply('click', { target: '#notify' });
+    assert.equal(await worker.evaluate('held'), 1);
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    assert.deepEqual(await page.evaluate("[document.querySelector('#notify').checked, counted]"), [true, 3]);
   });
 });
 

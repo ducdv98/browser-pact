@@ -615,7 +615,8 @@ export class DebuggerSessions {
           return safe;
         }) };
       }
-      return result ?? {};
+      // The frame can have moved to another process, and an object of the one means something else in the other.
+      return frameId === undefined ? result ?? {} : { ...result as JsonObject, frameSession: sessionId ?? null };
     } catch (error) {
       signal.throwIfAborted();
       this.rethrow(session, error);

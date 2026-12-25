@@ -242,7 +242,8 @@ test('a mouse on the Dock does not stop the Agent, and what the Person does ther
     const human = await center(page, '#human');
     await time(async (done) => {
       await page.approach(button);
-      while (!done()) {
+      // Chrome holds the page's own tasks back until it has painted after each press, and so also what the receipt asks.
+      while (!done() && await editor(opened) !== text) {
         await page.keys({ key: '7', code: 'Digit7', text: '7', windowsVirtualKeyCode: 55 });
         await page.moveMouse(button);
         await page.click(human);
