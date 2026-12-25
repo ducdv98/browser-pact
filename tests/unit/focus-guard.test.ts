@@ -333,17 +333,25 @@ test('a focus that Chrome could not give back returns with the first key of the 
   assert.equal(desktop.listeners.size, 0);
 });
 
-test('Chrome before 161 on Wayland asks for the focus only after a key of the Person', async (t) => {
-  for (const [display, version, asks] of [['wayland', 160, false], ['wayland', 161, true], ['x11', 160, true]] as const) {
+test('Chrome before 161 on Wayland gets more time to give the focus back, until the mouse of the Person moves', async (t) => {
+  for (const [display, version, mouse, back] of [
+    ['wayland', 160, false, true], ['wayland', 160, true, false], ['wayland', 161, false, false], ['x11', 160, false, false],
+  ] as const) {
     const { focus, desktop } = await client(t, display, version);
     desktop.focused = PERSON;
     await focus.keepFocusThroughPress(SPACE, () => true, answered);
+    desktop.refusals = Infinity;
     desktop.focused = SPACE;
-    await pause(50);
-    assert.equal(desktop.focused, asks ? PERSON : SPACE, `${display} ${version}`);
+    await pause(30);
+    focus.mouseMoved(SPACE); // The window came to the front under a mouse that rests.
+    await pause(1_200);
+    if (mouse) focus.mouseMoved(SPACE);
+    desktop.refusals = 0;
+    await pause(300);
+    assert.equal(desktop.focused, back ? PERSON : SPACE, `${display} ${version}, mouse ${mouse}`);
     focus.keyTyped(SPACE);
     await pause(30);
-    assert.deepEqual([desktop.focused, desktop.asked], [PERSON, [PERSON]]);
+    assert.equal(desktop.focused, PERSON);
   }
 });
 

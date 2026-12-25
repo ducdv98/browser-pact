@@ -72,8 +72,9 @@ export function registerPersonControls(registry: SpaceRegistry, recovered: Promi
         || request?.type === 'dock-pointer' || request?.type === 'human-key' || request?.type === 'mouse-moved'
         || request?.type === 'human-press') {
         channel.handle(tabId, sender.frameId ?? 0, port, request);
-        const space = request.type === 'human-key' && registry.byTab(tabId)?.space;
-        if (space) focusClient.keyTyped(space.windowId);
+        const windowId = registry.byTab(tabId)?.space.windowId;
+        if (windowId !== undefined && request.type === 'human-key') focusClient.keyTyped(windowId);
+        if (windowId !== undefined && request.type === 'mouse-moved') focusClient.mouseMoved(windowId);
       } else if (request?.type === 'heartbeat') {
         send(port, { type: 'state', state: stateFor(tabId) });
       } else if (request?.type === 'dock-focus') {
