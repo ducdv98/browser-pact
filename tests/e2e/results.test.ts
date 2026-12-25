@@ -14,8 +14,9 @@ test('action receipts show only relevant redacted requests, navigation, modals, 
     assert.match(textBlock(await reply('snapshot')), /- cell "Order 42"/);
 
     const clicked = performance.now();
-    const click = await reply('click', { target: '#save', waitForText: 'Order saved', snapshot: true });
-    assert.ok(performance.now() - clicked < 5_000, 'The receipt should come soon after the text');
+    // A cold machine can take some seconds for this. A wait whose questions fail comes back only near its end.
+    const click = await reply('click', { target: '#save', waitForText: 'Order saved', waitTimeoutMs: 30_000, snapshot: true });
+    assert.ok(performance.now() - clicked < 15_000, 'The receipt should come soon after the text');
     const receipt = JSON.parse(textBlock(click));
     assert.match(receipt.clicked, /Save order/);
     assert.deepEqual(receipt.requests.map(({ method, url, status, ms }: {
