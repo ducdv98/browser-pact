@@ -22,6 +22,7 @@ export class OverlayChannel {
   private readonly frames = new Map<number, Map<number, chrome.runtime.Port>>();
   private readonly pending = new Map<number, Pending>();
   private readonly claims = new Map<string, Frame>();
+  private claimed = Promise.withResolvers<void>();
   private readonly humanButtons = new Set<number>();
   /** The Person's mouse on the Dock of each tab, until its document goes away. */
   private readonly docks = new Map<number, DockPointer & { overAt: number; pressedAt: number }>();
@@ -105,6 +106,8 @@ export class OverlayChannel {
       const key = `${tabId}:${message.nonce}`;
       this.claims.set(key, { frameId, document: port });
       setTimeout(() => this.claims.delete(key), CLAIM_LIFETIME_MS);
+      this.claimed.resolve();
+      this.claimed = Promise.withResolvers();
     } else if (message.type === 'human-button') {
       this.humanButtons.add(tabId);
     } else if (message.type === 'mouse-moved') {
@@ -150,6 +153,17 @@ export class OverlayChannel {
     });
   }
 
+  /**
+   * Waits for the pauses of an action. macOS lets the timers of a process without a visible page come up to 80 ms late,
+   * and the worker's is one, so the page's timer counts too. The worker's own ends the wait if the page does not answer.
+   */
+  wait(tabId: number, ms: number): Promise<unknown> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      this.request(tabId, 0, { type: 'gate-wait', ms }, ms + 1_000).then(() => { clearTimeout(timer); resolve(undefined); }, () => undefined);
+    });
+  }
+
   post(tabId: number, frameId: number, message: GateRequest | ActivityUpdate | AgentPoint | DockFocus | MouseInFrame) {
     try { this.frames.get(tabId)?.get(frameId)?.postMessage(message); } catch { /* the frame is going away */ }
   }
@@ -168,7 +182,7 @@ export class OverlayChannel {
     while (!this.claims.has(key)) {
       signal?.throwIfAborted();
       if (performance.now() >= end) return undefined;
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await Promise.race([this.claimed.promise, new Promise((resolve) => setTimeout(resolve, 10))]);
     }
     const frame = this.claims.get(key);
     this.claims.delete(key);

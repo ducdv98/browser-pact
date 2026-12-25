@@ -6,6 +6,16 @@ export const MIN_PERMIT_LEFT_MS = 100;
 export const PERMIT_REASK_MS = 400;
 export const PERMIT_ASK_TOTAL_MS = 3_000;
 
+/** The queue ends an input 3 s after its deadline, and any command after 300 s. */
+const MAX_INPUT_DEADLINE_MS = 297_000;
+
+/**
+ * The deadline of an input grows with what it has to do. It is there for a page or browser that hangs, so it leaves
+ * a slow computer several times what a step takes on a fast one (15 to 20 ms, with the pause before each key).
+ */
+export const inputDeadlineMs = (steps: number, textLength = 0) =>
+  Math.min(MAX_INPUT_DEADLINE_MS, 10_000 + steps * 100 + textLength * 40);
+
 export interface InputDeadline {
   readonly expired: boolean;
   remainingMs(): number;

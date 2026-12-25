@@ -1,5 +1,5 @@
 import type { z } from 'zod';
-import { isInputPaused } from '../shared/input-deadline.ts';
+import { inputDeadlineMs, isInputPaused } from '../shared/input-deadline.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 import type { InputDocument, InputStep, JsonObject } from '../shared/protocol.ts';
 import type { BrokerClient } from './broker-client.ts';
@@ -439,7 +439,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     };
     const send = async (aimed: boolean) => {
       if (!steps.length) return;
-      await engine.inputBatch(args.tabId, steps, { label: labelFor(args.label, 'Typing'), deadlineMs: 10_000 + args.text.length * 40, documents: [page, focusTarget?.document], aimed, typing })
+      await engine.inputBatch(args.tabId, steps, { label: labelFor(args.label, 'Typing'), deadlineMs: inputDeadlineMs(steps.length, args.text.length), documents: [page, focusTarget?.document], aimed, typing })
         .catch((error) => {
           if (!focusTarget || !(error instanceof ProtocolFailure) || error.code !== 'PAGE_NAVIGATED') throw error;
           fail('PAGE_NAVIGATED', `The page navigated after the click on ${focusTarget.desc}, so nothing was typed. Take a browser_snapshot to see the page as it is now.`);
@@ -469,7 +469,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       try { steps.push(...chordSteps(args.keys, process.platform)); } catch (error) { fail('BAD_REQUEST', (error as Error).message); }
     }
     await aim(state, () => look.done, () =>
-      engine.inputBatch(args.tabId, steps, { label: 'Pressing keys', deadlineMs: 10_000 + steps.length * 20, documents: [page], aimed: true }), look);
+      engine.inputBatch(args.tabId, steps, { label: 'Pressing keys', deadlineMs: inputDeadlineMs(steps.length), documents: [page], aimed: true }), look);
     return { pressed: args.keys, repeat: args.repeat };
   }, true));
 

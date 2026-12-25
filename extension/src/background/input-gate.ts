@@ -269,7 +269,7 @@ export class InputGate {
     let dockChanged = Promise.withResolvers<void>();
     let followed = 0;
     let gapAt = performance.now() - FOLLOW_REST_MS;
-    const pause = () => new Promise((resolve) => setTimeout(resolve, MOUSE_EVENT_MS));
+    const pause = () => this.channel.wait(tabId, MOUSE_EVENT_MS);
     /**
      * Keeps a gap open while the Person's mouse moves. It could reach the Dock and stop before the next gap. A step can
      * take longer than a mouse that rests, so one that has moved since the gap before counts as moving too.
@@ -398,7 +398,7 @@ export class InputGate {
           } else { progress.total -= 1; continue; }
         }
         // A step that starts again after the Person's click has had its delay.
-        if (step.delayMs && delayed !== index) await interruptible(new Promise((resolve) => setTimeout(resolve, Math.min(step.delayMs!, Math.max(0, deadline.remainingMs())))), signal);
+        if (step.delayMs && delayed !== index) await interruptible(this.channel.wait(tabId, Math.min(step.delayMs, Math.max(0, deadline.remainingMs()))), signal);
         delayed = index;
         await waitForDock(step);
         if (deadline.expired) break;
@@ -582,7 +582,7 @@ export class InputGate {
         if (unreported && isRelease(step) && step.params.button === 'left' && !step.drag && this.channel.takeHumanButton(tabId)) {
           throw this.unconfirmed('the click could not be confirmed');
         }
-        if (step.drag === 'pointer') await new Promise((resolve) => setTimeout(resolve, 15));
+        if (step.drag === 'pointer') await this.channel.wait(tabId, 15);
         if (step.focus?.mark) await this.noteFocus(tab, args.typing, ask, deadline, signal);
         if (step.params.type === 'keyUp') keysHeld.delete(step.params.code ?? step.params.key);
         progress.confirmed += 1;

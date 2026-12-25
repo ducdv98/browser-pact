@@ -1,0 +1,88 @@
+/** What the tests of the Dock share: a Person's mouse on it while the Agent acts. */
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { toolResult, waitFor } from './g1-tools.ts';
+import { openPage } from './g2-tools.ts';
+import { extensionWorker, focusWindow } from './g3-tools.ts';
+import type { Harness } from './g3-tools.ts';
+import { withHarness } from './harness.ts';
+import { dockOn } from './person.ts';
+
+export const text = 'abcdefghijklmnopqrstuvwxyz'.repeat(3);
+/** For the tests that click many times. Typing it takes about 2 s, and a click about 0.5 s. */
+export const shortText = text.slice(0, 52);
+export const away = { x: 300, y: 200 };
+
+let pages = 0;
+
+export async function openDockPage(harness: Harness, path = 'input.html') {
+  const opened = await openPage(harness, `Dock click ${++pages}`, `${harness.urls.main}/${path}`);
+  await focusWindow(harness, opened.windowId);
+  const dock = dockOn(opened.page);
+  const point = async (label: string) => dock.center(await dock.button(label));
+  await dock.button('Take over');
+  return { ...opened, dock, point, control: async () => (await opened.readSpace())?.control };
+}
+
+type Opened = Awaited<ReturnType<typeof openDockPage>>;
+
+export const slowly = (value = text) => ({ target: '#editor', text: value, slowly: true, clear: true });
+export const typed = ({ page }: Opened) => page.evaluate<number>('observed.keys.length');
+export const typing = (opened: Opened) => waitFor(() => typed(opened), (count) => count > 6, 'The Agent should be typing');
+export const editor = ({ page }: Opened) => page.evaluate<string>("document.querySelector('#editor').value");
+
+/** The click has come in the middle of the text: a Dock is easy to click when the Agent has finished. */
+export async function pausedWhileTyping(opened: Opened, value: string, message: string) {
+  await waitFor(opened.control, (control) => control === 'AGENT_PAUSED', message);
+  assert.ok(await typed(opened) < value.length * 2, `${message}: the Agent should still have keys to type`);
+}
+
+/** The Person's Resume lets the Agent finish what it was typing. */
+export async function finishes(opened: Opened, action: Promise<unknown>, value: string) {
+  await opened.page.clickOnce(await opened.point('Resume'));
+  assert.equal(toolResult<{ value: string }>(await action).value, value);
+  assert.equal(await opened.control(), 'AGENT_CONTROL');
+}
+
+/** Repeats one tool until the Person's control ends it. */
+export function keepDoing({ call }: Opened, tool: string, args: (round: number) => Record<string, unknown>) {
+  let stopped = false;
+  const errors: string[] = [];
+  let running = true;
+  const loop = (async () => {
+    for (let round = 0; !stopped && round < 200; round++) {
+      const result = await call(tool, args(round));
+      if (typeof result === 'string' && /^[A-Z_]+: /.test(result)) { errors.push(result); break; }
+    }
+    running = false;
+  })();
+  return { errors, get running() { return running; }, async stop() { stopped = true; await loop; } };
+}
+
+/** Counts how often the worker closes Chrome's native gate. It stays open while a Person's mouse is on the Dock. */
+export async function countClosings(harness: Harness) {
+  const worker = await extensionWorker(harness);
+  await worker.evaluate(`{
+    globalThis.closings = 0;
+    const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+    chrome.debugger.sendCommand = (target, method, params) => {
+      if (method === 'Input.setIgnoreInputEvents' && params.ignore) globalThis.closings++;
+      return send(target, method, params);
+    };
+  }`);
+  return () => worker.evaluate<number>('{ const count = closings; closings = 0; count; }');
+}
+
+/** Tests that need nothing of a new browser share one. Each opens a page of its own. */
+export function testsInOneBrowser(name: string, tests: readonly (readonly [name: string, run: (harness: Harness) => Promise<void>])[]) {
+  test(name, (t) => withHarness({}, async (harness) => {
+    let failure: unknown;
+    for (const [title, run] of tests) {
+      await t.test(title, async () => {
+        try { await run(harness); } catch (error) { failure ??= error; throw error; }
+      });
+    }
+    // The harness keeps its logs only when it hears of a failure.
+    if (failure) throw failure;
+  }));
+}

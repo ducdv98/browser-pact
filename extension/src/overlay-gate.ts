@@ -477,6 +477,7 @@ export function createGate(options: {
       case 'gate-lapse': if (permit) permit.until = Math.min(permit.until, performance.now()); break;
       case 'gate-reset': seenSinceArm = 0; options.reply(message.id); break;
       case 'gate-seen': options.reply(message.id, { seenSinceArm, lateOverlay }); break;
+      case 'gate-wait': setTimeout(() => options.reply(message.id), message.ms); break;
       case 'gate-mark': {
         marked = findFocusedElement(document);
         options.reply(message.id, { marked: !!marked });
