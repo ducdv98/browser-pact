@@ -53,15 +53,22 @@ for (const inFrame of [false, true]) {
 
 test('while the browser asks whether a link may open another program, each click tells the Agent to hand off', async () => {
   await withHarness({}, async (harness) => {
-    const { page, action, call } = await openPage(harness, 'Phone link', `${harness.urls.main}/results.html`);
+    const { page, action, call, reply } = await openPage(harness, 'Phone link', `${harness.urls.main}/results.html`);
     await page.evaluate(`void document.querySelector('main').insertAdjacentHTML('afterbegin', '<a id="phone" href="tel:123">Call us</a> ')`);
     const { clicked } = await action<{ clicked: string }>('click', { target: '#phone' });
     assert.match(clicked, /Call us/);
+    // The question opens a moment after the click. Clicks before that still arrive, and are told as such.
+    let arrived = 0;
+    await waitFor(async () => {
+      const { isError } = await reply('click', { target: '#noop' });
+      if (!isError) arrived += 1;
+      return isError;
+    }, Boolean, 'The browser should ask');
     // The shield changes under the resting pointer. The page hears of that, which is no sign that a press arrived.
     for (let count = 0; count < 12; count += 1) {
       assert.match(expectToolError(await call('click', { target: '#noop' }), 'INPUT_BLOCKED'), /hand off/i);
     }
-    assert.equal(await page.evaluate('counted'), 0);
+    assert.equal(await page.evaluate('counted'), arrived);
   });
 });
 

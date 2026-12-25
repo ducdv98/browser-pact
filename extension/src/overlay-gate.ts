@@ -259,9 +259,14 @@ export function createGate(options: {
     return false;
   }
 
+  /** Notes that input arrived. Without any, Chrome dropped it, most likely because of a dialog. */
+  function noteSeen(event: Event) {
+    if (!HOVER_TYPES.has(event.type)) seenSinceArm += 1;
+  }
+
   /** Called for every trusted input event the shield sees. Returns true when the event is admitted. */
   function admits(event: Event): boolean {
-    if (!HOVER_TYPES.has(event.type)) seenSinceArm += 1;
+    noteSeen(event);
     if (DRAG_TYPES.has(event.type) && event instanceof DragEvent) {
       if (event.type === 'dragstart') dragPress = undefined;
       const marked = dragSecret !== undefined && Array.from(event.dataTransfer?.types ?? []).includes(DRAG_MARK);
@@ -510,7 +515,7 @@ export function createGate(options: {
 
   return {
     setAgentPoint(point: AgentPoint) { agentPoint = point; },
-    admits, handle, isAgentInput, atAgentPlace, notePerson,
+    admits, handle, isAgentInput, atAgentPlace, notePerson, noteSeen,
     get armed() { return armed; },
     get touching() { return permit?.kind === 'touch'; },
     lateOverlay,

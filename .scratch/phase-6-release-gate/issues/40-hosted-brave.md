@@ -45,3 +45,8 @@ Locally on 5a4bedf: 742 unit tests without `check-g0`, and `results` 19 of 19. O
 
 - **A call in the moment before Chrome tells of a kept page is still refused with `PAGE_NAVIGATED`.** Alternative: ask Chrome for the page's document at the start of each action, which costs each action a round trip. The refusal sends nothing and says what to do. Undo: refresh `topDocument` in `act` (`mcp/phase-two-tools.ts`).
 - **The Brave test profile allows `mailto:` for the test site.** Alternative: expect the question in Brave; the new `tel:` test covers that in both browsers. Undo: take `protocol_handler` out of `tests/e2e/harness.ts`.
+
+## After the first full hosted run (51713531061, 2026-12-25)
+
+- **Product, a side effect of the fix for clicks behind a dialog:** a press of the Agent that lands on the Dock, because the Dock moved, was reported as `INPUT_BLOCKED` with a dialog as the reason. The Dock refuses such a press before the gate counts it. It now counts as arrived, so the answer is `INPUT_INTERRUPTED` again. `human-input-race` shows it; that file was not among the ones run for this ticket.
+- **Test:** the browser's question about the phone link opens a moment after the click, so on openbox the next click could still arrive. The test now waits for the question, and checks that exactly the clicks reported as done reached the page. After that, all twelve clicks must be refused, as before.

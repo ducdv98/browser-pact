@@ -155,6 +155,8 @@ function filterInput(event: Event) {
     send({ type: 'human-key' });
   }
   if (overDock && (agentInput || (gate.armed && keyInput))) {
+    // The Dock refuses it, but it did arrive.
+    gate.noteSeen(event);
     event.stopImmediatePropagation();
     if (event.type !== 'pointerdown') event.preventDefault();
     return;
