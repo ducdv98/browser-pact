@@ -253,8 +253,9 @@ test('an action that ends right after its native drop does not leave the button 
     await waitFor(() => page.evaluate('drags'), (drags) => Array.isArray(drags) && drags.length === 1, 'The card should drop');
     // The page's :active cannot show this: Chrome clears it at the end of a drag, and may or may not set it again.
     await waitFor(() => worker.evaluate<string[]>('sent'), (sent) => sent.at(-1) === 'drop', 'The button should still be held after the drop');
+    // The action may last 4.5 s, and its cleanup waits up to 2.6 s for the lost answers before it lets go.
     await waitFor(() => worker.evaluate<string[]>('sent'), (sent) => sent.at(-1) === 'mouseReleased',
-      'The button should be released');
+      'The button should be released', 10_000);
     assert.equal(await page.evaluate("document.querySelector('#native').matches(':active')"), false);
   });
 });

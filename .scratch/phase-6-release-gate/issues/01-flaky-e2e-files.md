@@ -39,6 +39,9 @@ Run 51071981253 (14) was not clean: the new Dock click test in `take-over` neede
   - `emulation` on x64 Linux needed a retry. **Product defect, fixed with a test:** `browser_emulate` with `reset`, refused with `USER_IN_CONTROL` just after Take over, had already made the engine forget the emulation, so Give back restored nothing. A refused `browser_intercept` was even told as done. A change now counts only when Chrome took it, and changes run one after the other (`tests/unit/emulation.test.ts`).
   - `human-input-race` on macOS needed a retry: a press meant for the moved Dock reached the page. **Test:** in 16 of 104 rounds on macOS (51768485499) the Dock had not moved yet when the test noted its place, so the press went below the page's smaller view. The test now waits for the Dock.
   - `dock-click-pointer` on macOS Brave needed a retry. **Test:** it waited 2 s for the answer to a native drag that may take 8 s. This one test now waits 11.5 s; the product's limit is the same.
+- 51785889259, 51790404993 and 51797977664 on 0f222df: the first was not clean, the second was clean (31 of 31), and in the third all tests passed but one macOS type check got no machine, so it was stopped when the count had to start again. Two causes, both in tests:
+  - `emulation` failed on Wayland. A new window there can be 1260 x 734 for a moment before it is 1280 x 757 (6 of 55 local rounds), and the test noted the first size as the normal one. It now waits until the size stays.
+  - `input-deadline` on macOS needed a retry: the held button is let go 4.6 to 5.0 s after the drop on a busy local machine, and the test waited 5 s. The action and its cleanup may take 7.1 s; this one wait is now 10 s. The product's limits are the same.
 
 **Also seen:**
 

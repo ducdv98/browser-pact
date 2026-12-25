@@ -1,10 +1,23 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { expectToolError, waitFor } from './g1-tools.ts';
 import { openPage } from './g2-tools.ts';
 import { extensionWorker, focusWindow, openOverview } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 import { dockOn } from './person.ts';
+
+/** Reads the page as the Person has it. A new Wayland window is a little smaller at first, so wait until its size stays. */
+async function readSettled<T>(read: () => Promise<T>) {
+  let value = await read();
+  for (let since = performance.now(); performance.now() - since < 1_000;) {
+    await delay(50);
+    const next = await read();
+    if (JSON.stringify(next) !== JSON.stringify(value)) since = performance.now();
+    value = next;
+  }
+  return value;
+}
 
 test('device emulation is lifted on Take over, reapplied on Give back, and cleared by reset', async () => {
   await withHarness({}, async (harness) => {
@@ -16,7 +29,7 @@ test('device emulation is lifted on Take over, reapplied on Give back, and clear
       touch: navigator.maxTouchPoints, dark: matchMedia('(prefers-color-scheme: dark)').matches,
       online: navigator.onLine,
     })`);
-    const normal = await read();
+    const normal = await readSettled(read);
     await action('emulate', { device: 'iPhone 15', colorScheme: 'dark', offline: true });
     const phone = await read();
     assert.deepEqual([phone.width, phone.height, phone.dpr, phone.dark, phone.online], [393, 852, 3, true, false]);
@@ -46,7 +59,7 @@ test('a capture in flight does not keep device emulation from the Agent or leave
   await withHarness({}, async (harness) => {
     const { page, action, call, readSpace, spaceId } = await openPage(harness, 'Emulation and capture', `${harness.urls.main}/waits.html`);
     const read = () => page.evaluate<[number, number, number, string]>('[innerWidth, innerHeight, devicePixelRatio, navigator.userAgent]');
-    const normal = await read();
+    const normal = await readSettled(read);
     await action('emulate', { device: 'iPhone 15' });
     const phone = await read();
     assert.deepEqual(phone.slice(0, 3), [393, 852, 3]);

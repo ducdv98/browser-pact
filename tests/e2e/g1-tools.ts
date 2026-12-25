@@ -31,8 +31,8 @@ export async function createSpace(harness: Harness, agent: number, name: string,
   return space;
 }
 
-export async function waitFor<T>(read: () => Promise<T>, matches: (value: T) => boolean, description: string) {
-  const deadline = performance.now() + 5_000;
+export async function waitFor<T>(read: () => Promise<T>, matches: (value: T) => boolean, description: string, limitMs = 5_000) {
+  const deadline = performance.now() + limitMs;
   let value = await read();
   while (!matches(value)) {
     assert.ok(performance.now() < deadline, `${description}. Last observed value: ${JSON.stringify(value)}`);
