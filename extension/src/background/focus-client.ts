@@ -14,6 +14,11 @@ const FIRST_MOVE_MS = 150;
 // How long to try to give the focus back; a press never gets more either.
 const GIVE_BACK_MS = 1_000;
 const POLL_MS = 5;
+// The same where Chrome needs a key of the Person for it, and the longest wait between two requests then.
+const GIVE_BACK_AFTER_KEY_MS = 10_000;
+const KEY_POLL_MS = 250;
+// A window that comes to the front under a resting mouse reports that mouse.
+const RAISED_MS = 500;
 // How long a window may take to get the focus for a drag, and the pointer events that follow to arrive.
 const FOCUS_MS = 400;
 const SETTLE_MS = 100;
@@ -47,7 +52,7 @@ const focusedWindow = async () => (await chrome.windows.getAll().catch(() => [])
 
 // The extension's side of the focus guard: asks the Broker for a quiet lease before a Space window
 // opens in the background, and gives the Person's window the focus back after a press took it.
-export function createFocusClient() {
+export function createFocusClient(chromeVersion = Number(/Chrome\/(\d+)/.exec(navigator.userAgent)?.[1] ?? Infinity)) {
   let send: Send | undefined;
   let guard = false;
   let display: 'x11' | 'wayland' | 'other' = 'other';
@@ -55,6 +60,14 @@ export function createFocusClient() {
   let nextId = 0;
   const waiting = new Map<number, (ok: boolean) => void>();
   let loan: Loan | undefined;
+  /**
+   * Before version 161, Chrome on Wayland proves a request for the focus with the last real key or click, and mutter
+   * takes only one in the window that has the focus. Chrome does not always pass such a key on to the page, so the
+   * extension also asks without having seen one.
+   */
+  const needsKey = () => display === 'wayland' && chromeVersion < 161;
+  /** A loan that could not be given back in time. A key of the Person can still do it. */
+  let refused: Loan | undefined;
   /** How long the focus took to move at each of the last presses; 0 if it stayed. */
   let moves = [FIRST_MOVE_MS];
 
@@ -66,6 +79,20 @@ export function createFocusClient() {
     if (from.away) return from.away;
     const since = performance.now();
     return from.away = { since, after: since - (from.presses.shift()?.answered ?? since), ask: since };
+  }
+
+  function setRefused(lent?: Loan) {
+    if (refused === lent) return;
+    refused = lent;
+    if (lent) chrome.windows.onFocusChanged.addListener(focusChanged);
+    else chrome.windows.onFocusChanged.removeListener(focusChanged);
+  }
+
+  /** Chrome can report a window that did not get the focus, so this looks for itself. */
+  async function focusChanged() {
+    const lent = refused;
+    const focused = await focusedWindow();
+    if (lent && refused === lent && (focused === undefined || !lent.from.has(focused))) setRefused();
   }
 
   async function giveBack(mine: Loan) {
@@ -83,7 +110,8 @@ export function createFocusClient() {
       nowhere = focused === undefined ? nowhere + 1 : 0;
       if (nowhere > 1) break;
       if (focused === mine.to) {
-        if (mine.away) moved(Math.max(mine.away.after, performance.now() - mine.away.since));
+        // The time until a key came says nothing about the window manager.
+        if (mine.away) moved(needsKey() ? mine.away.after : Math.max(mine.away.after, performance.now() - mine.away.since));
         mine.away = undefined;
       } else if (focused !== undefined) {
         // Another window, or a Space that the Person has taken over: they moved the focus themselves.
@@ -94,7 +122,7 @@ export function createFocusClient() {
         // and undo one of the Person, so the longer it takes, the longer the waits.
         if (performance.now() >= away.ask) {
           await chrome.windows.update(mine.to, { focused: true }).catch(() => undefined);
-          away.ask = performance.now() + (performance.now() - away.since) / 8;
+          away.ask = performance.now() + Math.min(KEY_POLL_MS, (performance.now() - away.since) / 8);
         }
       }
       const now = performance.now();
@@ -103,7 +131,11 @@ export function createFocusClient() {
         if (answered <= last) moved(0);
         return answered > last;
       });
-      if (mine.away ? mine.away.since + GIVE_BACK_MS < now : !mine.presses.length) break;
+      if (mine.away && mine.away.since + (needsKey() ? GIVE_BACK_AFTER_KEY_MS : GIVE_BACK_MS) < now) {
+        setRefused(mine);
+        break;
+      }
+      if (!mine.away && !mine.presses.length) break;
       await sleep(POLL_MS);
     }
     if (loan === mine) loan = undefined;
@@ -165,7 +197,9 @@ export function createFocusClient() {
         loan.presses.push({ sending });
       } else {
         loan = undefined;
-        if (focused !== undefined && focused !== windowId) {
+        // This press can only move a focus that is still to be given back to one more Space.
+        if (refused && focused !== undefined && refused.from.has(focused)) refused.from.set(windowId, { agentControls, drags });
+        else if (focused !== undefined && focused !== windowId) {
           loan = { to: focused, from: new Map([[windowId, { agentControls, drags }]]), presses: [{ sending }] };
           void giveBack(loan);
         }
@@ -177,9 +211,36 @@ export function createFocusClient() {
       while (await focusedWindow() !== windowId && performance.now() < started + FOCUS_MS) await sleep(10);
       await sleep(SETTLE_MS);
     },
+    /**
+     * The Person typed in a Space window that the Agent has. If a press brought them there, that key lets Chrome give
+     * the focus back.
+     */
+    keyTyped(windowId: number) {
+      const lent = loan?.away ? loan : refused;
+      if (!lent?.from.get(windowId)?.agentControls()) return;
+      // Chrome asks on its own then, and how long that takes is measured.
+      if (lent === loan && !needsKey()) return;
+      const now = performance.now();
+      lent.away = { since: now, after: lent.away?.after ?? 0, ask: now };
+      if (lent === loan) return;
+      setRefused();
+      lent.presses = [];
+      loan = lent;
+      void giveBack(lent);
+    },
+    /**
+     * The Person's mouse moved in a Space window. They may click there, and Chrome could take that for a reason to leave
+     * the window again. So only a key asks from now on.
+     */
+    mouseMoved(windowId: number) {
+      if (!needsKey() || !loan?.away || !loan.from.has(windowId) || performance.now() - loan.away.since < RAISED_MS) return;
+      setRefused(loan);
+      loan = undefined;
+    },
     /** For a Space window that is meant to get the focus. */
     letFocusMove() {
       loan = undefined;
+      setRefused();
     },
   };
 }

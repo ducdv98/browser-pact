@@ -234,11 +234,11 @@ test('only the extension link can ask the Broker for a quiet lease', async (t) =
 const answered = () => false;
 
 /** The extension's side, with a Broker that answers as the test says and windows whose focus the test moves. */
-async function client(t: TestContext, display: 'x11' | 'wayland' | 'other' = 'wayland') {
+async function client(t: TestContext, display: 'x11' | 'wayland' | 'other' = 'wayland', chromeVersion?: number) {
   const { createFocusClient } = await import('../../extension/src/background/focus-client.ts');
   const originalChrome = globalThis.chrome;
   t.after(() => { globalThis.chrome = originalChrome; });
-  const desktop = { focused: undefined as number | undefined, refusals: 0, asked: [] as number[] };
+  const desktop = { focused: undefined as number | undefined, refusals: 0, asked: [] as number[], listeners: new Set<() => void>() };
   globalThis.chrome = { windows: {
     getAll: async () => [1, 2, 3, 4].map((id) => ({ id, focused: id === desktop.focused })),
     update: async (id: number) => {
@@ -247,9 +247,12 @@ async function client(t: TestContext, display: 'x11' | 'wayland' | 'other' = 'wa
       else desktop.focused = id;
       return {};
     },
+    onFocusChanged: {
+      addListener: (listener: () => void) => desktop.listeners.add(listener), removeListener: (listener: () => void) => desktop.listeners.delete(listener),
+    },
   } } as never;
   const asked: number[] = [];
-  const focus = createFocusClient();
+  const focus = createFocusClient(chromeVersion);
   t.after(() => focus.letFocusMove());
   focus.configure({ focusGuard: true, display }, (message) => {
     if (message.t === 'quiet') asked.push(message.id);
@@ -278,6 +281,78 @@ test('a press that takes the focus gives it back, also when the compositor refus
   desktop.focused = OTHER_SPACE;
   await pause(200);
   assert.equal(desktop.focused, PERSON);
+});
+
+test('a focus that Chrome could not give back returns with the first key of the Person, unless they moved it since', async (t) => {
+  const { focus, desktop } = await client(t);
+  const refused = async (agentControls = () => true) => {
+    desktop.focused = PERSON;
+    await focus.keepFocusThroughPress(SPACE, agentControls, answered);
+    desktop.refusals = Infinity;
+    desktop.focused = SPACE;
+    await pause(1_200);
+    desktop.asked.length = 0;
+    // Before Chrome 161 on Wayland it takes a real key in the window that has the focus.
+    desktop.refusals = 0;
+  };
+  const key = async (windowId: number) => {
+    focus.keyTyped(windowId);
+    await pause(30);
+    return desktop.focused;
+  };
+  await refused();
+  await focus.keepFocusThroughPress(SPACE, () => true, answered);
+  await pause(30);
+  assert.deepEqual([desktop.focused, desktop.asked], [SPACE, []], 'No press asks again');
+  assert.equal(await key(OTHER_SPACE), SPACE);
+  assert.equal(await key(SPACE), PERSON);
+  desktop.focused = SPACE;
+  assert.equal(await key(SPACE), SPACE, 'It went back once. Now it was the Person');
+
+  await refused();
+  await focus.keepFocusThroughPress(OTHER_SPACE, () => true, answered);
+  desktop.focused = OTHER_SPACE;
+  assert.equal(await key(OTHER_SPACE), PERSON, 'The Space of another Agent took it over');
+
+  await refused();
+  for (const place of [PERSON, SPACE]) {
+    desktop.focused = place;
+    for (const changed of desktop.listeners) changed();
+    await pause(5);
+  }
+  assert.equal(await key(SPACE), SPACE, 'The Person came back to the Space');
+
+  let agentControls = true;
+  await refused(() => agentControls);
+  agentControls = false;
+  assert.equal(await key(SPACE), SPACE, 'The Person has taken over');
+
+  await refused();
+  focus.letFocusMove();
+  assert.equal(await key(SPACE), SPACE, 'A tool or the Overview moved it');
+  assert.equal(desktop.listeners.size, 0);
+});
+
+test('Chrome before 161 on Wayland gets more time to give the focus back, until the mouse of the Person moves', async (t) => {
+  for (const [display, version, mouse, back] of [
+    ['wayland', 160, false, true], ['wayland', 160, true, false], ['wayland', 161, false, false], ['x11', 160, false, false],
+  ] as const) {
+    const { focus, desktop } = await client(t, display, version);
+    desktop.focused = PERSON;
+    await focus.keepFocusThroughPress(SPACE, () => true, answered);
+    desktop.refusals = Infinity;
+    desktop.focused = SPACE;
+    await pause(30);
+    focus.mouseMoved(SPACE); // The window came to the front under a mouse that rests.
+    await pause(1_200);
+    if (mouse) focus.mouseMoved(SPACE);
+    desktop.refusals = 0;
+    await pause(300);
+    assert.equal(desktop.focused, back ? PERSON : SPACE, `${display} ${version}, mouse ${mouse}`);
+    focus.keyTyped(SPACE);
+    await pause(30);
+    assert.equal(desktop.focused, PERSON);
+  }
 });
 
 test('windows still open quietly after the compositor refused to give the focus back', async (t) => {

@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, watch } from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -76,6 +76,16 @@ function follow(child: ChildProcess) {
   };
 }
 
+/** Waits for the end of something. What hangs fails its test: a wait without a limit would keep the whole file running. */
+async function ended(end: Promise<unknown>, name: string, output: { shown: string }) {
+  const limit = new AbortController();
+  try {
+    await Promise.race([end, delay(40_000, undefined, { signal: limit.signal }).then(() => assert.fail(`${name} did not end. It showed:\n${output.shown}`))]);
+  } finally {
+    limit.abort();
+  }
+}
+
 async function processesOf(directory: string) {
   const child = spawn('ps', ['-A', '-ww', '-o', 'pid=,stat=,command='], { stdio: ['ignore', 'pipe', 'ignore'] });
   let output = '';
@@ -142,23 +152,24 @@ const driver = `
   process.exit();
 `;
 
-test('a signal while the release is built leaves no temporary files', { timeout: 60_000 }, async (t) => {
+test('a signal while the release is built leaves no temporary files', { timeout: 120_000 }, async (t) => {
   const { directory, env, snapshot } = await personalHome(t);
   const before = snapshot();
   const temporary = join(directory, 'tmp');
   await mkdir(temporary);
   const driverFile = join(directory, 'driver.mjs');
   await writeFile(driverFile, driver);
+  // The files are there for a tenth of a second only, so the test must not look for them now and then.
+  const watcher = watch(temporary);
+  t.after(() => watcher.close());
+  const building = once(watcher, 'change');
   const script = spawn(process.execPath, [driverFile, join(directory, 'evidence')], { env: { ...env, TMPDIR: temporary }, stdio: 'pipe' });
   const closed = once(script, 'close');
+  t.after(() => script.kill('SIGKILL'));
   const output = follow(script);
-  await output.until(/Building/);
-  while (!readdirSync(temporary).length) {
-    assert.equal(script.exitCode, null, output.shown);
-    await delay(1);
-  }
+  await ended(building, 'The wait for the first temporary file', output);
   script.kill('SIGTERM');
-  await closed;
+  await ended(closed, 'The script', output);
   assert.deepEqual(readdirSync(temporary), []);
   assert.doesNotMatch(output.shown, /start-claude/);
   assert.deepEqual(snapshot(), before);
@@ -189,13 +200,13 @@ for (const ending of ['answers', 'quit', 'SIGINT', 'SIGTERM', 'SIGHUP', 'SIGKILL
       if (ending === 'answers') script.stdin.write('y\ny\ny\n');
       else if (ending === 'quit') script.stdin.write('y\nq\n');
       else script.kill(ending);
-      await closed;
+      await ended(closed, 'The script', output);
       if (ending === 'SIGKILL') {
         // Nothing can end the session then, except the Person. Chrome and the Broker end by themselves.
         claude.kill();
         await waitFor(() => processesOf(folder), (left) => left.length === 0, 'Chrome and the Broker should end');
       }
-      await claudeEnded;
+      await ended(claudeEnded, 'The session', session);
 
       assert.deepEqual(snapshot(), before, output.shown);
       assert.deepEqual(await processesOf(folder), [], output.shown);

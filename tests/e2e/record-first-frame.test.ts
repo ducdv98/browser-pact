@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { waitFor } from './g1-tools.ts';
 import { openG4Page, overlayVisible, stateFolder, timeline } from './g4-tools.ts';
 import type { G4Page } from './g4-tools.ts';
+import { focusWindow } from './g3-tools.ts';
 import type { Harness } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 
@@ -116,6 +117,8 @@ test('the Dock stays away while the mouse rests on a page that changes under it,
         assert.equal(await overlayVisible(page, 'dock'), false, `The Dock should stay hidden: ${context}`);
       }
     };
+    // A new window behind another gets its last size late. The page then lies elsewhere on the screen, and so does this mouse.
+    await focusWindow(harness, tab.windowId);
     await move(mouse.x);
     await tab.record.start();
     await staysAway('after the start');
