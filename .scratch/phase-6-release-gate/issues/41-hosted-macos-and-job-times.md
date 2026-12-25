@@ -14,7 +14,7 @@
 - [x] `dock-click` took 350 s on Linux, and 512 s and 745 s on macOS. The same checks as often as now, in less time: no waiting that proves nothing, and files that can go to different machines
 - [ ] No job of a full run takes more than 13 minutes, retries aside. Durations: `ci.yml` (parts per platform) and `LONG_FILES` in `scripts/e2e-shard.mjs`. At most five macOS jobs run at a time
 - [x] A product defect has a test that fails without its fix; no test is skipped or loosened
-- [ ] The files above pass five times in a row on their hosted platform
+- [x] The files above pass five times in a row on their hosted platform
 
 ## Measured
 
@@ -57,9 +57,11 @@ On 830a9d0; later commits change only this ticket. Here: 746 unit tests without 
 | `acceptance`, `agent-benchmark` | 51679280421 | 51679280421 |
 | `dock-click` | 51691998911 | 51679325001 |
 | `dock-click-pointer` | 51692041317 | 51692041317 |
-| `dock-mouse` | PENDING | 51694843308 |
+| `dock-mouse` | 51699037584 | 51694843308 |
 
-Not run: the other end-to-end files with the changed pauses and deadline, `check-g0`, and the new workflow as a whole. The open box about job times needs a full hosted run.
+Also passed here once, because they use the changed pauses: `human-input-race`, `iframes`, `input-deadline`, `written-page`, `pause`, `take-over`, `navigate-input`, `input-blocked`, `results`, `kept-page`, `dock-persistence`, `record`.
+
+Not run: the remaining end-to-end files, `check-g0`, and the new workflow as a whole. The open box about job times needs a full hosted run.
 
 ## Decisions for the owner to review
 
