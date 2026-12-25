@@ -664,7 +664,8 @@ export class Engine {
     }
     if (options.byValue === false) {
       // Processes number their objects alike, so in another session this one would be some other object.
-      if (options.frameId && reply.frameSession !== (options.sessionId ?? null)) {
+      // An extension from before this answer had `frameSession` does not say where the frame is.
+      if (reply.frameSession !== undefined && reply.frameSession !== (options.sessionId ?? null)) {
         fail('CDP_ERROR', 'Cannot find context: the frame moved to another process.');
       }
       return reply.result as T;
@@ -717,7 +718,7 @@ export class Engine {
       const frame = node.frame;
       // A frame that has just moved to another process can still be in the list of the page's own.
       const before = out.findIndex(({ frameId }) => frameId === frame.id);
-      if (before >= 0) out.splice(before, 1);
+      if (before > 0) out.splice(before, 1);
       out.push({
         frameId: frame.id, loaderId: frame.loaderId, parentId: parentId ?? frame.parentId, url: frame.url, name: frame.name,
         origin: frame.securityOrigin ?? new URL(frame.url, 'about:blank').origin, sessionId, sessionRoot: root,

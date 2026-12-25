@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
+import type { BrokerClient } from '../../mcp/broker-client.ts';
+import { Engine } from '../../mcp/engine.ts';
 // @ts-ignore Selector error construction is added by a later ticket.
 import { ambiguousTarget, coveredTarget, removedTarget, staleRef, unsupportedSelector } from '../../mcp/selector-errors.ts';
 
@@ -41,4 +44,22 @@ test('gives a supported-target hint for unsupported syntax', () => {
     assert.equal(error.code, 'BAD_REQUEST', selector);
     assert.match(error.message, /text=|xpath=|css=|browser_snapshot/, selector);
   }
+});
+
+test('an object found in a frame is used only in the process that the frame was listed in', async () => {
+  const search = (frameSession: string | null | undefined, sessionId?: string) => {
+    const broker = Object.assign(new EventEmitter(), {
+      request: async () => ({ result: { objectId: '0.1.1' }, ...(frameSession === undefined ? {} : { frameSession }) }),
+    });
+    return new Engine(broker as unknown as BrokerClient).evaluate(1, 'find()', { frameId: 'frame', sessionId, byValue: false });
+  };
+  const found = { objectId: '0.1.1' };
+  assert.deepEqual(await search(null), found);
+  assert.deepEqual(await search('child', 'child'), found);
+  for (const [now, listed] of [['child', undefined], [null, 'child'], ['other', 'child']] as const) {
+    await assert.rejects(search(now, listed), { code: 'CDP_ERROR', message: /moved to another process/ });
+  }
+  // An older extension does not say which process it was.
+  assert.deepEqual(await search(undefined), found);
+  assert.deepEqual(await search(undefined, 'child'), found);
 });
