@@ -4,7 +4,7 @@
 
 **Blocked by:** 03 (Phase 2 follow-ups: permits, deadlines, routing and races)
 
-**Status:** ready-for-agent
+**Status:** resolved (one box stays open as an accepted limit, for the owner to review: a click can be lost during a native drag, or on a page that is frozen for more than about a second)
 
 **What is known:** Chrome's native gate is closed between the steps of an action, so Chrome drops the Person's mouse input before the page sees it. Measured on 3cabe02 while `browser_type` typed 208 characters with `slowly`: it took 5 to 70 clicks (0.7 to 4.9 s) until Take over worked. In hosted run 51071981253 no click got through in about 10 s, and the test in `take-over` failed once. The shortcut is not affected.
 

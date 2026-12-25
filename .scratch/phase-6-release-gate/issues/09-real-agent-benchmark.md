@@ -4,14 +4,14 @@
 
 **Blocked by:** 07 (Quiz site and scripted benchmark)
 
-**Status:** ready-for-agent
+**Status:** ready-for-human (the runner and the hosted workflow are done; a run needs the owner's API key and costs money)
 
 - [ ] Claude Code runs without interaction, with only the browser-pact MCP server and a fixed prompt
 - [x] The verdict comes from the quiz site's record, never from what the Agent says (`tests/e2e/agent-benchmark.test.ts`: an Agent that claims success after one round fails; one that reaches all 10 and says it could not is judged on its speed alone)
 - [ ] The run stops at a hard limit on time and on cost
 - [ ] The exact model ID, wall time, turns and cost are recorded as evidence
 - [ ] Wall time is judged against the 41 to 56 s target with the 20% rule
-- [x] It starts only by hand or manual dispatch, never on a pull request or nightly (no workflow starts it, and it refuses every other GitHub event: `tests/unit/agent-benchmark.test.ts`)
+- [x] It starts only by hand or manual dispatch, never on a pull request or nightly (only `agent-benchmark.yml` starts it, by hand and on `main`, and the runner refuses every other GitHub event: `tests/unit/agent-benchmark.test.ts`)
 - [x] The transcript of a failed run is kept locally and is not committed (`bench/transcripts/`, ignored by git; both test files)
 
 **Note:** Needs a model credential from the owner, and each run costs money. Use the current Sonnet model.
@@ -94,7 +94,13 @@ Not proven: that the real command accepts these flags together and starts with o
    | Low | 22, 300 new tokens each | $0.03 | $0.02 | 0.36 million, $0.04 | 2,600, $0.03 | about $0.11 |
    | High | 60, 800 new tokens each | $0.04 | $0.12 | 2.3 million, $0.23 | 18,000, $0.18 | about $0.56 |
 
-4. **A run by hand on another machine is not gate evidence.** `check:g6` accepts `benchmark-agent` only from the hosted `ubuntu24 x64` runner with the pinned Chrome. That needs a workflow with only `workflow_dispatch`, the key as a secret, and the command above. No workflow was added in this ticket. The runner already accepts that event and links the run in the evidence.
+4. **A run by hand on another machine is not gate evidence.** `check:g6` accepts `benchmark-agent` only from the hosted `ubuntu24 x64` runner with the pinned Chrome. The workflow "Agent benchmark" does that. It has never run. After the merge to `main`:
+
+   1. In the repository settings, under Environments, create `agent-benchmark`, best with yourself as required reviewer, and add the key there as the secret `ANTHROPIC_API_KEY`.
+   2. Under Actions, choose Agent benchmark, then Run workflow on `main`.
+   3. Download `benchmark-agent-evidence-1` from the run, read it, and commit the file as `evidence/benchmark-agent.json`.
+
+   The transcript is not kept there, because artifacts of a public repository are public. If the run fails, make one by hand as above and read its transcript. The workflow installs Claude Code 2.1.357, whose flags were checked.
 
 ## Comments
 

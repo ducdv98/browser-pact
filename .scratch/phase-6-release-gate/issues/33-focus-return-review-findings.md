@@ -4,7 +4,7 @@
 
 **Blocked by:** 30 (merged)
 
-**Status:** ready-for-agent (both cases are fixed for a move between two presses; a move during one can still be undone, see the first two boxes)
+**Status:** resolved (three boxes stay open as accepted limits, for the owner to review: both cases are fixed for a move between two presses, but one at the very moment of a press can still be undone)
 
 **What is known:** Found by the independent review of ticket 30, on openbox, compared with the code before it. The code is `keepFocusThroughPress` and `giveBack` in `extension/src/background/focus-client.ts`. Returning the focus after a single press works.
 

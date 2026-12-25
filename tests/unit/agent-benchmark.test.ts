@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createSpendMeter, setupProblem } from '../../bench/claude-code.ts';
@@ -21,6 +22,19 @@ test('the Agent benchmark starts only by hand or by manual dispatch', () => {
   for (const event of ['pull_request', 'pull_request_target', 'push', 'schedule', 'workflow_run']) {
     assert.match(refused(['--out', '/nowhere'], { GITHUB_EVENT_NAME: event }), /by hand or by manual dispatch/, event);
   }
+});
+
+test('only a maintainer starts the hosted run of the Agent benchmark, and only its last step but one sees the key', () => {
+  const workflow = readFileSync(new URL('../../.github/workflows/agent-benchmark.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /^on:\n  workflow_dispatch:\n\npermissions:/m);
+  assert.match(workflow, /if: github\.ref == 'refs\/heads\/main'/);
+  assert.match(workflow, /environment: agent-benchmark/);
+  assert.equal(workflow.match(/secrets\./g)?.length, 1);
+  assert.match(workflow, /secrets\.ANTHROPIC_API_KEY \}\}\n(?: +E2E_.*\n)+ +run: node bench\/agent\.ts/);
+  assert.match(workflow, /claude-code@\d+\.\d+\.\d+\n/);
+  // The transcript must not become public.
+  assert.deepEqual([...workflow.matchAll(/^ +path: (.+)$/gm)].map(([, path]) => path), ['${{ runner.temp }}/benchmark/benchmark-agent.json']);
+  for (const [, version] of workflow.matchAll(/uses: \S+@(\S+)/g)) assert.match(version, /^[0-9a-f]{40}$/);
 });
 
 test('the Agent benchmark needs a credential from the environment', () => {

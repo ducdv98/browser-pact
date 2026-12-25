@@ -4,7 +4,7 @@
 
 **Blocked by:** 16 (the script for the focus guard; its code is merged)
 
-**Status:** ready-for-agent (the focus comes back and no Agent action fails; still open: a key can be lost at a press, see the third box)
+**Status:** resolved (one box stays open as an accepted limit, for the owner to review: a key can be lost at a press, because Chrome on Linux takes the focus at each one)
 
 **What is known:** Found by tickets 11 and 16. `activateBeforePress` in `extension/src/background/focus-client.ts` asks for the focus before each press. On X11 the Agent's window came to the front. On Wayland (mutter) it took the focus when the Person had just typed in another window of the same browser, and 40 keys typed after the click were lost. macOS does not take this path. The Technical specification describes the request, but not this effect.
 

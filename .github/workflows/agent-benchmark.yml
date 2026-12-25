@@ -1,0 +1,56 @@
+name: Agent benchmark
+run-name: Agent benchmark
+
+# A real Claude Agent does the quiz, and each run costs money (limit: about $1). So nothing starts this but a maintainer,
+# and the key belongs to the environment "agent-benchmark", where a reviewer can be required.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-benchmark
+
+jobs:
+  run:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: agent-benchmark
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '>=24.15.0 <25'
+      - run: npm ci
+      - run: npm run build
+      - name: Install the browser's libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2t64 libgbm1 libgtk-3-0t64 libnss3
+      - name: Install the pinned Chrome
+        run: |
+          version=$(node --input-type=module -e 'import { PINNED_CHROME_VERSION } from "./shared/chrome-version.ts"; console.log(PINNED_CHROME_VERSION)')
+          curl -fsSL --retry 3 --max-time 120 \
+            "https://storage.googleapis.com/chrome-for-testing-public/$version/linux64/chrome-linux64.zip" --output "$RUNNER_TEMP/chrome.zip"
+          unzip -q "$RUNNER_TEMP/chrome.zip" -d "$RUNNER_TEMP"
+          echo "E2E_CHROME_BIN=$RUNNER_TEMP/chrome-linux64/chrome" >> "$GITHUB_ENV"
+      # The runner was written against the flags and messages of this version.
+      - run: npm install --global @anthropic-ai/claude-code@2.1.357
+      - name: Let the Agent do the quiz
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          E2E_HEADLESS: '1'
+          E2E_CHROME_NO_SANDBOX: '1'
+        run: node bench/agent.ts --out "$RUNNER_TEMP/benchmark"
+      # The transcript stays on the machine and goes away with it: artifacts of a public repository are public.
+      - name: Upload the evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: benchmark-agent-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/benchmark/benchmark-agent.json
+          if-no-files-found: error
