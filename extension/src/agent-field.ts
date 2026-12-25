@@ -141,6 +141,11 @@ export function createAgentField() {
   let preferWebGL = true;
   let control: Control;
   let shown = true;
+  /**
+   * Without it, the waves stand still. Chrome cannot tell a page that its window is covered, and one that never stops
+   * drawing there costs processor time, and can make Chrome on X11 stop drawing the window, so no picture of it comes.
+   */
+  let front = false;
   let ink: RGB = [70, 76, 87];
   let width = 0;
   let height = 0;
@@ -216,7 +221,7 @@ export function createAgentField() {
     trail = trail.filter(({ time: start }) => time - start < trailLag + trailDecay);
     ripples = ripples.filter(({ time: start }) => time - start < rippleDuration);
     canvas.dataset.motion = paused() ? 'paused' : reduceMotion ? 'static'
-      : trail.length || ripples.length ? 'active' : 'ambient';
+      : trail.length || ripples.length ? 'active' : front ? 'ambient' : 'still';
     renderer?.draw(grid.sample(time, trail, ripples), paused() ? [255, 180, 71] : ink);
     lastDraw = performance.now();
   }
@@ -230,7 +235,7 @@ export function createAgentField() {
         paint();
         schedule();
       });
-    } else {
+    } else if (front) {
       const elapsedMs = performance.now() - lastDraw;
       timer = window.setTimeout(() => {
         timer = undefined;
@@ -307,6 +312,11 @@ export function createAgentField() {
       } else {
         clear();
       }
+    },
+    setFront(value: boolean) {
+      if (front === value) return;
+      front = value;
+      refresh();
     },
     setVisible(value: boolean) {
       if (shown === value) return;

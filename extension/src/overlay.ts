@@ -336,6 +336,8 @@ function setState(next: DockState | null) {
   blocker.hidden = !shield;
   field?.setControl(next?.control);
   cursor?.setControl(next?.control);
+  field?.setFront(next?.front === true);
+  cursor?.setFront(next?.front === true);
   if (!next) {
     // Nothing of an interrupted burst may outlive its connection.
     gate.release();

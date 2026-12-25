@@ -1,8 +1,9 @@
 // Closed-shadow hooks: agent-edge (data-tone=red|amber|off), agent-cursor (position at its bounding box),
-// agent-label, agent-field (data-renderer=2d|webgl, data-motion=ambient|active|paused|static|cleared,
+// agent-label, agent-field (data-renderer=2d|webgl, data-motion=ambient|still|active|paused|static|cleared,
 // data-ripple-count tracks accepted presses), dock. Hidden layers may be removed.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { toolResult, waitFor } from './g1-tools.ts';
@@ -22,7 +23,7 @@ async function attribute(page: PersonPage, hook: string, key: string) {
 test('the top-frame field follows the Agent, shows presses, and respects control and reduced motion', async () => {
   await withHarness({ chromeArgs: ['--disable-webgl'] }, async (harness) => {
     const frameUrl = `${harness.urls.localhost}/frame.html`;
-    const { page, call } = await openPage(harness, 'Agent visuals',
+    const { page, call, windowId } = await openPage(harness, 'Agent visuals',
       `${harness.urls.main}/no-webgl.html?frame=${encodeURIComponent(frameUrl)}`);
     const dock = dockOn(page);
     await dock.button('Take over');
@@ -37,7 +38,6 @@ test('the top-frame field follows the Agent, shows presses, and respects control
     const tone = () => attribute(page, 'agent-edge', 'data-tone');
     const ripples = async () => Number(await attribute(page, 'agent-field', 'data-ripple-count'));
     await waitFor(tone, (value) => value === 'red', 'Driving should light the edge red');
-    await waitFor(motion, (value) => value === 'ambient', 'An idle Agent should have ambient waves');
     assert.equal(await attribute(page, 'agent-field', 'data-renderer'), '2d');
     // Brave changes some of the colours that a page reads from a canvas, never the opacity, and only that makes a dot.
     const inked = async () => {
@@ -47,7 +47,23 @@ test('the top-frame field follows the Agent, shows presses, and respects control
         return data.some((value, index) => index % 4 === 3 && value > 0);
       }`) : false;
     };
-    assert.equal(await inked(), true, 'The waves should show dots');
+    const picture = async () => {
+      const node = await overlayNode(page, 'agent-field');
+      return inspectOverlay<string>(page, node.nodeId, 'function () { return this.toDataURL(); }');
+    };
+    // The window opened behind the Person's.
+    assert.equal(await motion(), 'still');
+    assert.equal(await inked(), true, 'The dots should show');
+    const still = await picture();
+    await delay(300);
+    assert.equal(await picture(), still, 'Nothing should move where nobody may be looking');
+    toolResult(await call('hover', { target: '#target' }));
+    await waitFor(picture, (value) => value !== still, 'The trail of the cursor should show there too');
+    await waitFor(motion, (value) => value === 'still', 'The dots should come to rest after a move');
+    await focusWindow(harness, windowId);
+    await waitFor(motion, (value) => value === 'ambient', 'An idle Agent should have ambient waves in the window in front');
+    const moving = await picture();
+    await waitFor(picture, (value) => value !== moving, 'The waves should move');
 
     const child = await harness.person.connectFrame(frameUrl);
     assert.equal(await overlayHook(child, 'agent-field'), undefined);

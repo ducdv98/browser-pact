@@ -26,6 +26,7 @@ export function createAgentCursor() {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   let control: Control;
   let shown = true;
+  let front = false;
   let target: Point | undefined;
   let position: Point | undefined;
   let velocity = { x: 0, y: 0 };
@@ -44,7 +45,7 @@ export function createAgentCursor() {
     position = target;
     velocity = { x: 0, y: 0 };
     place();
-    element.classList.toggle('idle', driving() && !reduced.matches && visible());
+    element.classList.toggle('idle', driving() && front && !reduced.matches && visible());
   }
 
   function step(time: number) {
@@ -115,6 +116,12 @@ export function createAgentCursor() {
         showLabel();
       }
       sync();
+    },
+    /** The idle cursor moves only where a Person may be looking. */
+    setFront(value: boolean) {
+      if (front === value) return;
+      front = value;
+      if (frame === undefined) sync();
     },
     setVisible(value: boolean) {
       shown = value;

@@ -42,8 +42,9 @@ Everything else in Phase 6 was done without you, on the branch `phase-6-work`. E
 12. **A few tests were changed because they asked for something that is no longer right.** Each has a reason in its ticket: 23 (the number of gate changes, a held Dock button), 29 and 37 (typing goes on after a pause, the count of sent input), 33 (one unit test), 35 (the time of a picture). Look at these if you look at only one thing.
 13. **macOS: no key of the Agent reaches an open native list** (ticket 42). `browser_select` works. Alternative: refuse the click and name that tool.
 14. **Long slow texts may take up to 297 s** before the Agent hears that they hang (ticket 41). Before, they failed on slow machines.
+15. **The moving dots stand still except in the browser window that was last in front** (ticket 43). Drawing them in covered windows made Chrome on X11 stop drawing those windows, so previews and screenshots failed. The red edge, the cursor and the ripples still show everywhere. Alternative: moving everywhere, with that failure.
 
 ## Good to know
 
 - **GitHub cancels a macOS job that gets no machine within 15 minutes.** A full CI run has ten macOS jobs, so this happens often. It is no failure: choose "Re-run failed jobs".
-- **Nothing here was reviewed by Codex after 2026-12-23,** because it had no credits. A Claude reviewer who had not written the code read the changes three times; ticket 40, ticket 42 and the fixes after the third review were read by me only.
+- **Nothing here was reviewed by Codex after 2026-12-23,** because it had no credits. A Claude reviewer who had not written the code read the changes three times; tickets 40, 42 and 43 and the fixes after the third review were read by me only.

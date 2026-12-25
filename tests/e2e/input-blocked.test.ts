@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { expectToolError, toolResult, waitFor } from './g1-tools.ts';
 import { brokerError, center, keyStep, openBrokerPage, openPage } from './g2-tools.ts';
+import { focusWindow } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 
 for (const inFrame of [false, true]) {
@@ -74,7 +75,9 @@ test('while the browser asks whether a link may open another program, each click
 
 test('a click on a scrollbar is no lost click', async () => {
   await withHarness({}, async (harness) => {
-    const { page, action } = await openPage(harness, 'Scrollbars', `${harness.urls.main}/blocked-input.html`);
+    const { page, action, windowId } = await openPage(harness, 'Scrollbars', `${harness.urls.main}/blocked-input.html`);
+    // A new window behind another can get its last size late, and then the scrollbar is no longer where it was measured.
+    await focusWindow(harness, windowId);
     await page.evaluate(`void (() => {
       const style = document.createElement('style');
       style.textContent = '::-webkit-scrollbar { width: 20px; height: 20px; background: silver; } ::-webkit-scrollbar-thumb { background: gray; }'
@@ -95,7 +98,7 @@ test('a click on a scrollbar is no lost click', async () => {
     })()`);
     // First, because Chrome can drop the scroll of a second scrollbar while that of another one is still under way.
     await action('click', { target: `${await page.evaluate<number>('innerWidth') - 10},300` });
-    assert.equal(await page.evaluate('pressed.pop()'), 'html');
+    assert.equal(await page.evaluate('pressed.pop()'), 'html', await page.evaluate<string>('`The window is ${innerWidth} wide, ${document.documentElement.clientWidth} of it without the scrollbar`'));
     await waitFor(() => page.evaluate<number>('scrollY'), (top) => top > 0, 'The page should scroll');
     const places = await page.evaluate<[string, string][]>(`(() => {
       const side = (id) => document.getElementById(id).getBoundingClientRect();

@@ -1,7 +1,11 @@
 import type { SpaceSummary } from '../../shared/protocol.ts';
 
 export type DockState = Pick<SpaceSummary, 'control' | 'ownerConnected' | 'userReason' | 'actionRequired'
-  | 'ownerName' | 'statusText' | 'error'> & { recording?: boolean };
+  | 'ownerName' | 'statusText' | 'error'> & {
+  recording?: boolean;
+  /** Its window was the last browser window in front, so a Person may be looking at it. */
+  front?: boolean;
+};
 
 export const dockRevealMs = 2_000;
 

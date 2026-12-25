@@ -6,6 +6,7 @@ import type { OverlayRequest, OverlayUpdate } from '../overlay-messages.ts';
 import type { SpaceRegistry } from './spaces.ts';
 import { OverlayChannel } from './overlay-channel.ts';
 import { focusClient } from './focus-client.ts';
+import { followFrontWindow } from './front-window.ts';
 import { openPanel } from './panel-open.ts';
 
 const controlEvents = {
@@ -26,13 +27,19 @@ function send(port: chrome.runtime.Port, message: OverlayUpdate) {
 
 export function registerPersonControls(registry: SpaceRegistry, recovered: Promise<unknown>, channel = new OverlayChannel()) {
   const overlays = new Map<number, Set<chrome.runtime.Port>>();
+  const isFront = followFrontWindow((windowIds) => {
+    for (const tabId of overlays.keys()) {
+      const windowId = registry.byTab(tabId)?.space.windowId;
+      if (windowId !== undefined && windowIds.includes(windowId)) updateOverlays(tabId);
+    }
+  });
 
   function stateFor(tabId: number): DockState | null {
     const tab = registry.byTab(tabId);
     if (!tab) return null;
     const { summary } = tab.space;
     const { control, ownerConnected, userReason, actionRequired, ownerName, statusText, error } = summary;
-    return { control, ownerConnected, userReason, actionRequired, ownerName, statusText, error, recording: tab.recording };
+    return { control, ownerConnected, userReason, actionRequired, ownerName, statusText, error, recording: tab.recording, front: isFront(tab.space.windowId) };
   }
 
   function dockAction(tabId: number, action: DockAction) {
@@ -113,10 +120,12 @@ export function registerPersonControls(registry: SpaceRegistry, recovered: Promi
     }
   });
 
-  return (tabId: number) => {
+  function updateOverlays(tabId: number) {
     const ports = overlays.get(tabId);
     if (!ports) return;
     const state = stateFor(tabId);
     for (const port of ports) send(port, { type: 'state', state });
-  };
+  }
+
+  return updateOverlays;
 }

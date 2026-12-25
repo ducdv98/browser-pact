@@ -144,3 +144,34 @@ test('Dock tucking respects the saved side and the current control state', () =>
     assert.equal(tuckFor(position, false), null);
   }
 });
+
+test('a window counts as in front once it kept the focus, and until another browser window comes', async (t) => {
+  const { followFrontWindow } = await import('../../extension/src/background/front-window.ts');
+  const originalChrome = globalThis.chrome;
+  t.after(() => { globalThis.chrome = originalChrome; });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let focus!: (id: number) => void;
+  globalThis.chrome = { windows: {
+    WINDOW_ID_NONE: -1, onFocusChanged: { addListener(listener: typeof focus) { focus = listener; } },
+    getLastFocused: async () => ({ id: 1, focused: true }),
+  } } as unknown as typeof chrome;
+  const told: number[][] = [];
+  const isFront = followFrontWindow((ids) => { told.push(ids); });
+  await new Promise((resolve) => { setImmediate(resolve); });
+  assert.equal(isFront(1), true);
+
+  // A press of the Agent lends its window the focus.
+  focus(2);
+  assert.equal(isFront(1), false);
+  t.mock.timers.tick(300);
+  focus(1);
+  t.mock.timers.tick(1_000);
+  assert.deepEqual([isFront(1), isFront(2)], [true, false]);
+
+  focus(2);
+  t.mock.timers.tick(1_000);
+  focus(-1);
+  t.mock.timers.tick(1_000);
+  assert.equal(isFront(2), true, 'Another program in front changes nothing');
+  assert.deepEqual(told, [[1], [1], [1], [1], [2]]);
+});
