@@ -699,7 +699,7 @@ Chrome drops a press while the native gate is closed, and nothing can bring it b
 | Rule | Value |
 | --- | --- |
 | Permit lifetime | 1.5 s, judged by when Chrome took the input, not by when a busy page handles it. Input that Chrome took before the permit is refused too |
-| Minimum permit time left right before a step is sent | 100 ms, else the step fails undispatched |
+| Minimum permit time left right before a step is sent | 100 ms, else the step starts again with a new permit, until the input deadline. Nothing of it has gone out then |
 | Re-ask an unanswered destination | every 400 ms with a fresh lifetime, up to about 3 s total, never past the command deadline |
 | Synthetic gestures (touch scroll, pinch) | permit renewed while running, agent in control and deadline not passed |
 

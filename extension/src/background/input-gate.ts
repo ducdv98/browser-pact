@@ -458,6 +458,12 @@ export class InputGate {
         const { under } = destination;
         let report: PermitReport | undefined;
         let unreported = false;
+        /** Set when the browser or the page took so long that too little of the permit is left to send the step. */
+        let permitEnded = false;
+        const endPermit = () => {
+          permitEnded = true;
+          return failure('TIMEOUT', 'The input permit expired before the step was sent.');
+        };
         let detached: unknown;
         /** Only for this step: the native gate can stay open after it. */
         let sending = false;
@@ -468,7 +474,7 @@ export class InputGate {
           if (under) await ask(under.frame, { type: 'gate-permit', permit: this.permitFor(step, under.points) });
           if (deadline.expired) break;
           if (!permitHasTime(installedAt + permit.lifetimeMs, performance.now())) {
-            throw failure('TIMEOUT', 'The input permit expired before the step was sent.');
+            throw endPermit();
           }
           if (takesFocus(step)) await focusClient.keepFocusThroughPress(space.windowId, () => space.summary.control === 'AGENT_CONTROL', () => sending, dragging ? () => !!state.pressed : undefined);
           requireControl();
@@ -487,7 +493,7 @@ export class InputGate {
               requireControl();
               if (deadline.expired) throw failure('TIMEOUT', 'The input deadline passed.');
               if (!permitHasTime(installedAt + permit.lifetimeMs, performance.now())) {
-                throw failure('TIMEOUT', 'The input permit expired before the step was sent.');
+                throw endPermit();
               }
               if (!sendingAgain) progress.dispatched += 1;
               sendingAgain = false;
@@ -529,6 +535,8 @@ export class InputGate {
             && !signal.aborted && !navigated && this.registry.decision(space, agent).kind === 'run') {
             this.channel.post(tabId, 0, { type: 'cursor', ...toPoint(step.params), eventType: step.params.type });
           }
+        } catch (error) {
+          if (!permitEnded) throw error;
         } finally {
           // The page of an open dialog cannot answer; its permit lapses on its own.
           if (!dialogOpen) {
@@ -544,6 +552,8 @@ export class InputGate {
             }) } : reported;
           }
         }
+        // Nothing of the step went out, so it starts again under a new permit, until the deadline.
+        if (permitEnded) { index -= 1; continue; }
         if (detached && !report?.saw) throw detached;
         // No permit is left, so the Shield takes whatever the Person does, and the overlay sees their mouse come to the
         // Dock. Not in the middle of a click, which a press of theirs could spoil, nor before the page has had the moves

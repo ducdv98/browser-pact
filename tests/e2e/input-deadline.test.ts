@@ -114,6 +114,42 @@ test('a step that a busy page or browser takes late reaches the page once, or th
   });
 });
 
+test('an action goes on after the browser stood still for longer than a permit lasts, and each step arrives once', { timeout: 120_000 }, async () => {
+  await withHarness({}, async (harness) => {
+    const { page, action, tabId } = await openPage(harness, 'Standstill', `${harness.urls.main}/input.html`);
+    const worker = await extensionWorker(harness);
+    // Chrome opens its gate right before each step, when the permit is there, and between two steps.
+    await worker.evaluate(`{
+      const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+      globalThis.openings = 0; globalThis.stallAt = 0;
+      chrome.debugger.sendCommand = async (target, method, params) => {
+        if (target.tabId === ${tabId} && method === 'Input.setIgnoreInputEvents' && !params.ignore && ++openings === stallAt) {
+          await new Promise((resolve) => setTimeout(resolve, 1_600));
+        }
+        return send(target, method, params);
+      };
+    }`);
+    for (const [tool, args, steps, seen, value] of [
+      ['type', { target: '#editor', text: 'ab', slowly: true }, 8, ['keydown', 'keyup', 'keydown', 'keyup'], 'ab'],
+      ['click', { target: '#agent' }, 4, ['mousedown', 'mouseup', 'click'], ''],
+      ['drag', { from: '#agent', to: '#human' }, 5, undefined, ''],
+    ] as const) {
+      for (let at = 1; at <= steps; at += 1) {
+        await page.evaluate("document.querySelector('#editor').value = ''; document.querySelector('#editor').focus(); observed.keys.length = 0; observed.mouse.length = 0");
+        await worker.evaluate(`openings = 0; stallAt = ${at}`);
+        await action(tool, args);
+        const where = `${tool}, stalled at opening ${at}`;
+        assert.ok(await worker.evaluate<number>('openings') >= at, `${where}: there should be that many`);
+        const got = await page.evaluate<{ events: string[]; value: string }>(`({
+          events: [...observed.keys, ...(${tool !== 'type'} ? observed.mouse : [])].map(({ type }) => type), value: document.querySelector('#editor').value })`);
+        assert.equal(got.value, value, where);
+        if (seen) assert.deepEqual(got.events, [...seen], where);
+        else for (const type of ['mousedown', 'mouseup']) assert.equal(got.events.filter((each) => each === type).length, 1, `${where}: ${got.events}`);
+      }
+    }
+  });
+});
+
 test('a late step that the deadline leaves no time to send again still counts as dispatched', async () => {
   await withHarness({}, async (harness) => {
     const { page, batch, tabId } = await openBrokerPage(harness, 'Late at the deadline', `${harness.urls.main}/input.html`);

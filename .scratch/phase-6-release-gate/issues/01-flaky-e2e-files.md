@@ -26,6 +26,11 @@
 
 Run 51071981253 (14) was not clean: the new Dock click test in `take-over` needed a retry on x64 headless. The cause is a product defect, ticket 23. The three runs start again after it is fixed. A macOS typecheck also got no machine.
 
+**Runs on 2026-12-25, with all tickets up to 42.** None counts yet:
+
+- 51713531061 on a4ea56c: a press on the Dock told as `INPUT_BLOCKED` (ticket 40), a click on a native list on macOS (ticket 42), and two tests that did not wait: the phone link in `input-blocked` and the window in `dock-persistence`. All fixed.
+- 51719637004 on d2715e1: 25 of 31 jobs passed, 6 macOS jobs got no machine. `pause` on macOS needed a retry. **Product defect, fixed with a test:** when the browser stood still for longer than a permit lasts (1.5 s) just before a step, the whole action ended with "The input permit expired", although nothing of the step had gone out. The step now starts again with a new permit, until the input deadline. Test: `input-deadline`, "an action goes on after the browser stood still ...", which holds back each opening of the gate in turn for typing, a click and a drag, and failed at the first one before.
+
 **Also seen:**
 
 - The overlay only removes an iframe whose `src` names another extension. A frame that goes there later stays, and Chrome then refuses the debugger until it leaves.
