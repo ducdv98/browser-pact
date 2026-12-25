@@ -12,6 +12,9 @@ test('the Dock keeps its position across reload and navigation, clamps on resize
   await withHarness({}, async (harness) => {
     const url = `${harness.urls.main}/small-viewport.html`;
     const { tabId, windowId, spaceId, page } = await openPage(harness, 'Movable Dock', url);
+    // A press brings a background window forward, where the display's own pointer would end the drag. And a new window
+    // behind another gets its last size late, so the Dock would no longer be where the test has seen it.
+    await focusWindow(harness, windowId);
     const dock = dockOn(page);
     await dock.button('Take over');
     if (!await overlayHook(page, 'dock-grip')) missingFeature('Dock position hooks');
@@ -26,8 +29,6 @@ test('the Dock keeps its position across reload and navigation, clamps on resize
     const initial = await position();
     const start = await grip();
     const move = { x: Math.max(40, start.x - 140), y: Math.max(40, start.y - 130) };
-    // A press brings a background window forward, where the display's own pointer would end the drag.
-    await focusWindow(harness, windowId);
     await page.drag(start, move);
     const moved = await waitFor(position, (box) => Math.hypot(box.x - initial.x, box.y - initial.y) > 40, 'Dock should move');
     const near = (box: typeof moved) => Math.hypot(box.x - moved.x, box.y - moved.y) < 5;
