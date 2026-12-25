@@ -45,5 +45,5 @@ Everything else in Phase 6 was done without you, on the branch `phase-6-work`. E
 
 ## Good to know
 
-- **GitHub cancels a macOS job that gets no machine within 15 minutes.** A full CI run has twelve of them, so this happens often. It is no failure: choose "Re-run failed jobs".
+- **GitHub cancels a macOS job that gets no machine within 15 minutes.** A full CI run has ten macOS jobs, so this happens often. It is no failure: choose "Re-run failed jobs".
 - **Nothing here was reviewed by Codex after 2026-12-23,** because it had no credits. A Claude reviewer who had not written the code read the changes three times; ticket 40, ticket 42 and the fixes after the third review were read by me only.
