@@ -42,6 +42,9 @@ Run 51071981253 (14) was not clean: the new Dock click test in `take-over` neede
 - 51785889259, 51790404993 and 51797977664 on 0f222df: the first was not clean, the second and third were clean (31 of 31). Two causes, both in tests:
   - `emulation` failed on Wayland. A new window there can be 1260 x 734 for a moment before it is 1280 x 757 (6 of 55 local rounds), and the test noted the first size as the normal one. It now waits until the size stays.
   - `input-deadline` on macOS needed a retry: the held button is let go 4.6 to 5.0 s after the drop on a busy local machine, and the test waited 5 s. The action and its cleanup may take 7.1 s; this one wait is now 10 s. The product's limits are the same.
+- 51810660393, 51814624161 and 51819280414 on 4ac63da: only the third was clean. Two causes, both in tests:
+  - `emulation` (capture in flight) failed on macOS Brave and needed a retry on macOS. After Take over the page had its own user agent and pixel ratio, but still the phone's size: the overview covered its window, and Chrome can keep the size of a hidden page. In a probe (51826954004) that was so in 4 of 20 rounds, and in front the size was right within 61 ms in all 20, so a Person never sees it. The test now keeps the Space in front.
+  - `input-deadline` on Wayland needed a retry: a question to the page got lost while it loaded again. The test now asks again.
 
 **Also seen:**
 

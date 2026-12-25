@@ -57,13 +57,15 @@ test('device emulation is lifted on Take over, reapplied on Give back, and clear
 
 test('a capture in flight does not keep device emulation from the Agent or leave it to the Person', { timeout: 120_000 }, async () => {
   await withHarness({}, async (harness) => {
-    const { page, action, call, readSpace, spaceId } = await openPage(harness, 'Emulation and capture', `${harness.urls.main}/waits.html`);
+    const { page, action, call, readSpace, spaceId, windowId } = await openPage(harness, 'Emulation and capture', `${harness.urls.main}/waits.html`);
     const read = () => page.evaluate<[number, number, number, string]>('[innerWidth, innerHeight, devicePixelRatio, navigator.userAgent]');
     const normal = await readSettled(read);
     await action('emulate', { device: 'iPhone 15' });
     const phone = await read();
     assert.deepEqual(phone.slice(0, 3), [393, 852, 3]);
     const overview = await openOverview(harness);
+    // Chrome can keep the old size of a page in a covered window until the window is in front again.
+    await focusWindow(harness, windowId);
     const person = (name: string) => overview.evaluate(`chrome.runtime.sendMessage(${JSON.stringify({ type: 'overview-action', action: name, spaceId })})`);
     const worker = await extensionWorker(harness);
     // The page is busy for a while from each capture on, so Chrome cannot draw it and the capture goes on for as long.
