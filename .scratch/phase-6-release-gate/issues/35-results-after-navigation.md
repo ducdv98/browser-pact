@@ -54,4 +54,17 @@ Both are the same in the code before this ticket (`369bff7`), one run each:
 
 ## Left for the owner
 
-- The benchmark on a quiet machine, before and after.
+- The benchmark on a quiet machine, before and after: **done on 2026-12-25.** `bench/run.ts` on this arm64 machine, five runs of each version in turn with no other test running. Median of the medians, in ms:
+
+  | | Before 35 (ce427ba) | After 35 (b0bf935) | 3b52957, all tickets but 40 |
+  | --- | --- | --- | --- |
+  | Click | 68.8 | 68.8 | 69.1 |
+  | Navigating click | 121.6 | 121.9 | 126.1 |
+  | Type | 77.6 | 77.6 | 81.5 |
+  | Snapshot | 20.0 | 21.1 | 20.4 |
+  | Wait | 70.2 | 70.3 | 70.2 |
+  | Screenshot | 83.3 | 83.4 | 83.4 |
+  | Overhead | 1.2 | 1.3 | 1.2 |
+  | Task | 2703 | 2716 | 2786 |
+
+  Ticket 35 costs nothing that can be measured. All later tickets together cost about 4 ms for typing (5%) and 3% for the whole task.
