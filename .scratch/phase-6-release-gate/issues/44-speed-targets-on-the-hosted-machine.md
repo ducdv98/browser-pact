@@ -4,11 +4,11 @@
 
 **Blocked by:** None. It blocks 18 (Publish release candidate v0.9.0).
 
-**Status:** ready-for-human
+**Status:** ready-for-agent (the owner has decided, see the last section; the change is not made yet)
 
 **Where it comes from:** the three benchmark runs of ticket 08 on c5c37ab, hosted `ubuntu-24.04` x64, Chrome 159, 2026-12-26.
 
-- [ ] The owner has chosen between the options below
+- [x] The owner has chosen between the options below (2026-12-26: other targets, see the last section)
 - [ ] A dispatch with `run=benchmark` is green on the commit of the release
 
 ## Figures
@@ -40,3 +40,26 @@ Ticket 25 has taken the fixed pauses out. What is left of a click is mostly the 
 - **Use a dedicated machine** for the benchmark. It settles only the first finding.
 
 No target was changed.
+
+## Decision of the owner (2026-12-26)
+
+The targets change as below, and three runs no longer have to agree within 10%: one passing run on the release commit is enough, and the comparison only informs. The limit stays the target plus 20%.
+
+Figures: the three runs above and six on 490fd52, whose shipped code is be00c4b (51970613869, 51970631722, 51970650453, 51970670289, 51970688584, 51970706961). Medians in ms.
+
+| Measure | Fastest to slowest of nine runs | Old target | New target | New limit |
+| --- | --- | --- | --- | --- |
+| `overheadMs` | 0.4 to 0.8 | 0.5 | 0.75 | 0.9 |
+| `clickMs` | 42 to 62 | 25 | 60 | 72 |
+| `navigatingClickMs` | 85 to 114 | 57 | 110 | 132 |
+| `waitMs` | 59 to 65 | 73 | 73 | 87.6 |
+| `snapshotMs` | 8 to 15 | 12 | 14 | 16.8 |
+| `typeMs` | 32 to 62 | 21 | 60 | 72 |
+| `screenshotMs` | 67 to 83 | 75 | 75 | 90 |
+| `taskMs` | 1916 to 2436 | 1450 | 2300 | 2760 |
+
+The target of the real Agent (`wallTimeMs`, 56 s) stays. Known price: a click can become about half slower and still pass.
+
+- [ ] The Technical specification, `scripts/g6-checks.ts` and the unit tests have the new targets
+- [ ] The 10% comparison no longer fails anything, and the documents say that it only informs
+- [ ] Ticket 25 and `for-the-owner.md` say so too
