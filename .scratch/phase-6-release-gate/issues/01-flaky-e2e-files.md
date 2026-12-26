@@ -122,3 +122,13 @@ The earlier suspicion that the change of the window in front (cc38184) causes it
 **Not explained:** in two of the 94 hosted rounds with the fix, the Agent did not go on after Resume: a drag call got no answer for 60 s, which fits a click on Resume that was lost, and a slow text did not go on although the worker got the Resume. Neither was seen in the 89 rounds without the fix, and neither came back in the next 37 hosted and 30 local rounds. I found no way in the code in which the fix could cause it, and that is not a proof.
 
 Codex read the fix twice. Fixed from that: the check comes right before the closing, the step starts again after it, and a mouse at rest is waited for once. Left: a raw key without a target that starts again after the focus went from a frame to the page can later fail with `PAGE_NAVIGATED`. The same can happen after a hold for the Dock, as before.
+
+## The rule for hosted runs (owner, 2026-12-26)
+
+The owner accepted a new rule in place of "no retry in three full runs in a row": a full run on the final code counts when every job passes, with at most one retry, and only of a known rare failure from this list. Any other retry is looked at first.
+
+| File | Where | Cause |
+| --- | --- | --- |
+| `overview`, first test | openbox | Chrome stops drawing a covered window (ticket 43) |
+| `dock-click`, `dock-click-pointer` | macOS, mostly Brave | the machine stands still during a step of the Agent, see above |
+| `results`, a frame that goes away | macOS | the page did not answer for about 3 s; cause not known |
