@@ -71,7 +71,9 @@ function personPage(page: Awaited<ReturnType<ChromePipe['attach']>>) {
     page.input('dispatchMouseEvent', { type, ...point, button, buttons, clickCount: 1 })
   );
   /** Moves the mouse there as a hand does: an event about every 12 ms, slower towards the end. */
+  const note = (what: string) => ((globalThis as any).marks ??= []).push([Date.now(), what]);
   async function approach(to: Point, sent: Promise<unknown>[]) {
+    note('approach');
     const from = { x: 300, y: 200 };
     const steps = 25;
     for (let step = 1; step <= steps; step++) {
@@ -99,9 +101,9 @@ function personPage(page: Awaited<ReturnType<ChromePipe['attach']>>) {
       // The press comes after the last move, also on a busy machine: no hand can do it the other way round.
       await approach(point, sent);
       await delay(100);
-      sent.push(mouse('mousePressed', point, 1));
+      note('press'); sent.push(mouse('mousePressed', point, 1).then(() => note('press taken')));
       await delay(80);
-      sent.push(mouse('mouseReleased', point, 0));
+      note('release'); sent.push(mouse('mouseReleased', point, 0).then(() => note('release taken')));
       await Promise.all(sent);
     },
     async clickBurst(point: Point, count: number) {
