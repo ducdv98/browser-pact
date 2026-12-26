@@ -43,6 +43,7 @@ export function createNativeGate(commands: { open: () => Promise<unknown>; close
       else reasons.delete(reason);
       return settle();
     },
+    wants: (reason: OpenFor) => active && reasons.has(reason),
     /** Sends nothing more. */
     end() { active = false; },
   };
