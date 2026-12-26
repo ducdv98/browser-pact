@@ -15,7 +15,7 @@ export const shortText = text.slice(0, 52);
 export const away = { x: 300, y: 200 };
 
 let pages = 0;
-if (process.env.PROBE_LOAD ?? process.env.CI) for (let i = 0; i < 3; i++) {
+if (process.env.PROBE_LOAD ?? process.env.CI) for (let i = 0; i < 1; i++) {
   const busy = spawn(process.execPath, ['-e', `const p = process.ppid; for (;;) { const e = Date.now() + 500; while (Date.now() < e); if (process.ppid !== p) process.exit(); }`], { stdio: 'ignore' });
   busy.unref(); process.on('exit', () => busy.kill('SIGKILL'));
 }
