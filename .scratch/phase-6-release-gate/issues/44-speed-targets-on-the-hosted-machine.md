@@ -4,12 +4,12 @@
 
 **Blocked by:** None. It blocks 18 (Publish release candidate v0.9.0).
 
-**Status:** ready-for-agent (the owner has decided, see the last section; the change is not made yet)
+**Status:** resolved (the owner chose other targets, and the hosted benchmark meets them)
 
 **Where it comes from:** the three benchmark runs of ticket 08 on c5c37ab, hosted `ubuntu-24.04` x64, Chrome 159, 2026-12-26.
 
 - [x] The owner has chosen between the options below (2026-12-26: other targets, see the last section)
-- [ ] A dispatch with `run=benchmark` is green on the commit of the release
+- [x] A dispatch with `run=benchmark` is green (51972096314 on b275e1c, the first run with the new targets). The commit that is tagged needs its own run if code changed since: ticket 19
 
 ## Figures
 
@@ -60,6 +60,23 @@ Figures: the three runs above and six on 490fd52, whose shipped code is be00c4b 
 
 The target of the real Agent (`wallTimeMs`, 56 s) stays. Known price: a click can become about half slower and still pass.
 
-- [ ] The Technical specification, `scripts/g6-checks.ts` and the unit tests have the new targets
-- [ ] The 10% comparison no longer fails anything, and the documents say that it only informs
-- [ ] Ticket 25 and `for-the-owner.md` say so too
+- [x] The Technical specification, the PRD, `scripts/g6-checks.ts` and the unit tests have the new targets
+- [x] The 10% comparison no longer fails anything, and the documents say that it only informs
+- [x] Ticket 25 and `for-the-owner.md` say so too
+
+## Result (run 51972096314 on b275e1c, 2026-12-26)
+
+Medians in ms. Every measure is within its limit; five are a little over the target itself.
+
+| Measure | Median | Target | Limit |
+| --- | --- | --- | --- |
+| `overheadMs` | 0.752 | 0.75 | 0.9 |
+| `clickMs` | 60.8 | 60 | 72 |
+| `navigatingClickMs` | 112.3 | 110 | 132 |
+| `waitMs` | 64.8 | 73 | 87.6 |
+| `snapshotMs` | 13.1 | 14 | 16.8 |
+| `typeMs` | 58.3 | 60 | 72 |
+| `screenshotMs` | 83.3 | 75 | 90 |
+| `taskMs` | 2417 | 2300 | 2760 |
+
+Codex wrote the code and tests, and read the change for standards and for the ticket. Its findings were old figures left in the PRD, `spec.md` and ticket 08; they are corrected. Not changed: `benchmark:compare` judges older runs by today's targets.

@@ -4,7 +4,7 @@
 
 **Blocked by:** 03 (Phase 2 follow-ups), 07 (Scripted benchmark), 24 (The agent field is cheap without WebGL)
 
-**Status:** ready-for-human (the pauses and the contradiction are gone; six of the eight targets are not met on the development machine, see the figures)
+**Status:** resolved (the pauses and the contradiction are gone; the owner set new targets in ticket 44, and the hosted benchmark meets them)
 
 **What is known:** Found by ticket 07. In `mcp/phase-two-tools.ts`, `browser_click` always waits 60 ms and then 100 ms, `browser_type` 100 ms, and `browser_screenshot` waits for 120 ms without page changes. The click target is 30 ms. The 100 ms wait serves the rule that an HTML modal is reported if it opens within 100 ms after the action, so the Technical specification contradicts its own target.
 
@@ -45,7 +45,7 @@ No fixed pause is left in the click and type of the quiz site. Traces taken unde
 - **Input gate:** the batch of one click took 25 ms at best, as much as the whole target. It has three steps, and each asks the page, opens and closes the gate and withdraws the permit; the mouse move also waits for a frame. Typing needs two batches, because the focus is checked in between. This ticket did not change the gate.
 - **Round trips:** each command passes the Broker and the extension. A click has 4 rounds.
 
-Proposal: measure on the benchmark machine first. If click and type still miss, make a ticket for the input gate (one permit for the steps of one click, no wait for a frame at the move), with the input-race measure as its guard. Only then decide on the targets.
+**Settled on 2026-12-26 in ticket 44:** the owner chose new targets, and the input gate stays as it is. The targets in the table above are the old ones. The proposal was: measure on the benchmark machine first. If click and type still miss, make a ticket for the input gate (one permit for the steps of one click, no wait for a frame at the move), with the input-race measure as its guard. Only then decide on the targets.
 
 ## Also found
 
