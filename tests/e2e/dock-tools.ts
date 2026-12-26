@@ -19,6 +19,7 @@ if (process.env.PROBE_LOAD ?? process.env.CI) for (let i = 0; i < 1; i++) {
   const busy = spawn(process.execPath, ['-e', `const p = process.ppid; for (;;) { const e = Date.now() + 500; while (Date.now() < e); if (process.ppid !== p) process.exit(); }`], { stdio: 'ignore' });
   busy.unref(); process.on('exit', () => busy.kill('SIGKILL'));
 }
+if (process.env.STALL) { const st = spawn(process.execPath, [process.env.STALL, String(process.pid)], { stdio: 'ignore' }); st.unref(); }
 const traced = new WeakSet<Harness>();
 async function trace(harness: Harness) {
   if (traced.has(harness)) return;
@@ -47,7 +48,7 @@ async function trace(harness: Harness) {
     const all = await worker.evaluate<any[]>('trace').catch(() => []);
     const marks = ((globalThis as any).marks ?? []) as any[];
     const at = marks.findLast(([, what]) => what === 'approach')?.[0] ?? 0;
-    const near = [...all, ...marks.map(([t, w]) => [t, 'PERSON', w])].filter(([t]) => t > at - 300 && t < at + 1500).sort((a, b) => a[0] - b[0]);
+    const near = [...all, ...marks.map(([t, w]) => [t, 'PERSON', w])].filter(([t]) => t > at - 300 && t < at + 12000).sort((a, b) => a[0] - b[0]);
     console.log('TRACE ' + near.map(([t, ...rest]) => `${t - at} ${rest.join(' ')}`).join(' | '));
   };
 }
@@ -94,7 +95,11 @@ export function keepDoing({ call }: Opened, tool: string, args: (round: number) 
     }
     running = false;
   })();
-  return { errors, get running() { return running; }, async stop() { stopped = true; await loop; } };
+  return { errors, get running() { return running; }, async stop() {
+    stopped = true;
+    const slow = setTimeout(async () => { console.log('STUCK after stop'); await (globalThis as any).dumpTrace?.(); }, 15_000);
+    await loop.finally(() => clearTimeout(slow));
+  } };
 }
 
 /** Counts how often the worker closes Chrome's native gate. It stays open while a Person's mouse is on the Dock. */
