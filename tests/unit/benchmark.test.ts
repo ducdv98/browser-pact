@@ -174,7 +174,7 @@ test('only three different runs of one commit on the benchmark machine can be co
   assert.throws(() => compareRuns(dirty), /uncommitted/);
 });
 
-test('the compare command reads the downloaded folders and exits by the difference', (t) => {
+test('the compare command reports differences and exits 0 for comparable runs', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'compare-runs-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const script = fileURLToPath(new URL('../../bench/compare-runs.ts', import.meta.url));
@@ -192,11 +192,12 @@ test('the compare command reads the downloaded folders and exits by the differen
   const steady = compare(runs);
   assert.equal(steady.status, 0, steady.output);
   assert.match(steady.output, /Steady/);
-  assert.match(steady.output, /runs\/2 missed: .*clickMs is 100, over its limit of 30/);
+  assert.match(steady.output, /runs\/2 missed: .*clickMs is 100, over its limit of 72/);
   setMedians(runs, 'taskMs', [100, 100, 111]);
   const unsteady = compare(runs);
-  assert.equal(unsteady.status, 1, unsteady.output);
+  assert.equal(unsteady.status, 0, unsteady.output);
   assert.match(unsteady.output, /taskMs.*11%/);
+  assert.match(unsteady.output, /Unsteady: taskMs differ by more than 10%/);
   assert.equal(compare(runs.slice(1)).status, 2);
   assert.equal(compare([runs[0], runs[1], { ...runs[2], note: 'extra' }]).status, 2);
   compare(threeRuns());

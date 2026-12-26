@@ -49,9 +49,9 @@ G6 holds when `check:g6` passes for the release candidate's commit: every item o
 
 17. As a maintainer, I want one command to run the scripted benchmark, so that measuring takes no preparation.
 18. As a maintainer, I want the benchmark to use a local quiz site, so that the network does not affect the results.
-19. As a maintainer, I want the overhead per tool call measured, so that I can check the target of about 0.5 ms.
+19. As a maintainer, I want the overhead per tool call measured, so that I can check the target of 0.75 ms.
 20. As a maintainer, I want click, navigating click, wait, snapshot, type and screenshot each measured, so that a regression points to one operation.
-21. As a maintainer, I want the median time of the scripted 10-round task, so that I can compare it with 1.45 s.
+21. As a maintainer, I want the median time of the scripted 10-round task, so that I can compare it with 2.3 s.
 22. As a maintainer, I want warm-up rounds left out and the number of samples reported, so that a figure can be trusted.
 23. As a maintainer, I want median and spread reported, so that noise is visible.
 24. As a maintainer, I want results written as JSON with the commit, browser version, Node version, operating system and machine type, so that two results can be compared fairly.
@@ -133,8 +133,8 @@ G6 holds when `check:g6` passes for the release candidate's commit: every item o
 - **Phase 2 follow-ups.** Every item under "Follow-up items" in the Phase 2 spec is checked against current code and given one verdict: fixed (with the test that proves it), still open (with a ticket in this phase), or not applicable (with the reason). None may stay without a verdict at G6.
 - **Benchmark module.** Three parts: the quiz site, a scripted runner and a real-Agent runner. The quiz site is a dependency-free local server in the style of the test site and demo shop. It serves a 10-round quiz, records on the server which checkpoints were reached, and exposes that record to the runner. Both runners read the same record.
 - **Scripted runner.** Drives the real MCP server as an MCP client through the existing e2e harness. It times calls from the client side, discards warm-up samples and reports the median, spread and sample count for each measure. "Overhead per call" is the time of a call that does no browser work beyond the round trip to the extension.
-- **Targets.** One table holds the targets from the Technical specification. A range counts as its upper bound; the limit is the target plus 20%. Being faster is never a failure. Because the overhead target is "about 0.5 ms", its limit is 0.6 ms.
-- **Benchmark machine.** The GitHub-hosted `ubuntu-24.04` x86_64 runner, headless, with the pinned Chrome version, started by manual dispatch. The runner records its machine type, and the gate accepts results only from this type. If hosted noise makes repeated medians differ by more than 10%, the owner chooses another fixed machine; the targets are not changed to fit.
+- **Targets.** One table holds the targets from the Technical specification. A range counts as its upper bound; the limit is the target plus 20%. Being faster is never a failure. The overhead target is 0.75 ms, so its limit is 0.9 ms.
+- **Benchmark machine.** The GitHub-hosted `ubuntu-24.04` x86_64 runner, headless, with the pinned Chrome version, started by manual dispatch. The runner records its machine type, and the gate accepts results only from this type. One passing run on the release commit is enough. Repeated runs do not have to agree: `benchmark:compare` only informs. The owner set the present targets on 2026-12-26 from nine runs on this machine (ticket 44).
 - **Real-Agent runner.** Starts Claude Code non-interactively with only the browser-pact MCP server and a fixed prompt. Model: the current Sonnet model, with its exact ID recorded. It needs a model credential, so it runs by hand or by manual dispatch, never on pull requests or nightly. It has a hard wall-time and cost limit. The verdict comes from the quiz site's record: 10 of 10 checkpoints. Wall time is compared with the 41 to 56 s target under the same 20% rule.
 - **Result files.** Benchmark, manual-script, fresh-machine and release-rehearsal results share one small JSON evidence format: item, verdict, commit, date, platform, browser version, measurements and a pointer to the source. Evidence holds no user names, home paths, tokens or page data. Evidence used for the gate is committed; raw logs and transcripts are not.
 - **Manual scripts.** Seven scripts ending in `.manual.ts`, all built on the existing e2e harness in headed mode, except the Claude Code session, which uses an installed release in an isolated Chrome. The specification names the areas (demo video, visual check, Claude Code session, site) but not all seven files, so this spec fixes them as: Overlay visuals; Overview and Dock with keyboard and themes; Take over and Hand-off with real input; side panel, report and recording on the demo shop; Claude Code session; demo video; product site. Each prints its expectations, asks for a verdict per point and writes evidence.
@@ -169,7 +169,7 @@ G6 holds when `check:g6` passes for the release candidate's commit: every item o
 - Windows, Firefox and Safari; testing Edge and Chromium beyond "supported, untested".
 - Chrome Web Store publication; the extension stays an unpacked install.
 - Comparing browser-pact's performance with other products.
-- Changing performance targets to fit measured results.
+- Changing performance targets to fit measured results without a decision of the owner (made once, in ticket 44).
 - Telemetry or site analytics of any kind.
 - Translating the documents or the site.
 
@@ -181,7 +181,7 @@ G6 holds when `check:g6` passes for the release candidate's commit: every item o
 
 **Needed from the owner.** A fresh macOS machine and a fresh Ubuntu machine with a display, a real GNOME Wayland session, and a macOS machine for the manual scripts.
 
-**Known risks.** The latency targets have never been measured on the benchmark machine; a miss may mean real performance work in the engine. Each CI e2e job has a 20-minute limit, and the first shard also runs the gate checks, so it is the most likely to time out. The updater offers a release only 6 hours after publication, so the candidate's update test needs that wait.
+**Known risks.** The latency targets now follow nine runs on the benchmark machine, so a click can become about half slower and still pass. Each CI e2e job has a 20-minute limit, and the first shard also runs the gate checks, so it is the most likely to time out. The updater offers a release only 6 hours after publication, so the candidate's update test needs that wait.
 
 ### Hosted CI findings (run 50973245542, 2026-12-22)
 

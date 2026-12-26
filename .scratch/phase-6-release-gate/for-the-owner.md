@@ -20,7 +20,7 @@ Everything else in Phase 6 was done without you, on the branch `phase-6-work`. E
    | Mac | `npm run manual -- claude-session` | 10 minutes, a new sign-in, may use your subscription. Type `/logout` before the end |
    | Ubuntu with GNOME on Wayland | `npm run manual -- gnome-session` | 5 minutes |
    | Both fresh machines | the installation of step 4 again | |
-   | GitHub | the full CI, and the CI workflow with "benchmark" | the last of three benchmark runs counts |
+   | GitHub | the full CI, and the CI workflow with "benchmark" | one passing benchmark run on the commit of the release is enough |
    | GitHub | the real Agent (ticket 09) | costs about $0.10 to $0.60 for a run. Create the environment `agent-benchmark` with the secret `ANTHROPIC_API_KEY`, then start "Agent benchmark" on `main` |
 
    Then `npm run check:g6` says what is missing. Read the files in `evidence/` before you commit them.

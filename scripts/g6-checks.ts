@@ -62,8 +62,8 @@ export const evidenceChecks = new Map(Object.entries<EvidenceCheck>({
   'benchmark-scripted': {
     benchmark: true, repeated: true,
     targets: {
-      overheadMs: 0.5, clickMs: 25, navigatingClickMs: 57, waitMs: 73,
-      snapshotMs: 12, typeMs: 21, screenshotMs: 75, taskMs: 1450,
+      overheadMs: 0.75, clickMs: 60, navigatingClickMs: 110, waitMs: 73,
+      snapshotMs: 14, typeMs: 60, screenshotMs: 75, taskMs: 2300,
     },
   },
   'benchmark-agent': { benchmark: true, targets: { wallTimeMs: 56_000 }, exact: { checkpoints: 10 } },
@@ -181,7 +181,7 @@ export function requirementFailures(item: string, measurements: Measurements) {
   if (!Object.keys(measurements).length) failures.push('nothing is measured');
   for (const [name, target] of Object.entries(check?.targets ?? {})) {
     const value = measurements[name];
-    // Multiplying first keeps a limit such as 68.4 exact.
+    // Multiplying first keeps a limit such as 0.9 exact.
     const limit = target * 120 / 100;
     if (value === undefined || typeof value === 'string') failures.push(`${name} is not measured`);
     else if (typeof value === 'number' && check?.repeated) failures.push(`${name} needs a median, spread and sample count`);

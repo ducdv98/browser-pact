@@ -15,6 +15,8 @@
 
 **Note:** The targets have never been measured on this machine. Expect some to miss.
 
+**Changed by the owner on 2026-12-26 (ticket 44):** the targets are other ones, one passing run is enough, and `benchmark:compare` only informs: it exits 0 also when a measure is not steady. What this ticket says about three runs that must agree is history.
+
 ## What is left
 
 Nothing. The three runs were made on 2026-12-26 (51884848272, 51885078625, 51885296878); ticket 44 has the figures. These were the steps:
@@ -45,7 +47,7 @@ npm run benchmark:compare -- "$OUT"/*
 
 A run with a missed target is red and still has its evidence. A run without evidence did not finish the benchmark: its `e2e-benchmark-1-logs-1` artifact may hold the logs. Start a new run instead of re-running it.
 
-`benchmark:compare` exits 0 when every measure is steady, 1 when one is not, and 2 when the files cannot be compared. It also prints the targets that each run missed; that does not change its exit status.
+`benchmark:compare` exits 0 when it could compare the files, also when a measure is not steady, and 2 when it could not. It also prints the targets that each run missed; that does not change its exit status.
 
 ## Decisions for the owner to review
 

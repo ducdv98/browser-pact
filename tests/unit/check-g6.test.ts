@@ -156,8 +156,8 @@ test('the one table of targets holds the figures of the Technical specification,
 
 test('a measure at its limit passes and one just over it fails', () => {
   const limits = {
-    overheadMs: 0.6, clickMs: 30, navigatingClickMs: 68.4, waitMs: 87.6,
-    snapshotMs: 14.4, typeMs: 25.2, screenshotMs: 90, taskMs: 1740,
+    overheadMs: 0.9, clickMs: 72, navigatingClickMs: 132, waitMs: 87.6,
+    snapshotMs: 16.8, typeMs: 72, screenshotMs: 90, taskMs: 2760,
   };
   const { evidence, check } = gate();
   const measurements = evidence.get('benchmark-scripted')!.measurements;

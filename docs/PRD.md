@@ -171,7 +171,7 @@ The test site (`test-site/`), the Fernway demo shop with its four bugs (`demo/sh
 | Browsers | Chrome 125+ stable and Brave stable tested; Edge and Chromium supported, untested. Firefox and Safari out (no `chrome.debugger`) |
 | Runtime | Node `^24.15.0 \|\| >=26`; ES modules, TypeScript run by Node type stripping |
 | Dependencies | Runtime: `@modelcontextprotocol/sdk`, `zod` 4, `@sigstore/verify`, `@sigstore/bundle`, `@sigstore/protobuf-specs`. Dev: TypeScript, esbuild, `@types/chrome`, `@types/node`. No UI framework |
-| Latency (bench) | Per-call overhead about 0.5 ms; click 17–25 ms; navigating click 57 ms; wait 69–73 ms; snapshot 12 ms; type 21 ms; screenshot 75 ms |
+| Latency (bench) | Per-call overhead 0.75 ms; click 60 ms; navigating click 110 ms; wait 73 ms; snapshot 14 ms; type 60 ms; screenshot 75 ms |
 | Input isolation | 0 of 10,000+ human clicks land during a 120-event agent typing burst; all 60 agent keystrokes land |
 | Timeouts | Queue deadline 45 s (max 300 s); paused wait 120 s; unauthenticated socket 5 s; tab close detected under 3 s; content-script fail-open heartbeat 2 s |
 | Failure mode | Every refusal carries one of 32 stable error codes; nothing fails silently; the shield fails open when the extension dies |

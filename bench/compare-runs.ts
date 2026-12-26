@@ -1,7 +1,7 @@
 /**
  * Says whether three hosted runs of the scripted benchmark agree: `npm run benchmark:compare -- DIR DIR DIR`,
- * each folder holding one benchmark-scripted.json. Exits 0 when every measure is steady, 1 when one is not, and
- * 2 when the files are not three comparable runs. A missed target is printed, but does not change the exit status.
+ * each folder holding one benchmark-scripted.json. It only informs: a difference is no failure. Exits 0 for three
+ * comparable runs and 2 otherwise. A missed target is printed, but does not change the exit status.
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -63,9 +63,8 @@ if (import.meta.main) {
     }
     const unsteady = measures.filter(({ steady }) => !steady);
     console.log(unsteady.length
-      ? `Unsteady: ${unsteady.map(({ name }) => name).join(', ')} differ by more than ${allowedPercent}%, so the owner chooses another fixed machine`
+      ? `Unsteady: ${unsteady.map(({ name }) => name).join(', ')} differ by more than ${allowedPercent}%`
       : `Steady: no medians differ by more than ${allowedPercent}%`);
-    if (unsteady.length) process.exitCode = 1;
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 2;
