@@ -100,3 +100,25 @@ After the fixes above, three full runs on edc0b95 (2026-12-26). In each run one 
 | 51900299001 | `results`, a frame that goes away, macOS | The page did not answer for about 3 s; the tool said so, and that nothing was sent. **Cause not known.** Not seen again in 11 finished rounds on macOS and macOS Brave (51903898516; one job reached its time limit in its last round) and 3 local ones |
 
 So the three clean runs on c5c37ab were partly luck.
+
+## Lost clicks on the Dock: one cause fixed, one limit left
+
+Three full runs on 2adc8e5: 51911540530 and 51920640491 clean, 51917772314 not (`dock-click`, "after a frame of the page has loaded during the action", macOS Brave, passed on its retry). So a click on Pause got lost again.
+
+Traces on macOS Brave with one busy process beside the browser showed two causes:
+
+- **A gap in the product, fixed in dc7389f.** The gate opened between two steps, looked whether the Person's mouse moved, and did not look again. A mouse that set off just after that was known to the worker, and the next step closed the gate all the same, 1 to 120 ms later. When the machine stalled then, the click was lost. The gate now looks once more right before it closes, and then follows the mouse, within the same 1 s for an action as before. Test: `dock-click-pointer`, "one click works on the Dock when the mouse sets off between two steps and Chrome is slow to close the gate": 6 of 6 fail without the fix, 6 of 6 pass with it. The gap was there on c5c37ab too.
+- **A page or browser that stands still for more than about half a second in the middle of a step.** The gate is closed then, and the worker hears of the mouse only after the click. Five traces show it, with 0.3 to 1.6 s of silence. The extension cannot prevent it: the closed gate is what keeps the Person's input apart from the Agent's.
+
+| Rounds | Without the fix | With the fix |
+| --- | --- | --- |
+| This machine, all pages frozen for 0.3 to 0.7 s at random times: a click on Pause lost | 3 of 30 | 0 of 30 |
+| macOS Brave with a busy process: a click lost | 5 of 89 | 3 of 94, each during a freeze |
+
+The hosted numbers are too close to show an effect. The new test and the frozen pages on this machine show it.
+
+The earlier suspicion that the change of the window in front (cc38184) causes it is wrong: with the dots always still, which is all that this change can do, 42 of 42 rounds passed.
+
+**Not explained:** in two of the 94 hosted rounds with the fix, the Agent did not go on after Resume: a drag call got no answer for 60 s, which fits a click on Resume that was lost, and a slow text did not go on although the worker got the Resume. Neither was seen in the 89 rounds without the fix, and neither came back in the next 37 hosted and 30 local rounds. I found no way in the code in which the fix could cause it, and that is not a proof.
+
+Codex read the fix twice. Fixed from that: the check comes right before the closing, the step starts again after it, and a mouse at rest is waited for once. Left: a raw key without a target that starts again after the focus went from a frame to the page can later fail with `PAGE_NAVIGATED`. The same can happen after a hold for the Dock, as before.
