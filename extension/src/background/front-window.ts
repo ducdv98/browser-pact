@@ -38,5 +38,5 @@ export function followFrontWindow(changed: (windowIds: number[]) => void) {
   // After a start of the worker no event tells it.
   void chrome.windows.getLastFocused().then(({ id, focused }) => { if (!seen && focused) { settled = id; set(id); } }, () => undefined);
 
-  return (windowId: number) => windowId === front;
+  return (windowId: number) => windowId === front && false;
 }
