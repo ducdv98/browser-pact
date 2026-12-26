@@ -86,7 +86,7 @@ export interface TabState {
   extra: Map<string, unknown>;
   emulation?: Emulation;
   rules: InterceptRule[];
-  /** The rules from before a change that Chrome has not taken yet. They still answer. */
+  /** The rules from before a change that Chrome has not taken yet. They still answer, and first. */
   replacedRules?: InterceptRule[];
   control?: string;
   /** Since when the Person has paused the Agent, how often they have, and how long the ended pauses took. */
@@ -129,10 +129,13 @@ export function fail(code: ErrorCode, message: string, data?: JsonObject): never
   throw new ProtocolFailure({ code, message, ...(data ? { data } : {}) });
 }
 
+/** Whether a command to the session of a frame failed because that session, or the whole debugger, is gone. */
+const sessionGone = (error: unknown) => error instanceof ProtocolFailure
+  && (error.code === 'DEBUGGER_DETACHED' || /session is not attached/.test(error.message));
+
 /** Whether a command failed because the document or the process of its frame went away. */
 function frameGone({ sessionId }: FrameInfo, error: unknown) {
-  return error instanceof ProtocolFailure && (CONTEXT_GONE.test(error.message)
-    || (sessionId !== undefined && (error.code === 'DEBUGGER_DETACHED' || /session is not attached/.test(error.message))));
+  return error instanceof ProtocolFailure && (CONTEXT_GONE.test(error.message) || (sessionId !== undefined && sessionGone(error)));
 }
 
 export function fromTargetError(error: TargetError): never {
@@ -565,7 +568,7 @@ export class Engine {
   }
 
   private async onPaused(state: TabState, sessionId: string | undefined, p: Record<string, any>) {
-    const rule = matchRule([...state.rules, ...state.replacedRules ?? []], p.request.url);
+    const rule = matchRule([...state.replacedRules ?? [], ...state.rules], p.request.url);
     const send = (method: string, params: JsonObject) => this.cdp(state.tabId, method, params, sessionId).catch(() => undefined);
     if (p.responseStatusCode !== undefined || p.responseErrorReason !== undefined) {
       await send('Fetch.continueResponse', { requestId: p.requestId });
@@ -619,8 +622,8 @@ export class Engine {
         await apply();
       } catch (error) {
         Object.assign(state, before);
-        // Chrome may have taken a part of it.
-        void this.inTurn(state, () => apply(next.emulation)).catch(() => undefined);
+        // Chrome may have taken a part of it. The next change waits until that is undone.
+        await apply(next.emulation).catch(() => undefined);
         throw error;
       } finally {
         state.replacedRules = undefined;
@@ -641,12 +644,17 @@ export class Engine {
       : ['Fetch.disable', {}];
     this.requireCurrent(state);
     await this.cdp(state.tabId, method, params);
-    for (const { sessionId } of [...state.frameSessions.values()]) {
+    for (const [frameId, frame] of [...state.frameSessions]) {
       this.requireCurrent(state);
-      await this.cdp(state.tabId, method, params, sessionId).catch(async (error: unknown) => {
-        // The frame may be gone, which Chrome tells before it answers this. It fails if the Person has taken over.
-        await this.cdp(state.tabId, method, params);
-        if ([...state.frameSessions.values()].some((frame) => frame.sessionId === sessionId)) throw error;
+      await this.cdp(state.tabId, method, params, frame.sessionId).catch(async (error: unknown) => {
+        const listed = () => state.frameSessions.get(frameId) === frame;
+        if (sessionGone(error)) {
+          // Only the frame, or the debugger of the whole tab? Then this fails too.
+          await this.cdp(state.tabId, method, params);
+          if (listed()) state.frameSessions.delete(frameId);
+        } else if (listed()) {
+          throw error;
+        }
       });
     }
   }

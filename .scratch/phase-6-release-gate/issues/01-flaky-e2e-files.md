@@ -79,7 +79,11 @@ Fixed, each with a test that fails without the fix (`tests/unit/emulation.test.t
 - **The window in front (ticket 43):** a window that had the focus only for a press of the Agent still counted as in front, when the focus went back to another program. The extension now asks Chrome after the half second.
 - **`dock-click`:** the loop in which the Person presses keys could have run zero times. The test now asks for at least one.
 
+Codex then read these fixes too. Fixed from that, with tests in `tests/unit/emulation.test.ts`: the rules of before answer first, so that overlapping rules keep their order during a change; a frame that went away without a word no longer blocks each later change; a change that a short Take over interrupted is not told as done; and a refused change is undone before the next one begins.
+
 Not changed, with the reason:
+
+- **Two findings of that second reading:** a window that loses the focus to another program in the few milliseconds between the half second and Chrome's answer does not count as in front, so its dots stand still; and in `dock-click` the last key press can come just after the typing ended.
 
 - **A frame that changes its process under an extension from before `frameSession`:** such an extension cannot say where the frame is. Both parts are updated together. A known limit.
 - **Longer waits in `results`, `dock-click-pointer` and `input-deadline`:** each is longer than what the product itself allows or needs on a cold machine, and the product's limits did not change. The tests still fail with the defect they guard against (`results`: tried, ticket 40).
