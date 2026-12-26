@@ -35,6 +35,7 @@ export async function waitFor<T>(read: () => Promise<T>, matches: (value: T) => 
   const deadline = performance.now() + limitMs;
   let value = await read();
   while (!matches(value)) {
+    if (performance.now() >= deadline) await (globalThis as any).dumpTrace?.();
     assert.ok(performance.now() < deadline, `${description}. Last observed value: ${JSON.stringify(value)}`);
     await delay(50);
     value = await read();
