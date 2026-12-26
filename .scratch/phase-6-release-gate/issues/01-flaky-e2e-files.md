@@ -66,3 +66,21 @@ Run 51071981253 (14) was not clean: the new Dock click test in `take-over` neede
 - Found in the same review, older than these commits, fixed in ticket 03:
   - When Chrome never answers a mouse press that was sent, the Agent gets a bare `TIMEOUT` from the Space's queue, not `INPUT_INTERRUPTED` with the dispatched count.
   - If the action ends right after a native drop, the held button may not be released.
+
+## Independent review of the last changes
+
+On 2026-12-26 Codex read everything since 3b52957 twice, against the standards and against the tickets (40, 42, 43 and this one).
+
+Fixed, each with a test that fails without the fix (`tests/unit/emulation.test.ts`, `tests/unit/dock.test.ts`):
+
+- **`browser_emulate`:** when Chrome refused a part of a change, the new size could stay, if the emulation of before had none.
+- **`browser_intercept`:** a rule was told as set although a cross-site frame had not taken it, for example because the Person had just taken over. Only a frame that is gone is passed over now.
+- **`browser_intercept`:** a request during a refused removal of its rule went to the real server. The rules of before now answer until Chrome has taken the change.
+- **The window in front (ticket 43):** a window that had the focus only for a press of the Agent still counted as in front, when the focus went back to another program. The extension now asks Chrome after the half second.
+- **`dock-click`:** the loop in which the Person presses keys could have run zero times. The test now asks for at least one.
+
+Not changed, with the reason:
+
+- **A frame that changes its process under an extension from before `frameSession`:** such an extension cannot say where the frame is. Both parts are updated together. A known limit.
+- **Longer waits in `results`, `dock-click-pointer` and `input-deadline`:** each is longer than what the product itself allows or needs on a cold machine, and the product's limits did not change. The tests still fail with the defect they guard against (`results`: tried, ticket 40).
+- **`person-focus`, `kept-page`, `agent-field`, `emulation`:** the tests now expect what macOS, Brave or Chrome do by themselves; the reasons are in tickets 40, 42 and above. `browser_select` runs on macOS in the same test.

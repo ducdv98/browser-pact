@@ -41,7 +41,8 @@ export function mergeEmulation(previous: Emulation | undefined, request: Emulati
 
 export interface EmulationCommand { method: string; params: JsonObject }
 
-export function emulationCommands(state: Emulation | undefined): EmulationCommand[] {
+/** `refused` is a change that Chrome took only in part: a size that it set and `state` does not have is taken back. */
+export function emulationCommands(state: Emulation | undefined, refused?: Emulation): EmulationCommand[] {
   if (!state) {
     return [
       { method: 'Emulation.clearDeviceMetricsOverride', params: {} },
@@ -60,6 +61,8 @@ export function emulationCommands(state: Emulation | undefined): EmulationComman
     });
   } else if (state.deviceScaleFactor !== undefined) {
     commands.push({ method: 'Emulation.setDeviceMetricsOverride', params: { width: 0, height: 0, deviceScaleFactor: state.deviceScaleFactor, mobile: state.mobile ?? false } });
+  } else if (refused) {
+    commands.push({ method: 'Emulation.clearDeviceMetricsOverride', params: {} });
   }
   // A device-sized view uses overlay scrollbars, so the page sees exactly the emulated width.
   commands.push({ method: 'Emulation.setScrollbarsHidden', params: { hidden: state.width !== undefined } });

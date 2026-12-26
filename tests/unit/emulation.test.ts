@@ -27,9 +27,14 @@ test('no emulation resets every override and rules match URL globs', () => {
 });
 
 function engineWithControl() {
-  const chrome = { control: true, sent: [] as string[] };
+  const chrome = {
+    control: true, sent: [] as string[],
+    /** Runs before Chrome takes a command, and can refuse it. */
+    before: (_method: string, _sessionId?: string): unknown => undefined,
+  };
   const broker = Object.assign(new EventEmitter(), {
-    request: async (_op: string, { method, params }: { method: string; params: { userAgent?: string } }) => {
+    request: async (_op: string, { method, params, sessionId }: { method: string; params: { userAgent?: string }; sessionId?: string }) => {
+      await chrome.before(method, sessionId);
       if (!chrome.control) throw Object.assign(new Error('The human has control.'), { code: 'USER_IN_CONTROL' });
       if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'top', loaderId: 'document' } } };
       if (/^(Emulation|Network\.emulate|Fetch)/.test(method)) chrome.sent.push(method === 'Emulation.setUserAgentOverride' ? `agent ${params.userAgent}` : method);
@@ -37,7 +42,8 @@ function engineWithControl() {
     },
   });
   const engine = new Engine(broker as unknown as BrokerClient);
-  return { chrome, engine };
+  const tell = (method: string, params: object) => broker.emit('event', { type: 'cdp', tabId: 1, method, params });
+  return { chrome, engine, tell };
 }
 
 test('a change of emulation or interception that the browser refused changes nothing', async () => {
@@ -66,4 +72,62 @@ test('a change waits until the emulation of before is back', async () => {
   assert.deepEqual(chrome.sent.filter((sent) => sent.startsWith('agent')), ['agent Before', 'agent After']);
   const last = chrome.sent.indexOf('agent After');
   assert.ok(chrome.sent.indexOf('Network.emulateNetworkConditions') < last, 'The two should not mix');
+});
+
+test('a refused change takes the size back that the emulation of before does not have', async () => {
+  const { chrome, engine } = engineWithControl();
+  const state = await engine.ensureTab(1);
+  await engine.changeSettings(state, () => ({ emulation: { colorScheme: 'dark' } }));
+  chrome.sent.length = 0;
+  chrome.before = (method) => {
+    if (method !== 'Emulation.setTouchEmulationEnabled') return;
+    chrome.before = () => undefined;
+    throw new Error('Chrome refused it.');
+  };
+  await assert.rejects(engine.changeSettings(state, () => ({ emulation: { width: 393, height: 852 } })), /refused/);
+  await state.applying;
+  const size = chrome.sent.filter((method) => /DeviceMetricsOverride/.test(method));
+  assert.deepEqual(size, ['Emulation.setDeviceMetricsOverride', 'Emulation.clearDeviceMetricsOverride']);
+});
+
+test('an interception that a frame did not take is refused, unless the frame is gone', async () => {
+  for (const gone of [false, true]) {
+    const { chrome, engine, tell } = engineWithControl();
+    const state = await engine.ensureTab(1);
+    tell('Target.attachedToTarget', { sessionId: 'child', targetInfo: { type: 'iframe', targetId: 'frame' } });
+    chrome.before = (_method, sessionId) => {
+      if (!sessionId) return;
+      if (gone) tell('Target.detachedFromTarget', { sessionId });
+      // The Person takes over between the page and its frame.
+      else chrome.control = false;
+      throw new Error('The frame did not take it.');
+    };
+    const change = engine.changeSettings(state, () => ({ rules: [{ id: 'rule-1', urlPattern: '*' }] }));
+    if (gone) await change;
+    else await assert.rejects(change, { code: 'USER_IN_CONTROL' });
+    assert.equal(state.rules.length, gone ? 1 : 0);
+  }
+});
+
+test('a request during the removal of its rule still gets the answer of the rule', async () => {
+  const { chrome, engine, tell } = engineWithControl();
+  const state = await engine.ensureTab(1);
+  await engine.changeSettings(state, () => ({ rules: [{ id: 'rule-1', urlPattern: '*', status: 202 }] }));
+  chrome.sent.length = 0;
+  const request = (requestId: string) => tell('Fetch.requestPaused', { requestId, request: { url: 'http://shop.example/order-api' } });
+  chrome.before = (method) => {
+    if (method !== 'Fetch.disable') return;
+    chrome.before = () => undefined;
+    request('during');
+    throw new Error('Chrome refused it.');
+  };
+  await assert.rejects(engine.changeSettings(state, () => ({ rules: [] })), /refused/);
+  assert.ok(chrome.sent.includes('Fetch.fulfillRequest'), chrome.sent.join());
+  assert.ok(!chrome.sent.includes('Fetch.continueRequest'), chrome.sent.join());
+
+  await engine.changeSettings(state, () => ({ rules: [] }));
+  chrome.sent.length = 0;
+  request('after');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(chrome.sent, ['Fetch.continueRequest']);
 });

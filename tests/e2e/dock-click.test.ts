@@ -243,12 +243,15 @@ test('a mouse on the Dock does not stop the Agent, and what the Person does ther
     await time(async (done) => {
       await page.approach(button);
       // Chrome holds the page's own tasks back until it has painted after each press, and so also what the receipt asks.
+      let presses = 0;
       while (!done() && await editor(opened) !== text) {
+        presses += 1;
         await page.keys({ key: '7', code: 'Digit7', text: '7', windowsVirtualKeyCode: 55 });
         await page.moveMouse(button);
         await page.click(human);
         await delay(10);
       }
+      assert.ok(presses > 0, 'The Person should have pressed keys while the Agent typed');
     });
     assert.equal(await editor(opened), text);
     assert.deepEqual(await page.evaluate('observed.keys.filter(({ key }) => key === "7")'), []);

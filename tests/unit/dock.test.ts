@@ -150,10 +150,16 @@ test('a window counts as in front once it kept the focus, and until another brow
   const originalChrome = globalThis.chrome;
   t.after(() => { globalThis.chrome = originalChrome; });
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  let focus!: (id: number) => void;
+  let tell!: (id: number) => void;
+  let focused = 1;
+  const focus = (id: number) => { focused = id; tell(id); };
+  const wait = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await new Promise((resolve) => { setImmediate(resolve); });
+  };
   globalThis.chrome = { windows: {
-    WINDOW_ID_NONE: -1, onFocusChanged: { addListener(listener: typeof focus) { focus = listener; } },
-    getLastFocused: async () => ({ id: 1, focused: true }),
+    WINDOW_ID_NONE: -1, onFocusChanged: { addListener(listener: typeof tell) { tell = listener; } },
+    getLastFocused: async () => ({ id: 1, focused: true }), get: async (id: number) => ({ id, focused: id === focused }),
   } } as unknown as typeof chrome;
   const told: number[][] = [];
   const isFront = followFrontWindow((ids) => { told.push(ids); });
@@ -163,15 +169,25 @@ test('a window counts as in front once it kept the focus, and until another brow
   // A press of the Agent lends its window the focus.
   focus(2);
   assert.equal(isFront(1), false);
-  t.mock.timers.tick(300);
+  await wait(300);
   focus(1);
-  t.mock.timers.tick(1_000);
+  await wait(1_000);
   assert.deepEqual([isFront(1), isFront(2)], [true, false]);
 
   focus(2);
-  t.mock.timers.tick(1_000);
+  // Chrome can tell that the old window lost the focus after it told of the new one.
+  tell(-1);
+  await wait(1_000);
+  assert.equal(isFront(2), true);
   focus(-1);
-  t.mock.timers.tick(1_000);
+  await wait(1_000);
   assert.equal(isFront(2), true, 'Another program in front changes nothing');
   assert.deepEqual(told, [[1], [1], [1], [1], [2]]);
+
+  // Another program had the focus before the press, and gets it back.
+  focus(1);
+  await wait(300);
+  focus(-1);
+  await wait(1_000);
+  assert.deepEqual([isFront(1), isFront(2)], [false, true], 'A focus that was only lent does not count');
 });

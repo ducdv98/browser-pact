@@ -86,6 +86,8 @@ export interface TabState {
   extra: Map<string, unknown>;
   emulation?: Emulation;
   rules: InterceptRule[];
+  /** The rules from before a change that Chrome has not taken yet. They still answer. */
+  replacedRules?: InterceptRule[];
   control?: string;
   /** Since when the Person has paused the Agent, how often they have, and how long the ended pauses took. */
   pausedAt?: number;
@@ -563,7 +565,7 @@ export class Engine {
   }
 
   private async onPaused(state: TabState, sessionId: string | undefined, p: Record<string, any>) {
-    const rule = matchRule(state.rules, p.request.url);
+    const rule = matchRule([...state.rules, ...state.replacedRules ?? []], p.request.url);
     const send = (method: string, params: JsonObject) => this.cdp(state.tabId, method, params, sessionId).catch(() => undefined);
     if (p.responseStatusCode !== undefined || p.responseErrorReason !== undefined) {
       await send('Fetch.continueResponse', { requestId: p.requestId });
@@ -607,24 +609,27 @@ export class Engine {
     return this.inTurn(state, async () => {
       const before = { emulation: state.emulation, rules: state.rules };
       const next = change();
-      const apply = async () => {
-        if ('emulation' in next) await this.applyEmulation(state);
+      const apply = async (refused?: Emulation) => {
+        if ('emulation' in next) await this.applyEmulation(state, refused);
         if ('rules' in next) await this.applyRules(state);
       };
       Object.assign(state, next);
+      state.replacedRules = before.rules;
       try {
         await apply();
       } catch (error) {
         Object.assign(state, before);
         // Chrome may have taken a part of it.
-        void this.inTurn(state, apply).catch(() => undefined);
+        void this.inTurn(state, () => apply(next.emulation)).catch(() => undefined);
         throw error;
+      } finally {
+        state.replacedRules = undefined;
       }
     });
   }
 
-  private async applyEmulation(state: TabState) {
-    for (const { method, params } of emulationCommands(state.emulation)) {
+  private async applyEmulation(state: TabState, refused?: Emulation) {
+    for (const { method, params } of emulationCommands(state.emulation, refused)) {
       this.requireCurrent(state);
       await this.cdp(state.tabId, method, params);
     }
@@ -638,8 +643,11 @@ export class Engine {
     await this.cdp(state.tabId, method, params);
     for (const { sessionId } of [...state.frameSessions.values()]) {
       this.requireCurrent(state);
-      // The frame may be gone.
-      await this.cdp(state.tabId, method, params, sessionId).catch(() => undefined);
+      await this.cdp(state.tabId, method, params, sessionId).catch(async (error: unknown) => {
+        // The frame may be gone, which Chrome tells before it answers this. It fails if the Person has taken over.
+        await this.cdp(state.tabId, method, params);
+        if ([...state.frameSessions.values()].some((frame) => frame.sessionId === sessionId)) throw error;
+      });
     }
   }
 
