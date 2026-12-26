@@ -4,13 +4,13 @@
 
 **Blocked by:** None
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Where it comes from:** hosted run 51713531061 on a4ea56c, `person-focus` on macOS and macOS Brave, twice each. It was the first time that this file ran on macOS.
 
-- [ ] The click is reported as done, and the page gets exactly one click
-- [ ] `results` and `person-focus` pass five times in a row on macOS and macOS Brave
-- [ ] A test fails without the fix; no test is skipped or loosened
+- [x] The click is reported as done, and the page gets exactly one click (`results`, "a click on a native list opens it, and the page gets one click")
+- [x] `results` and `person-focus` pass five times in a row on macOS and macOS Brave (six rounds each without a failure, in two halves of three: 51885653168 and 51885648224 on c5c37ab, and 51891445952 on cc38184)
+- [x] A test fails without the fix; no test is skipped or loosened (`person-focus` expects the old value of the list on macOS, see the decision below)
 
 ## Cause
 
