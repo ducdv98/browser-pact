@@ -167,6 +167,48 @@ test('one click works on the Dock when the page stands still while the mouse is 
   });
 });
 
+test('one click works on the Dock when the mouse sets off between two steps and Chrome is slow to close the gate', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, tabId, batch } = await openBrokerPage(harness, 'Sets off', `${harness.urls.main}/input.html`);
+    const worker = await extensionWorker(harness);
+    await focusWindow(harness, await worker.evaluate<number>(`chrome.tabs.get(${tabId}).then(({ windowId }) => windowId)`));
+    const dock = dockOn(page);
+    const button = await dock.center(await dock.button('Take over'));
+    await page.moveMouse(away);
+    // On a busy machine the answer to a closing took more than half a second.
+    await worker.evaluate(`{
+      let gaps = 0;
+      let stepped = false;
+      const opened = Promise.withResolvers();
+      globalThis.thirdGap = opened.promise;
+      const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+      chrome.debugger.sendCommand = async (target, method, params) => {
+        const result = await send(target, method, params);
+        if (method === 'Input.setIgnoreInputEvents') {
+          if (params.ignore) await new Promise((resolve) => setTimeout(resolve, 600));
+          // The gate also opens for each step. Only the opening after it is one between two steps.
+          else if (stepped) { stepped = false; if (++gaps === 3) opened.resolve(true); }
+        } else if (method === 'Input.dispatchMouseEvent') stepped = true;
+        return result;
+      };
+    }`);
+    void batch(Array.from({ length: 40 }, (_, index) => ({
+      method: 'Input.dispatchMouseEvent' as const, params: { type: 'mouseMoved', x: 2 + index % 2, y: 2 }, delayMs: 300,
+    })), 60_000).catch(() => undefined);
+    await worker.evaluate('thirdGap');
+    // Still on its way when the next step is due.
+    for (let move = 1; move <= 20; move++) {
+      void page.moveMouse({ x: away.x + (button.x - away.x) * move / 20, y: away.y + (button.y - away.y) * move / 20 });
+      await delay(25);
+    }
+    await delay(150);
+    void page.pressMouse(button);
+    await delay(80);
+    void page.releaseMouse(button);
+    await dock.button('Give back');
+  });
+});
+
 test("a Person at the Dock during a drag leaves the Agent's drag whole", async () => {
   await withHarness({}, async (harness) => {
     const opened = await openDockPage(harness, 'drag.html');

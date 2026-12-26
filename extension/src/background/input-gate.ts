@@ -283,11 +283,13 @@ export class InputGate {
       const from = performance.now();
       const before = followed;
       let asked = false;
-      while (followed < MOUSE_FOLLOW_MS && !atDock() && !this.channel.pressingBeside(tabId) && !unshielded.size && !signal.aborted && !deadline.expired) {
+      while (followed < MOUSE_FOLLOW_MS && !atDock() && !this.channel.pressingBeside(tabId) && !unshielded.size && !nativeDrag() && !signal.aborted && !deadline.expired) {
         if (!still()) {
           asked = false;
           await pause();
         } else if (asked) {
+          // At rest: the next gap waits only for a move after this.
+          gapAt = performance.now();
           return;
         } else {
           asked = true;
@@ -297,6 +299,16 @@ export class InputGate {
         }
         followed = before + performance.now() - from;
       }
+    };
+    /**
+     * Asked right before a step closes the gap: the mouse can have set off since it opened, and Chrome can take long to
+     * close the gate. Tells whether time has passed, and the step has to start again.
+     */
+    const followedLate = async () => {
+      if (!native.wants('gap') || this.channel.dock(tabId).movedAt < gapAt || followed >= MOUSE_FOLLOW_MS || atDock()
+        || unshielded.size || nativeDrag() || (state.pressed && !dragging) || state.touch) return false;
+      await followMouse();
+      return true;
     };
     /** Lets the Person's mouse in while no permit is there. Only with the blocker up: a page can remove the listeners of a frame. */
     const openGap = async () => {
@@ -413,6 +425,7 @@ export class InputGate {
         }
         // Frames between the top document and the destination must not cover it; only the destination gets a permit.
         for (const each of [...destination.path, ...destination.under?.path ?? []]) await arm(each);
+        if (await followedLate()) { index -= 1; continue; }
         if (destination.crossOrigin && isPointerInput(step)) {
           await native.want('gap', false);
           await setCovered(false, true);
@@ -447,6 +460,7 @@ export class InputGate {
         if (judged && this.channel.frameIds(tabId).length > 1) {
           await Promise.all(this.channel.frameIds(tabId).map((frameId) => ask({ frameId }, { type: 'gate-reset' }).catch(() => undefined)));
         }
+        if (await followedLate()) { index -= 1; continue; }
         const permit = this.permitFor(step, destination.points);
         if (step.drag === 'native') Object.assign(permit, { kind: 'drag', secret });
         // The top document has no permit when a frame gets the step, but it sees the pointer pass.
