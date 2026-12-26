@@ -26,13 +26,18 @@ async function trace(harness: Harness) {
   const worker = await extensionWorker(harness);
   await worker.evaluate(`{
     globalThis.trace = [];
-    const add = (...entry) => { trace.push([Date.now(), ...entry]); if (trace.length > 3000) trace.splice(0, 1000); };
+    const add = (...entry) => { trace.push([Date.now(), ...entry]); if (trace.length > 6000) trace.splice(0, 1000); };
     const send = chrome.debugger.sendCommand.bind(chrome.debugger);
     chrome.debugger.sendCommand = async (target, method, params) => {
       const show = method === 'Input.setIgnoreInputEvents';
       if (show) add(params.ignore ? 'close' : 'open');
       try { return await send(target, method, params); } finally { if (show) add(params.ignore ? 'closed' : 'opened'); }
     };
+    chrome.runtime.onConnect.addListener((port) => {
+      const f = port.sender?.frameId; const post = port.postMessage.bind(port);
+      try { port.postMessage = (m) => { if (m?.type === 'state') add(f, 'front=' + m.state?.front); else if (m?.type !== 'cursor') add(f, '>' + m?.type, m?.id ?? '', m?.paint ? 'PAINT' : ''); return post(m); }; } catch (e) { add('nowrap', String(e)); }
+      port.onMessage.addListener((m) => { if (m?.type === 'gate-reply') add(f, '<', m.id); });
+    });
     chrome.runtime.onConnect.addListener((port) => port.onMessage.addListener((m) => {
       if (['dock-pointer', 'human-press', 'human-button', 'mouse-moved', 'action'].includes(m?.type)) add(port.sender?.frameId, JSON.stringify(m));
     }));
