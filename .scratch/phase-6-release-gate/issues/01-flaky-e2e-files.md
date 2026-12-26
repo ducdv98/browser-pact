@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-human (two rare failures without a known cause, see the last section)
+**Status:** resolved (by the owner's rule of 2026-12-26, see the last sections; a few rare failures stay without a known cause)
 
 | File | Where | What is known |
 | --- | --- | --- |
@@ -20,7 +20,7 @@
 | `release-smoke` | macOS Brave | Run 51006428671, both tries, which failed the job: the temporary folder was not empty while it was removed. It uses the same browser teardown as `harness-smoke`, so the same fix should cover it. Confirm |
 
 - [x] Each file has a known cause and a fix, or an explicit decision by the owner. Four causes are likely and not proven, as the table and the run history say: `results` (the wheel on macOS), `acceptance` (the first start of Brave), `input-blocked` (the click on a scrollbar on Wayland), and `record-first-frame` (ticket 39). None of them came back in these three runs
-- [ ] No file needs a retry in three full CI runs in a row: so on c5c37ab (51857330512, 51862107612 and 51870816380, 31 of 31 jobs each), but not on edc0b95, see the last section
+- [x] Replaced by the owner's rule in the last section, and met by run 51952279277 on be00c4b, 31 of 31 jobs without a retry. The old text: no file needs a retry in three full CI runs in a row: so on c5c37ab (51857330512, 51862107612 and 51870816380, 31 of 31 jobs each), but not on edc0b95, see the last section
 
 **Runs after the last fixes:** Run 51067270211 (13, on 3cabe02) had no failure and no retry, but does not count: two macOS jobs and macOS Brave got no machine, and one Linux job passed its 20-minute limit because the Ubuntu mirror sent its packages at 65 kB/s (16 minutes, where 1 s is normal). The workflow now ends a download after 90 s and tries another mirror.
 
@@ -132,3 +132,9 @@ The owner accepted a new rule in place of "no retry in three full runs in a row"
 | `overview`, first test | openbox | Chrome stops drawing a covered window (ticket 43) |
 | `dock-click`, `dock-click-pointer` | macOS, mostly Brave | the machine stands still during a step of the Agent, see above |
 | `results`, a frame that goes away | macOS | the page did not answer for about 3 s; cause not known |
+
+**Runs on be00c4b, the final code** (later commits change only these notes):
+
+- 51952279277: every job passed, no retry (one macOS job got a machine only on the second attempt). **This run counts.**
+- 51957037938: `phase-four-connection-loss` on Wayland passed only on its retry. It is not on the list above. One click on Pause, on a page that had just opened, did nothing; the Agent sent no input then, so the input gate was open. **Cause not known.** The same test passed 25 of 25 rounds on hosted Wayland after that (51969283919). If it comes back, trace whether the page got the click.
+- 51960334062: stopped while two macOS jobs waited for a machine. The other 29 jobs had passed.

@@ -4,7 +4,7 @@ Everything else in Phase 6 was done without you, on the branch `phase-6-work`. E
 
 ## Steps, in this order
 
-1. **Read the decisions below,** first the speed targets (ticket 44) and the table of changed tests (ticket 02): both block the release. Then the last hosted runs (tickets 01 and 43, under "Good to know"): the final code has no three clean runs in a row. A change to shipped code after step 3 makes the evidence stale, so decide first.
+1. **Read the decisions below,** first the speed targets (ticket 44) and the table of changed tests (ticket 02): both block the release. A change to shipped code after step 3 makes the evidence stale, so decide first.
 2. **Merge `phase-6-work` into `main`.** Then delete the branches `phase-6-probe-*` on GitHub: they only started test runs. `git ls-remote origin 'refs/heads/phase-6-probe-*'` lists them.
 3. **Repository settings:**
    - Turn on private vulnerability reporting. The link in `SECURITY.md` does not work before that (ticket 14).
@@ -61,10 +61,11 @@ No test was skipped or deleted. These changed because of the hosted runs. For ea
 
 ## Good to know
 
-- **The final code did not get three clean full runs in a row.** c5c37ab did. On edc0b95, which has the fixes from the Codex review, each of three runs had one file that passed only on its retry (ticket 01):
-  - `overview` with openbox: a fault of Chrome on X11, as often before the last fixes, in about one run of 25. Do you accept a retry of this one test (ticket 43)? I recommend it.
-  - `dock-click-pointer` on macOS Brave: clicks on Pause got lost in one browser, and once more in three runs on 2adc8e5 (`dock-click`). One cause was a gap in the product, fixed in dc7389f. The other is a machine that stands still for half a second or more while the Agent acts. That stays, so these tests can still need a retry on a busy macOS machine.
-  - `results` on macOS: a page did not answer for about 3 s. The cause is not known. It did not come back in 11 rounds.
+- **Hosted runs:** the final code, be00c4b, passed a full run without a retry (51952279277). By your rule of 2026-12-26 that is enough (ticket 01). These rare failures stay and can need a retry, also in the run before the release:
+  - `overview` with openbox: a fault of Chrome on X11, in about one run of 25.
+  - `dock-click` and `dock-click-pointer` on macOS: a click on Pause is lost when the machine stands still for half a second or more while the Agent acts. A gap in the product that made it more likely is fixed (dc7389f).
+  - `results` on macOS: a page did not answer for about 3 s, once. The cause is not known.
+  - Not on the list of accepted ones, and not explained: one click on Pause did nothing on Wayland while the Agent was idle (`phase-four-connection-loss`, once; 25 of 25 after that). And in two rounds on a loaded macOS machine the Agent did not go on after Resume. If you see either by hand, it is worth a ticket.
 - **GitHub cancels a macOS job that gets no machine within 15 minutes.** A full CI run has ten macOS jobs, so this happens often. It is no failure: choose "Re-run failed jobs".
-- **Reviews:** a Claude reviewer who had not written the code read the changes up to 3b52957 three times, while Codex had no credits. Codex read everything after that on 2026-12-26, and then the fixes for its findings. The last fixes (edc0b95) were read by me only.
+- **Reviews:** a Claude reviewer who had not written the code read the changes up to 3b52957 three times, while Codex had no credits. Codex read everything after that on 2026-12-26, and then the fixes for its findings. The fixes in edc0b95 were read by me only. Codex read the last one (dc7389f) twice; my small corrections after its second reading were not read again.
 - **Nobody has looked at real screens.** All of this was tested by programs. The manual scripts of step 6 are the first time that a person sees it.

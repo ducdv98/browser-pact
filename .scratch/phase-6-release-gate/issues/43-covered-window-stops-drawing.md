@@ -4,14 +4,14 @@
 
 **Blocked by:** None
 
-**Status:** ready-for-human (the owner decides about what is left, see the last section)
+**Status:** resolved (the rest is a fault of Chrome; the owner's rule for hosted runs in ticket 01 accepts a retry for it)
 
 **Where it comes from:** hosted run 51734100345 on 4c7f994, `overview` with openbox: no preview within 5 s.
 
 - [x] The cause is known and measured
 - [x] The extension no longer makes it likely
 - [x] A test fails without the fix; no test is skipped or loosened
-- [ ] The hosted runs of ticket 01 pass with it: three clean runs on c5c37ab, but `overview` with openbox needed a retry in a run on edc0b95
+- [x] The hosted runs of ticket 01 pass with it, by the rule there (51952279277 on be00c4b without a retry). Before: three clean runs on c5c37ab, but `overview` with openbox needed a retry in a run on edc0b95
 
 ## Cause
 
