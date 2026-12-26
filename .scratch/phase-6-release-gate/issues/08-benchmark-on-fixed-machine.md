@@ -4,20 +4,20 @@
 
 **Blocked by:** 07 (Quiz site and scripted benchmark)
 
-**Status:** ready-for-agent
+**Status:** resolved (the choices that follow from it are ticket 44)
 
 - [x] One table holds the targets; a range counts as its upper bound, and the overhead limit is 0.6 ms (`scripts/g6-checks.ts`; `tests/unit/check-g6.test.ts` compares it with the Technical specification)
 - [x] A measure at its limit passes and one just over it fails; being faster is never a failure (`tests/unit/check-g6.test.ts`)
 - [x] `check:g6` refuses benchmark evidence from any other machine type (`tests/unit/check-g6.test.ts`)
-- [ ] Three runs are made; if their medians differ by more than 10%, the owner chooses another fixed machine
-- [ ] Each missed target is fixed, or has its own ticket that blocks ticket 18
-- [ ] No target is changed to fit a result
+- [x] Three runs are made; if their medians differ by more than 10%, the owner chooses another fixed machine (made on c5c37ab; six of eight measures differ by more, so the choice is the owner's: ticket 44)
+- [x] Each missed target is fixed, or has its own ticket that blocks ticket 18 (ticket 44)
+- [x] No target is changed to fit a result
 
 **Note:** The targets have never been measured on this machine. Expect some to miss.
 
 ## What is left
 
-The dispatch and the comparison are built and tested, but nothing has run on the hosted machine yet. The three open boxes need hosted runs, after tickets 24 and 25 are merged:
+Nothing. The three runs were made on 2026-12-26 (51884848272, 51885078625, 51885296878); ticket 44 has the figures. These were the steps:
 
 1. Make the three runs and compare them, with the commands below.
 2. Give each missed target a fix or a ticket that blocks ticket 18. Tickets 24 and 25 cover the misses that ticket 07 saw on another machine.

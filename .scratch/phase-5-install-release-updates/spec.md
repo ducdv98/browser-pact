@@ -7,13 +7,14 @@ Source: Roadmap, Phase 5 (exit gate G5). Builds on the PRD (FR-10), the Architec
 ## Phase dates
 
 - Started 2026-12-21; tickets 01 to 13 implemented and green locally the same day; ticket 14 (real rehearsal) done 2026-12-21 (see G5 status below).
-- Carried-over verification debt: the hosted CI matrix has not run G2, G3 or G4. Phase 5 adds the first workflow that cannot be tested locally end to end (release attestation), so a real run on the origin repository is part of G5.
+- The hosted CI matrix has confirmed G2, G3 and G4 since (see their specs). Phase 5 adds the first workflow that cannot be tested locally end to end (release attestation), so a real run on the origin repository is part of G5.
 
 ## G5 status
 
 - Local evidence (2026-12-21, arm64 Chromium 161): every unit file passes (`npm test`), and every e2e file including `release-smoke` passes, G1 to G4 included. `release-smoke` installs the built release through the installer into a throwaway profile, loads its real extension in headless Chromium and sees the bundled Broker report `ready` with layout `release`.
 - The production Sigstore verifier was checked against a real signed provenance bundle (kept as a test fixture). Attestations are signed by GitHub's own Sigstore instance, so two roots are pinned: the public-good root and GitHub's. The public-good path (transparency-log and SCT thresholds) has no real bundle to test against yet.
-- **Open, needs a human:** the hosted CI matrix has not run G2 to G5; the release workflow has never run on the origin repository; the real 0.0.1 to 0.0.2 update, the forced rollback and the 6-hour wait (ticket 14) are not done; GNOME Wayland focus guard on a real session and Brave on macOS are untested. Tag pushes publish releases from the origin repository, so they were not done without the owner's go-ahead.
+- **The files of G5 hold on the whole hosted CI matrix** (runs 51857330512, 51862107612 and 51870816380 on c5c37ab, 2026-12-26, no retry of a test: Linux x64 (headless, xvfb, openbox, Wayland), Linux arm64, macOS, and Brave on Linux and macOS).
+- **Open on 2026-12-21, needs a human:** the release workflow has never run on the origin repository; the real 0.0.1 to 0.0.2 update, the forced rollback and the 6-hour wait (ticket 14) are not done; GNOME Wayland focus guard on a real session and Brave on macOS are untested. Tag pushes publish releases from the origin repository, so they were not done without the owner's go-ahead.
 - Work was done by Claude directly because the delegated Codex runs hit their quota after ticket 01.
 
 ## Problem Statement
@@ -234,5 +235,5 @@ G5 holds when the unit files `install*`, `updater`, `update-*`, `tar`, `prepare`
 - Update: with v0.0.2 six hours old, the 0.0.1 Broker downloaded, verified and unpacked it, switched `current` and `extension/`, the extension reloaded, reconnected as 0.0.2 and the Broker confirmed it (`badVersions` empty, switch record cleared).
 - Rollback (no faulty release published): a hand-built 0.0.3 with a broken extension was switched in with the real watchdog. About 60 s later the watchdog restored 0.0.2 on `current` and `extension/` with `badVersions["0.0.3"] = 1`; a restarted browser reconnected as 0.0.2.
 - Finding: Chrome disables an unpacked extension on reload when developer mode is off, which shows up as a rollback. The rehearsal profile needed developer mode on (as every real unpacked install does).
-- Still open: hosted CI for G2 to G5, GNOME Wayland focus guard, Brave on macOS.
+- Still open: the GNOME Wayland focus guard in a real session (Phase 6, ticket 16). Hosted CI and Brave on macOS have passed since.
 

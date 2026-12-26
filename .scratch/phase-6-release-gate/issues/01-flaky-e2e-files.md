@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 | File | Where | What is known |
 | --- | --- | --- |
@@ -19,8 +19,8 @@
 | `emulation` | Wayland, macOS Brave | Wayland: the Dock's Give back button was not found after Take over. macOS Brave: the cross-site frame was missing. Both fixed in the test: Chrome holds back `resize`, and so the Dock's move, while a window is covered, so the test brings it forward first; and it waits for the cross-site frame. Confirm |
 | `release-smoke` | macOS Brave | Run 51006428671, both tries, which failed the job: the temporary folder was not empty while it was removed. It uses the same browser teardown as `harness-smoke`, so the same fix should cover it. Confirm |
 
-- [ ] Each file has a known cause and a fix, or an explicit decision by the owner
-- [ ] No file needs a retry in three full CI runs in a row
+- [x] Each file has a known cause and a fix, or an explicit decision by the owner. Four causes are likely and not proven, as the table and the run history say: `results` (the wheel on macOS), `acceptance` (the first start of Brave), `input-blocked` (the click on a scrollbar on Wayland), and `record-first-frame` (ticket 39). None of them came back in these three runs
+- [x] No file needs a retry in three full CI runs in a row (51857330512, 51862107612 and 51870816380 on c5c37ab, 31 of 31 jobs each)
 
 **Runs after the last fixes:** Run 51067270211 (13, on 3cabe02) had no failure and no retry, but does not count: two macOS jobs and macOS Brave got no machine, and one Linux job passed its 20-minute limit because the Ubuntu mirror sent its packages at 65 kB/s (16 minutes, where 1 s is normal). The workflow now ends a download after 90 s and tries another mirror.
 
@@ -47,6 +47,7 @@ Run 51071981253 (14) was not clean: the new Dock click test in `take-over` neede
   - `input-deadline` on Wayland needed a retry: a question to the page got lost while it loaded again. The test now asks again.
 - 51842624017, 51850424552 and 51853563827 on 72cf04d: the first two were clean (31 of 31), the third needed one retry. The cause was in a test:
   - `dock-persistence` on macOS Brave: Tab in a cross-site frame did not lead to the Dock. The test pressed it when the frame's document was there, but the frame's shield comes a moment later. With that message 300 ms late it fails the same way locally. The test now waits for the shield.
+- **51857330512, 51862107612 and 51870816380 on c5c37ab: all clean, 31 of 31 jobs, no retry of a test.** 1, 6 and 19 times a macOS job got no machine and was started again.
 
 **Also seen:**
 

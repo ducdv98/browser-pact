@@ -7,7 +7,7 @@ Source: Roadmap, Phase 3 (exit gate G3). Builds on the PRD, the Architecture des
 ## Phase dates
 
 - Started 2026-12-20 (first ticket claimed); ended 2026-12-20 (G3 closed locally).
-- Hosted CI matrix: not verified. GitHub Actions reports zero runs for the origin repository, so G2 and G3 have only local evidence: `check:g3` passes locally (headless); the G3 e2e files also passed under the openbox display mode, and headless and xvfb were checked with targeted reruns. The hosted run must be checked once CI is registered.
+- **G3 holds on the whole hosted CI matrix** (runs 51857330512, 51862107612 and 51870816380 on c5c37ab, 2026-12-26, no retry of a test: Linux x64 (headless, xvfb, openbox, Wayland), Linux arm64, macOS, and Brave on Linux and macOS). Before that, on the day it was closed: `check:g3` passes locally (headless); the G3 e2e files also passed under the openbox display mode, and headless and xvfb were checked with targeted reruns.
 
 ## Problem Statement
 

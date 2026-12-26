@@ -7,12 +7,12 @@ Source: Roadmap, Phase 4 (exit gate G4). Builds on the PRD, the Architecture des
 ## Phase dates
 
 - Started 2026-12-21; G4 closed locally 2026-12-21 (see G4 status below).
-- Carried-over verification debt: the hosted CI matrix has not run G2 or G3 (see the Phase 2 and Phase 3 specs). G4 must not close on local evidence alone if CI is registered by then.
+- The hosted CI matrix has confirmed G2 and G3 since (see their specs).
 
 ## G4 status
 
 - `npm run check:g4` passes locally on arm64 Chromium 161 (no Google Chrome build exists for this machine) with ffmpeg present, so the MP4 and GIF export test ran.
-- The hosted CI matrix has not run G2, G3 or G4. Registering CI is still open; G4 must be re-run there.
+- **G4 holds on the whole hosted CI matrix** (runs 51857330512, 51862107612 and 51870816380 on c5c37ab, 2026-12-26, no retry of a test: Linux x64 (headless, xvfb, openbox, Wayland), Linux arm64, macOS, and Brave on Linux and macOS).
 - Standards and spec reviews were run through Codex; findings were fixed except two known limits: a recording does not capture the Person's own actions while the Person holds control (the debugger is detached), and report request capture reads the engine's 400-entry network log.
 
 ## Problem Statement

@@ -8,7 +8,7 @@ Source: Roadmap, Phase 2 (exit gate G2). Builds on the PRD, the Architecture des
 
 - Phase 2 starts on the day its first ticket is claimed. Record start and end dates here, so the remaining phases can be estimated after G2.
 - Started 2026-12-20 (ticket 01 claimed). Ended 2026-12-20 (ticket 18).
-- Verification state: `npm run check:g2` passes locally (31 files: the G2 unit and e2e files and the G1 gate) and `npm test` passes, on Linux arm64 with Chromium 161, headless. The hosted CI matrix (Linux x64 Chrome, macOS, Brave) has not run these tests yet, so G2 is not yet confirmed on every platform.
+- Verification state: `npm run check:g2` passes locally (31 files: the G2 unit and e2e files and the G1 gate) and `npm test` passes, on Linux arm64 with Chromium 161, headless. **G2 holds on the whole hosted CI matrix** (runs 51857330512, 51862107612 and 51870816380 on c5c37ab, 2026-12-26, no retry of a test: Linux x64 (headless, xvfb, openbox, Wayland), Linux arm64, macOS, and Brave on Linux and macOS).
 - Known limits, to settle before G6: the MCP side does not yet turn "check before retrying" into "retry" for actions of several batches; scrollbars and borders are not excluded from the `INPUT_BLOCKED` judgement; `waitForText` counts text occurrences instead of installing a mutation watcher.
 
 ## Problem Statement

@@ -4,14 +4,14 @@
 
 **Blocked by:** None
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Where it comes from:** hosted run 51734100345 on 4c7f994, `overview` with openbox: no preview within 5 s.
 
 - [x] The cause is known and measured
 - [x] The extension no longer makes it likely
 - [x] A test fails without the fix; no test is skipped or loosened
-- [ ] The hosted runs of ticket 01 pass with it
+- [x] The hosted runs of ticket 01 pass with it (three clean runs on c5c37ab)
 
 ## Cause
 
