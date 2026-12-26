@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** resolved
+**Status:** ready-for-human (two rare failures without a known cause, see the last section)
 
 | File | Where | What is known |
 | --- | --- | --- |
@@ -20,7 +20,7 @@
 | `release-smoke` | macOS Brave | Run 51006428671, both tries, which failed the job: the temporary folder was not empty while it was removed. It uses the same browser teardown as `harness-smoke`, so the same fix should cover it. Confirm |
 
 - [x] Each file has a known cause and a fix, or an explicit decision by the owner. Four causes are likely and not proven, as the table and the run history say: `results` (the wheel on macOS), `acceptance` (the first start of Brave), `input-blocked` (the click on a scrollbar on Wayland), and `record-first-frame` (ticket 39). None of them came back in these three runs
-- [x] No file needs a retry in three full CI runs in a row (51857330512, 51862107612 and 51870816380 on c5c37ab, 31 of 31 jobs each)
+- [ ] No file needs a retry in three full CI runs in a row: so on c5c37ab (51857330512, 51862107612 and 51870816380, 31 of 31 jobs each), but not on edc0b95, see the last section
 
 **Runs after the last fixes:** Run 51067270211 (13, on 3cabe02) had no failure and no retry, but does not count: two macOS jobs and macOS Brave got no machine, and one Linux job passed its 20-minute limit because the Ubuntu mirror sent its packages at 65 kB/s (16 minutes, where 1 s is normal). The workflow now ends a download after 90 s and tries another mirror.
 
@@ -88,3 +88,15 @@ Not changed, with the reason:
 - **A frame that changes its process under an extension from before `frameSession`:** such an extension cannot say where the frame is. Both parts are updated together. A known limit.
 - **Longer waits in `results`, `dock-click-pointer` and `input-deadline`:** each is longer than what the product itself allows or needs on a cold machine, and the product's limits did not change. The tests still fail with the defect they guard against (`results`: tried, ticket 40).
 - **`person-focus`, `kept-page`, `agent-field`, `emulation`:** the tests now expect what macOS, Brave or Chrome do by themselves; the reasons are in tickets 40, 42 and above. `browser_select` runs on macOS in the same test.
+
+## Full runs on edc0b95: none of three clean
+
+After the fixes above, three full runs on edc0b95 (2026-12-26). In each run one file needed a retry. In the first run a Wayland job also failed before any test: the display server took 10.5 s to start and the script waited 10 s; it now waits up to 30 s. Six macOS jobs of the other two runs got no machine and did not run.
+
+| Run | File | What is known |
+| --- | --- | --- |
+| 51893165210 | `dock-click-pointer`, macOS Brave | Clicks on Pause got lost in three of five parts that share one browser. **Cause not known.** Not seen again: 18 of 18 rounds pass on macOS Brave (51903873509, 51908410849, 51906785694), and 6 of 6 on c5c37ab (51903847568). One idea was tried and is wrong: that the dots stand still when Chrome does not have the focus (12 of 12 pass with that forced, 51906733098). The test now tells the state of the page and the windows when a click is lost |
+| 51896524666 | `overview`, openbox | A fault of Chrome, as often before these fixes as after: ticket 43 |
+| 51900299001 | `results`, a frame that goes away, macOS | The page did not answer for about 3 s; the tool said so, and that nothing was sent. **Cause not known.** Not seen again in 11 finished rounds on macOS and macOS Brave (51903898516; one job reached its time limit in its last round) and 3 local ones |
+
+So the three clean runs on c5c37ab were partly luck.

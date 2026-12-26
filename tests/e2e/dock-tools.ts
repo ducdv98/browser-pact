@@ -1,6 +1,7 @@
 /** What the tests of the Dock share: a Person's mouse on it while the Agent acts. */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { TestContext } from 'node:test';
 import { toolResult, waitFor } from './g1-tools.ts';
 import { openPage } from './g2-tools.ts';
 import { extensionWorker, focusWindow } from './g3-tools.ts';
@@ -74,12 +75,12 @@ export async function countClosings(harness: Harness) {
 }
 
 /** Tests that need nothing of a new browser share one. Each opens a page of its own. */
-export function testsInOneBrowser(name: string, tests: readonly (readonly [name: string, run: (harness: Harness) => Promise<void>])[]) {
+export function testsInOneBrowser(name: string, tests: readonly (readonly [name: string, run: (harness: Harness, t: TestContext) => Promise<void>])[]) {
   test(name, (t) => withHarness({}, async (harness) => {
     let failure: unknown;
     for (const [title, run] of tests) {
-      await t.test(title, async () => {
-        try { await run(harness); } catch (error) { failure ??= error; throw error; }
+      await t.test(title, async (own) => {
+        try { await run(harness, own); } catch (error) { failure ??= error; throw error; }
       });
     }
     // The harness keeps its logs only when it hears of a failure.

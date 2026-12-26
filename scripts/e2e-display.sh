@@ -50,7 +50,8 @@ case "$mode" in
         --virtual-monitor 1280x900 --wayland-display "$WAYLAND_DISPLAY" &
       compositor=$!
       trap '\''kill "$compositor" 2>/dev/null || true; wait "$compositor" 2>/dev/null || true; rm -rf "$XDG_RUNTIME_DIR"'\'' EXIT
-      for ((attempt = 0; attempt < 100; attempt++)); do
+      # A hosted machine that has just started once needed 10.5 s.
+      for ((attempt = 0; attempt < 300; attempt++)); do
         if [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
           "$@"
           exit

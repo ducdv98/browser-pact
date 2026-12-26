@@ -5,7 +5,7 @@ import { buildDragPaths } from '../../shared/drag-paths.ts';
 import { away, countClosings, keepDoing, openDockPage, testsInOneBrowser } from './dock-tools.ts';
 import { expectToolError, toolResult, waitFor } from './g1-tools.ts';
 import { brokerError, brokerResult, center, openBrokerPage } from './g2-tools.ts';
-import { extensionWorker, focusWindow } from './g3-tools.ts';
+import { extensionWorker, focusWindow, windows } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 import { dockOn } from './person.ts';
 
@@ -15,7 +15,7 @@ testsInOneBrowser('one click works on the Dock while the Agent uses its pointer'
   ['drags', 'drag.html', 'drag', () => ({ from: '#pointer', to: '#drop' })],
   ['drags in a frame', 'drag.html?child=1', 'drag', () => ({ from: '#same-pointer', to: '#same-drop' })],
   ['scrolls', 'input.html', 'scroll', (round: number) => ({ dy: round % 2 ? -400 : 400 })],
-] as const).map(([name, path, tool, args]) => [`one click works on the Dock while the Agent ${name}`, async (harness) => {
+] as const).map(([name, path, tool, args]) => [`one click works on the Dock while the Agent ${name}`, async (harness, t) => {
   const opened = await openDockPage(harness, path);
   const { page, point, control } = opened;
   if (tool === 'scroll') await page.evaluate("document.body.style.height = '9000px'");
@@ -23,8 +23,19 @@ testsInOneBrowser('one click works on the Dock while the Agent uses its pointer'
     const work = keepDoing(opened, tool, args);
     await delay(400 + time * 70);
     assert.ok(work.running, 'The Agent should be busy');
-    await page.clickOnce(await point('Pause'));
-    await waitFor(control, (value) => value === 'AGENT_PAUSED', `Click ${time + 1}`);
+    const button = await point('Pause');
+    await page.clickOnce(button);
+    try {
+      await waitFor(control, (value) => value === 'AGENT_PAUSED', `Click ${time + 1}`);
+    } catch (error) {
+      // A lost click was seen once on a hosted machine (ticket 01), and nothing told why.
+      t.diagnostic(JSON.stringify({
+        button, now: await point('Pause').catch(String), working: work.running, errors: work.errors,
+        page: await page.evaluate('[document.hasFocus(), document.visibilityState, innerWidth, innerHeight]').catch(String),
+        windows: (await windows(harness)).map(({ id, focused, state }) => ({ id, focused, state })), own: opened.windowId,
+      }));
+      throw error;
+    }
     // The page is as the Agent left it: an action that ended leaves no button held.
     await page.clickOnce(await point('Resume'));
     await work.stop();
