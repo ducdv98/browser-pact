@@ -1,5 +1,6 @@
 /** What the tests of the Dock share: a Person's mouse on it while the Agent acts. */
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { test } from 'node:test';
 import { toolResult, waitFor } from './g1-tools.ts';
 import { openPage } from './g2-tools.ts';
@@ -14,8 +15,40 @@ export const shortText = text.slice(0, 52);
 export const away = { x: 300, y: 200 };
 
 let pages = 0;
+if (process.env.PROBE_LOAD ?? process.env.CI) for (let i = 0; i < 3; i++) {
+  const busy = spawn(process.execPath, ['-e', `const p = process.ppid; for (;;) { const e = Date.now() + 500; while (Date.now() < e); if (process.ppid !== p) process.exit(); }`], { stdio: 'ignore' });
+  busy.unref(); process.on('exit', () => busy.kill('SIGKILL'));
+}
+const traced = new WeakSet<Harness>();
+async function trace(harness: Harness) {
+  if (traced.has(harness)) return;
+  traced.add(harness);
+  const worker = await extensionWorker(harness);
+  await worker.evaluate(`{
+    globalThis.trace = [];
+    const add = (...entry) => { trace.push([Date.now(), ...entry]); if (trace.length > 3000) trace.splice(0, 1000); };
+    const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+    chrome.debugger.sendCommand = async (target, method, params) => {
+      const show = method === 'Input.setIgnoreInputEvents';
+      if (show) add(params.ignore ? 'close' : 'open');
+      try { return await send(target, method, params); } finally { if (show) add(params.ignore ? 'closed' : 'opened'); }
+    };
+    chrome.runtime.onConnect.addListener((port) => port.onMessage.addListener((m) => {
+      if (['dock-pointer', 'human-press', 'human-button', 'mouse-moved', 'action'].includes(m?.type)) add(port.sender?.frameId, JSON.stringify(m));
+    }));
+    chrome.windows.onFocusChanged.addListener((id) => add('focus', id));
+  }`);
+  (globalThis as any).dumpTrace = async () => {
+    const all = await worker.evaluate<any[]>('trace').catch(() => []);
+    const marks = ((globalThis as any).marks ?? []) as any[];
+    const at = marks.findLast(([, what]) => what === 'approach')?.[0] ?? 0;
+    const near = [...all, ...marks.map(([t, w]) => [t, 'PERSON', w])].filter(([t]) => t > at - 300 && t < at + 1500).sort((a, b) => a[0] - b[0]);
+    console.log('TRACE ' + near.map(([t, ...rest]) => `${t - at} ${rest.join(' ')}`).join(' | '));
+  };
+}
 
 export async function openDockPage(harness: Harness, path = 'input.html') {
+  await trace(harness);
   const opened = await openPage(harness, `Dock click ${++pages}`, `${harness.urls.main}/${path}`);
   await focusWindow(harness, opened.windowId);
   const dock = dockOn(opened.page);
