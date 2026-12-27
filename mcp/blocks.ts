@@ -14,4 +14,4 @@ export class Blocks {
 }
 
 export const text = (value: string) => ({ type: 'text' as const, text: value });
-export const json = (value: unknown) => text(JSON.stringify(value, null, 1));
+export const json = (value: unknown) => text(JSON.stringify(value));

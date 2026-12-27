@@ -1,6 +1,6 @@
 # Send JSON results without indentation
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 01
 
 ## Acceptance

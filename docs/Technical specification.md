@@ -418,7 +418,7 @@ On browser connection loss (including a service worker restart) recordings stop 
 
 ## MCP tools
 
-The MCP server registers 41 tools with zod input schemas. Every tool returns text content (JSON with 1-space indent) or, for screenshots, an image plus JSON. Errors return `isError: true` with text `CODE: message`. Common parameter types: `tabId` and `spaceId` are integers; a **target** is a string (`@12`, `text=Sign in`, `xpath=//button`, a CSS selector, or `x,y`). Every call is logged (time, agent name, tool, duration, outcome code) to `~/.browser-pact/logs/mcp-<pid>.log`, never arguments or results. When the broker is newer than the MCP server, the first tool result after that gets one extra text line telling the agent a restart picks up the update; tools keep working.
+The MCP server registers 41 tools with zod input schemas. Tools return text content, and screenshots can also include an image. JSON tool results use compact serialization without indentation, including JSON blocks returned with snapshots or images and the `browser_run` and `browser_report` replies. Errors return `isError: true` with text `CODE: message`. Common parameter types: `tabId` and `spaceId` are integers; a **target** is a string (`@12`, `text=Sign in`, `xpath=//button`, a CSS selector, or `x,y`). Every call is logged (time, agent name, tool, duration, outcome code) to `~/.browser-pact/logs/mcp-<pid>.log`, never arguments or results. When the broker is newer than the MCP server, the first tool result after that gets one extra text line telling the agent a restart picks up the update; tools keep working.
 
 In the parameter tables, an untyped parameter is a string unless a common type applies. A parameter is optional when marked with `?` or given a default. String length limits count Unicode code points. Conditions depending on another parameter or on browser state are checked when the tool runs.
 
@@ -819,7 +819,7 @@ A target must be a non-empty string; only `type()` and `scroll()` accept null. O
 | `note` | With `requestId`: `purpose`, `fields` (expected vs actual), `note`; the request becomes a key request. Without: a note line on the current step |
 | `update` | Change fields, `attempts {reproduced, total}`, `hypothesis` |
 | `get` | The draft, with request ids and its Markdown |
-| `export` | Writes `report.md`, `report.json` and `step-N.png` per step into `dir` (guarded) or `~/.browser-pact/reports/<time>-<title>/` |
+| `export` | Writes `report.md`, `report.json` (two-space indentation) and `step-N.png` per step into `dir` (guarded) or `~/.browser-pact/reports/<time>-<title>/` |
 
 Limits: 60 steps, 200 recorded actions, 5 key-request details per step, request and response bodies cut at 3000 chars. Per step: pages (Document), XHR and Fetch, and anything that writes (non-GET) or fails are listed; images, scripts, styles and other resources are only counted (“+ 12 images, 3 scripts”); pings, CSP reports and preflights are ignored. Identical GET or HEAD requests in one step show as one row `×N`.
 

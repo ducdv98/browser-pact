@@ -12,12 +12,12 @@
   {
     "scenario": "MCP setup",
     "call": "spaces_create",
-    "characters": 506
+    "characters": 416
   },
   {
     "scenario": "Long table",
     "call": "browser_navigate",
-    "characters": 102
+    "characters": 92
   },
   {
     "scenario": "Long table",
@@ -27,7 +27,7 @@
   {
     "scenario": "App page",
     "call": "browser_navigate",
-    "characters": 104
+    "characters": 94
   },
   {
     "scenario": "App page",
@@ -37,7 +37,7 @@
   {
     "scenario": "Noisy console",
     "call": "browser_navigate",
-    "characters": 111
+    "characters": 100
   },
   {
     "scenario": "Noisy console",
@@ -47,41 +47,41 @@
   {
     "scenario": "Noisy console",
     "call": "browser_console",
-    "characters": 138928
+    "characters": 98519
   },
   {
     "scenario": "Large API response",
     "call": "browser_network clear",
-    "characters": 20
+    "characters": 16
   },
   {
     "scenario": "Large API response",
     "call": "browser_evaluate",
-    "characters": 51910
+    "characters": 45404
   },
   {
     "scenario": "Large API response",
     "call": "browser_network list",
-    "characters": 182
+    "characters": 137
   },
   {
     "scenario": "Large API response",
     "call": "browser_network get",
-    "characters": 50170
+    "characters": 50085
   },
   {
     "scenario": "Form flow",
     "call": "browser_navigate",
-    "characters": 92
+    "characters": 82
   },
   {
     "scenario": "Form flow",
     "call": "browser_select",
-    "characters": 713
+    "characters": 704
   },
   {
     "scenario": "Form flow",
     "call": "browser_click",
-    "characters": 1098
+    "characters": 1041
   }
 ]

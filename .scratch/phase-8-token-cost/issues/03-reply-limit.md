@@ -1,6 +1,6 @@
 # Limit replies and save the full result to a file
 
-Status: ready-for-agent
+Status: claimed
 Blocked by: 01
 
 ## What
@@ -20,3 +20,13 @@ As `docs/adr/0001-oversized-replies-are-saved-to-a-file.md` says. Settle the def
 ## Comments
 
 2026-12-27, decided from the baseline: default 20,000 characters, hard maximum 100,000. Baseline replies ran from 46,000 (snapshots) to 139,000 (200 console warnings). The parameter is `maxChars`, only on the tools whose results can be large (snapshot, evaluate, cdp, network, console, events, run), to keep the tool list small. Snapshots keep `maxLines` as well.
+
+2026-12-27, design:
+
+- The limit covers all text blocks of one reply together, and is applied where the reply leaves the server, so calls made by a `browser_run` script are not affected.
+- The first block that does not fit is cut at a line end where possible. A receipt stays whole when the snapshot after it is what is too long.
+- The saved file holds the full text. JSON in it is indented, so that the Agent can search it line by line.
+- The file is named `reply-<time>-<random>` in `captures`. Files with that prefix older than 7 days are deleted when the server starts and when it saves one.
+- If saving fails, the reply is still cut and says that the full result could not be saved.
+- `maxChars` is an integer from 1,000 to 100,000 and is never passed on to the browser.
+- The server instructions are already at their maximum length, so they do not change: the notice in the reply and the parameter explain the limit.

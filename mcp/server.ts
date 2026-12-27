@@ -8,7 +8,7 @@ import { MCP_SERVER_NAME, cleanAgentName } from '../shared/identity.ts';
 import { ProtocolFailure, protocolError } from '../shared/protocol-error.ts';
 import type { ProtocolError } from '../shared/protocol.ts';
 import { BrokerClient } from './broker-client.ts';
-import { Blocks } from './blocks.ts';
+import { Blocks, json } from './blocks.ts';
 import { createCallLog } from './call-log.ts';
 import { Engine } from './engine.ts';
 import { lookForMore, takeLate } from './page-watch.ts';
@@ -117,7 +117,7 @@ async function runTool(definition: (typeof tools)[number], params: CallToolReque
     if (result instanceof Blocks) {
       return { reply: { content: [...result.blocks, ...extra], ...(result.isError ? { isError: true } : {}) }, code: result.code };
     }
-    return { reply: { content: [{ type: 'text', text: JSON.stringify(result, null, 1) }, ...extra] } };
+    return { reply: { content: [json(result), ...extra] } };
   } catch (error) {
     if (!(error instanceof ProtocolFailure)) console.error(error);
     return toolError(protocolError(error));

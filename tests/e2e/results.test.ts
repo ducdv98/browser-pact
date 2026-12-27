@@ -17,7 +17,9 @@ test('action receipts show only relevant redacted requests, navigation, modals, 
     // A cold machine can take some seconds for this. A wait whose questions fail comes back only near its end.
     const click = await reply('click', { target: '#save', waitForText: 'Order saved', waitTimeoutMs: 30_000, snapshot: true });
     assert.ok(performance.now() - clicked < 15_000, 'The receipt should come soon after the text');
-    const receipt = JSON.parse(textBlock(click));
+    const receiptText = textBlock(click);
+    const receipt = JSON.parse(receiptText);
+    assert.equal(receiptText, JSON.stringify(receipt), 'The JSON receipt should be compact');
     assert.match(receipt.clicked, /Save order/);
     assert.deepEqual(receipt.requests.map(({ method, url, status, ms }: {
       method: string; url: string; status: number; ms: number;
@@ -388,9 +390,13 @@ test('a navigation that starts after the receipt is told with the next result', 
       assert.doesNotMatch(texts.join(), /CDP_ERROR|find context/, `${ms} ms`);
       await waitFor(() => page.evaluate('document.title'), (title) => title === next.title, 'The page should navigate');
       replies.push(await reply('evaluate', { expression: '1 + 1' }));
-      const told = replies.filter((result) => [...lateNews(result), ...eitherNews(result)].some(({ navigated }) => navigated === true)
-        || /"navigated": true|PAGE_NAVIGATED/.test((result.content as { text?: string }[])[0].text ?? ''));
-      assert.ok(told.length >= 1, `${ms} ms: ${JSON.stringify(replies.map(({ content }) => content))}`);
+      const told = replies.some((result) => {
+        if ([...lateNews(result), ...eitherNews(result)].some(({ navigated }) => navigated === true)) return true;
+        const first = (result.content as { text?: string }[])[0]?.text ?? '';
+        if (result.isError) return first.startsWith('PAGE_NAVIGATED:');
+        return first.startsWith('{') && JSON.parse(first).navigated === true;
+      });
+      assert.ok(told, `${ms} ms: ${JSON.stringify(replies.map(({ content }) => content))}`);
     }
   });
 });

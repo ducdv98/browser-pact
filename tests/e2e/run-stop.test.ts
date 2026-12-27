@@ -43,7 +43,9 @@ test('browser_run uses real input, stops on takeover and drops commands queued w
     const failed = await callToolReply(0, 'browser_run', { tabId, script: "assert(false, 'Expected failure');" });
     assert.ok(Array.isArray(failed.content));
     const failureText = failed.content.filter((block) => block.type === 'text').map((block) => block.text);
-    assert.match(failureText[0], /SCRIPT_ERROR/);
+    const failure = JSON.parse(failureText[0]);
+    assert.equal(failure.error.code, 'SCRIPT_ERROR');
+    assert.equal(failureText[0], JSON.stringify(failure), 'The JSON script result should be compact');
     assert.match(failureText[1], /Input lab/);
     const log = await readFile(join(directory, 'browser-pact-home/logs', `mcp-${pids.agents[0]}.log`), 'utf8');
     const outcomes = log.trimEnd().split('\n').map((line) => JSON.parse(line)).filter(({ tool }) => tool === 'browser_run');
