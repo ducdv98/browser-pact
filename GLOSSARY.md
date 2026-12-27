@@ -65,6 +65,16 @@ The Person hands a Space to a chosen connected Agent from the overview.
 **Stop**:
 The Person ends the Agent's task in a Space; the Agent may claim it again only if the Person asks.
 
+### What the Agent reads
+
+**Snapshot**:
+A text outline of what a page shows, with a ref on each element the Agent can act on.
+_Avoid_: DOM dump, screenshot (which is an image)
+
+**Receipt**:
+The short account of what an action did to the page, returned with the action's result.
+_Avoid_: action result (when the account itself is meant)
+
 ### Parts the Person sees
 
 **Overview**:
