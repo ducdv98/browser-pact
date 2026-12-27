@@ -1,2 +1,2 @@
 // The release version. Kept equal to package.json and extension/manifest.json by a unit test.
-export const VERSION = '0.9.1';
+export const VERSION = '1.0.0';

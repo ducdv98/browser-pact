@@ -2,11 +2,9 @@
 
 Bug reports and fixes are welcome. Report a security problem in private, as [SECURITY.md](SECURITY.md) says, not in an issue.
 
-## Feature freeze
+## Changes
 
-**Until version 1.0, only fixes are accepted.** The [PRD](docs/PRD.md) and the [Technical specification](docs/Technical%20specification.md) say what 1.0 does, and they are frozen. New features wait until after 1.0. You can suggest one in an [issue](https://github.com/ducdv98/browser-pact/issues).
-
-A fix makes the code do what the specification says, and comes with a test that fails without it. Tests and corrections to documents are welcome too. For anything larger than a small fix, open an issue before you start.
+The [PRD](docs/PRD.md) and the [Technical specification](docs/Technical%20specification.md) say what version 1.0 does. A fix makes the code do what the specification says, and comes with a test that fails without it. Tests and corrections to documents are welcome too. Suggest a new feature in an [issue](https://github.com/ducdv98/browser-pact/issues), and open an issue before you start anything larger than a small fix.
 
 ## Requirements
 

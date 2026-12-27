@@ -8,8 +8,6 @@ It is for you if you use an agent that supports MCP on macOS or Linux, and want 
 
 *An Agent prepares an invoice in Fernway Billing. The red edge shows who’s driving. Use the Dock in the corner to take over.*
 
-browser-pact has not reached version 1.0 yet. Expect rough edges.
-
 ## How control works
 
 The Agent works in a **Space**: a separate browser window that belongs to one Agent. It opens behind your window where your system allows it, so you can go on working.

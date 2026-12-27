@@ -30,7 +30,7 @@ const required: Record<string, { sections: string[]; phrases?: RegExp[] }> = {
     phrases: [/\/security\/advisories\/new\)/, /gh attestation verify/, /node scripts\/verify-release\.mjs/],
   },
   'CONTRIBUTING.md': {
-    sections: ['Feature freeze', 'Requirements', 'Build', 'Unit tests', 'End-to-end tests', 'Test rules', 'Gates', 'Licence'],
+    sections: ['Changes', 'Requirements', 'Build', 'Unit tests', 'End-to-end tests', 'Test rules', 'Gates', 'Licence'],
     phrases: [/npm run test:e2e -- \S+\.test\.ts/, /npm run check:g5/, /\]\(LICENSE\)/, /\]\(SECURITY\.md\)/],
   },
 };
