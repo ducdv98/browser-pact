@@ -50,7 +50,10 @@ function scriptCall(engine: Engine, invoke: Invoke, { onStep }: RunToolOptions, 
       }
       if (typeof first === 'number') return tool(op, { delayMs: first, timeoutMs: Math.min(120_000, first + 1000) });
       return tool(op, options(first));
-    case 'snapshot': return tool(op, { maxLines: DEFAULT_SNAPSHOT_MAX_LINES, ...options(first) });
+    case 'snapshot': {
+      const input: { root?: unknown } = options(first);
+      return tool(op, input.root === undefined ? { maxLines: DEFAULT_SNAPSHOT_MAX_LINES, ...input } : input);
+    }
     case 'url': return engine.pageState(tabId).then(({ url }) => url);
     case 'evaluate': {
       if (typeof first !== 'string' || !first.trim()) fail('BAD_REQUEST', 'Pass a JavaScript expression or function.');

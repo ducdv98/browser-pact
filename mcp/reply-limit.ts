@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, readdir, unlink } from 'node:fs/promises';
+import { lstatSync, readdirSync, unlinkSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { text } from './blocks.ts';
-import { saveCapture } from './host-file.ts';
+import { openFolder, saveCapture } from './host-file.ts';
 
 export const DEFAULT_REPLY_CHARS = 20_000;
 export const MIN_REPLY_CHARS = 1_000;
@@ -12,16 +13,22 @@ const replyPrefix = 'reply-';
 const replyLifetimeMs = 7 * 24 * 60 * 60 * 1_000;
 
 export async function cleanOldReplies(home: string, now = Date.now()) {
-  const folder = join(home, 'captures');
-  const names = await readdir(folder).catch(() => []);
-  for (const name of names) {
-    if (!name.startsWith(replyPrefix)) continue;
-    const path = join(folder, name);
-    const info = await lstat(path).catch(() => undefined);
-    if (info?.isFile() && info.mtimeMs < now - replyLifetimeMs) {
-      // Another Agent may already have removed it.
-      await unlink(path).catch(() => undefined);
-    }
+  let folder: ReturnType<typeof openFolder> | undefined;
+  try {
+    folder = openFolder(join(await realpath(home), 'captures'));
+    folder.within((base) => {
+      for (const name of readdirSync(base)) {
+        if (!name.startsWith(replyPrefix)) continue;
+        const path = join(base, name);
+        try {
+          const info = lstatSync(path);
+          if (info.isFile() && info.mtimeMs < now - replyLifetimeMs) unlinkSync(path);
+        } catch { /* Another Agent may already have removed the file. */ }
+      }
+    });
+  } catch { /* Cleanup requires a real, readable captures folder. */ }
+  finally {
+    folder?.close();
   }
 }
 
@@ -35,9 +42,9 @@ function notice(omitted: number, savedTo?: string) {
 }
 
 function preview(value: string, room: number) {
-  const lineEnd = value.lastIndexOf('\n', room - 1);
+  const lineLength = value.lastIndexOf('\n', room - 1) + 1;
   // A line end far back would throw most of the preview away.
-  if (lineEnd >= room / 2) return value.slice(0, lineEnd + 1);
+  if (lineLength >= room / 2) return value.slice(0, lineLength);
   // Keep a surrogate pair together when a single line is too long.
   if (/[\uD800-\uDBFF]/.test(value.charAt(room - 1)) && /[\uDC00-\uDFFF]/.test(value.charAt(room))) room--;
   return value.slice(0, room);

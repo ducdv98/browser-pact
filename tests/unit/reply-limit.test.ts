@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -93,4 +93,29 @@ test('a short first line before a very long one does not shrink the preview to t
   const { content } = await limitReply({ content: [{ type: 'text', text: value }] }, home, 1_000);
   const [first] = content;
   assert.ok(first.type === 'text' && first.text.length > 500 && value.startsWith(first.text));
+});
+
+test('the preview uses a whole line when it fills exactly half the available space', async (t) => {
+  const home = await temporaryHome(t);
+  await writeFile(join(home, 'captures'), 'a file in the way');
+  const firstLine = 'a'.repeat(463) + '\n';
+  const value = firstLine + 'b'.repeat(1536);
+  // A 73-character notice leaves 928 characters available for text.
+  const { content } = await limitReply({ content: [text(value)] }, home, 1_001);
+  assert.deepEqual(content[0], text(firstLine));
+});
+
+test('reply cleanup leaves files alone when captures is a directory symlink', async (t) => {
+  const home = await temporaryHome(t);
+  const target = join(home, 'linked-folder');
+  const old = join(target, 'reply-old');
+  await mkdir(target);
+  await writeFile(old, 'old reply');
+  await utimes(old, new Date(0), new Date(0));
+  await symlink(target, join(home, 'captures'), 'dir');
+
+  await cleanOldReplies(home);
+  assert.equal(await readFile(old, 'utf8'), 'old reply');
+  await limitReply({ content: [text('x'.repeat(2_000))] }, home, 1_000);
+  assert.equal(await readFile(old, 'utf8'), 'old reply');
 });

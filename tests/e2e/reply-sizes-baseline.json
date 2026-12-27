@@ -7,7 +7,7 @@
   {
     "scenario": "MCP setup",
     "call": "tools/list",
-    "characters": 32238
+    "characters": 31816
   },
   {
     "scenario": "MCP setup",
@@ -22,8 +22,8 @@
   {
     "scenario": "Long table",
     "call": "browser_snapshot",
-    "characters": 3069,
-    "snapshotCharacters": 3069
+    "characters": 3092,
+    "snapshotCharacters": 3092
   },
   {
     "scenario": "App page",
@@ -34,7 +34,7 @@
     "scenario": "App page",
     "call": "browser_snapshot",
     "characters": 19920,
-    "snapshotCharacters": 29244
+    "snapshotCharacters": 29316
   },
   {
     "scenario": "Noisy console",

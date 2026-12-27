@@ -9,8 +9,8 @@ function textLength(maximum: number, minimum = 0) {
 const tabId = z.int();
 const spaceId = z.int();
 const maxChars = z.int().min(MIN_REPLY_CHARS).max(MAX_REPLY_CHARS).optional()
-  .describe(`Maximum characters in the text reply. Defaults to ${DEFAULT_REPLY_CHARS.toLocaleString('en-US')}.`);
-const largeReply = ' Use maxChars to change the reply limit. Oversized text is saved in full to a file.';
+  .describe(`Reply size limit in characters. Default ${DEFAULT_REPLY_CHARS.toLocaleString('en-US')}.`);
+const largeReply = ' A longer reply is cut and saved to a file.';
 const snapshotScope = z.enum(['viewport', 'full_page']).default('viewport');
 const snapshotOpts = {
   snapshot: z.boolean().default(false),
@@ -96,7 +96,7 @@ export const tools = [
     scope: snapshotScope,
     maxLines: z.int().min(50).max(5000).optional(),
     root: z.string().optional(),
-  }, 'Read an accessibility snapshot with refs that keep their numbers until the tab loads a new page. The default condenses long runs of rows or items and shortens long link URLs. Pass root (a ref or selector) to expand a subtree, or maxLines to request an expanded snapshot up to that many lines.' + largeReply),
+  }, 'Read an accessibility snapshot with refs that keep their numbers until the tab loads a new page. Long runs of rows or items and long link URLs are shortened; pass root (a ref or selector) or maxLines to see them in full.' + largeReply),
   tool('browser_screenshot', {
     tabId,
     fullPage: z.boolean().default(false),

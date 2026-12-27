@@ -59,7 +59,14 @@ test('a collapsed table row can be found with root and clicked by ref', async ()
     assert.match(clicked, /17 rows omitted/);
 
     const navigation = await reply('navigate', { reload: true, snapshot: true, snapshotScope: 'full_page' });
-    assert.match(textBlock(navigation, 1), /477 rows omitted/);
+    const fullTableRoot = /477 rows omitted.*root="(@\d+)".*scope: "full_page"/.exec(textBlock(navigation, 1))?.[1];
+    assert.ok(fullTableRoot, 'Expected the full-page omission hint after navigation');
+    const rootedRun = await reply('run', {
+      args: { root: fullTableRoot },
+      script: `const page = await snapshot({ scope: 'full_page', root: args.root });
+        return page.includes('rowheader "Order 500"');`,
+    });
+    assert.equal(JSON.parse(textBlock(rootedRun)).result, true);
   });
 });
 
