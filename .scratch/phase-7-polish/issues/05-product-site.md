@@ -4,7 +4,11 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Phone and desktop width, light and dark
-- [ ] Its tests pass and it makes no request to another host
+- [x] Phone and desktop width, light and dark
+- [x] Its tests pass and it makes no request to another host
+
+## Comments
+
+Done 2026-12-27 (Codex, checked by Claude).

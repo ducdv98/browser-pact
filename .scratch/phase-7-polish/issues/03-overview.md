@@ -4,7 +4,11 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Light and dark, with and without Saved Spaces
-- [ ] Previews sit on solid surfaces
+- [x] Light and dark, with and without Saved Spaces
+- [x] Previews sit on solid surfaces
+
+## Comments
+
+Done 2026-12-27 (Codex, checked by Claude).

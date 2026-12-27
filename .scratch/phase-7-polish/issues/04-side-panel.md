@@ -4,7 +4,11 @@
 
 **Blocked by:** 02
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Network, console and report tabs sit on solid surfaces
-- [ ] Light and dark
+- [x] Network, console and report tabs sit on solid surfaces
+- [x] Light and dark
+
+## Comments
+
+Done 2026-12-27 (Codex, checked by Claude).
