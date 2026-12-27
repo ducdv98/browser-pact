@@ -12,24 +12,24 @@
   <main data-testid="panel-root">
     <p id="empty" data-testid="panel-empty" role="status" hidden>No active Space tab.</p>
     <div id="space" hidden>
-      <header>
+      <header class="panel-header">
         <h1 id="space-name"></h1>
         <p id="tab-address"></p>
+        <nav aria-label="Panel views">
+          <button type="button" data-testid="panel-repro" aria-pressed="false">Repro</button>
+          <button type="button" data-testid="panel-network" aria-pressed="false">Network</button>
+          <button type="button" data-testid="panel-console" aria-pressed="false">Console</button>
+          <button type="button" data-testid="panel-controls" aria-pressed="true">Controls</button>
+        </nav>
       </header>
-      <nav aria-label="Panel views">
-        <button type="button" data-testid="panel-repro" aria-pressed="false">Repro</button>
-        <button type="button" data-testid="panel-network" aria-pressed="false">Network</button>
-        <button type="button" data-testid="panel-console" aria-pressed="false">Console</button>
-        <button type="button" data-testid="panel-controls" aria-pressed="true">Controls</button>
-      </nav>
     </div>
   </main>
 
   <template id="repro">
-    <section aria-label="Repro">
+    <section class="data-view" aria-label="Repro">
       <div class="actions">
         <button type="button" data-testid="copy-bug-report" disabled>Copy bug report</button>
-        <button type="button" data-testid="save-as-evidence" disabled>Save as evidence</button>
+        <button type="button" class="primary" data-testid="save-as-evidence" disabled>Save as evidence</button>
       </div>
       <p id="clipboard-status" role="status" hidden></p>
       <div id="repro-report"><p>No repro report yet.</p></div>
@@ -37,7 +37,7 @@
   </template>
 
   <template id="network">
-    <section aria-label="Network">
+    <section class="data-view" aria-label="Network">
       <div class="filters">
         <label>URL <input type="search" data-testid="network-url-filter" disabled></label>
         <label>Type
@@ -55,17 +55,17 @@
   </template>
 
   <template id="console">
-    <section aria-label="Console"></section>
+    <section class="data-view" aria-label="Console"></section>
   </template>
 
   <template id="controls">
-    <section aria-label="Controls">
+    <section class="control-view" aria-label="Controls">
       <p id="control-status" role="status"></p>
       <div class="actions">
-        <button type="button" data-testid="panel-take-over" hidden>Take over</button>
+        <button type="button" class="primary" data-testid="panel-take-over" hidden>Take over</button>
         <button type="button" data-testid="panel-pause" hidden>Pause</button>
-        <button type="button" data-testid="panel-resume" hidden>Resume</button>
-        <button type="button" data-testid="panel-give-back" hidden>Give back</button>
+        <button type="button" class="primary" data-testid="panel-resume" hidden>Resume</button>
+        <button type="button" class="primary" data-testid="panel-give-back" hidden>Give back</button>
         <button type="button" data-testid="panel-stop" class="destructive" hidden>Stop</button>
       </div>
       <div id="recording-controls" hidden>

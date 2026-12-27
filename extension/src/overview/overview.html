@@ -39,7 +39,7 @@
     <p id="no-matches" role="status" hidden>No Spaces match this filter.</p>
     <section id="spaces" class="space-grid" aria-label="Spaces" hidden inert>
       <button type="button" class="new-space" data-testid="new-space" aria-keyshortcuts="N">
-        <span aria-hidden="true">+</span> New Space <kbd>N</kbd>
+        <span class="new-space-label"><span aria-hidden="true">+</span> New Space</span> <kbd>N</kbd>
       </button>
     </section>
     <section id="saved-spaces" class="saved-spaces" aria-labelledby="saved-title" data-testid="saved-spaces" hidden>
@@ -97,7 +97,7 @@
     <button type="button" data-testid="space-rename">Rename</button>
     <button type="button" data-testid="space-assign">Assign</button>
     <button type="button" data-testid="space-panel">Open side panel</button>
-    <button type="button" data-testid="space-stop">Stop agent, keep window</button>
+    <button type="button" class="destructive" data-testid="space-stop">Stop agent, keep window</button>
     <button type="button" class="destructive" data-testid="space-close">Stop and close Space</button>
     <button type="button" data-testid="space-details">Details</button>
   </template>
