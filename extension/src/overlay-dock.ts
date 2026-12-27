@@ -4,6 +4,7 @@ import type { OverlayRequest } from './overlay-messages.ts';
 import { fromTouch } from './overlay-gate.ts';
 import { pageFocus, restoreFocus } from './page-focus.ts';
 import { listen } from './kept-listeners.ts';
+import { productIcon } from './product-icon.ts';
 
 function button(label: string) {
   const element = document.createElement('button');
@@ -28,6 +29,7 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
   const heading = document.createElement('div');
   heading.className = 'heading';
   const mark = document.createElement('span');
+  mark.className = 'mark';
   mark.setAttribute('aria-hidden', 'true');
   const line1 = document.createElement('span');
   heading.append(mark, line1);
@@ -38,6 +40,7 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
   content.append(heading, line2, controls);
   const tab = button('Controls');
   tab.dataset.testid = 'dock-tab';
+  tab.prepend(productIcon());
   const rec = document.createElement('span');
   rec.dataset.testid = 'recording-mark';
   rec.textContent = 'REC';
@@ -260,6 +263,8 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
       if (buttonsChanged) {
         controls.replaceChildren(...next.buttons.map((action) => {
           const control = button(action);
+          if (action === 'Stop') control.className = 'stop';
+          else if (action !== 'Side panel' && action === next.buttons[0]) control.className = 'main';
           uses.set(control, () => send({ type: 'action', action }));
           return control;
         }));
@@ -272,54 +277,3 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
     },
   };
 }
-
-export const overlayStyles = `
-  :host {
-    all: initial !important;
-    position: fixed !important;
-    inset: 0 !important;
-    width: auto !important;
-    height: auto !important;
-    max-width: none !important;
-    max-height: none !important;
-    margin: 0 !important;
-    padding: 0 !important;
-    border: 0 !important;
-    overflow: visible !important;
-    background: transparent !important;
-    pointer-events: none !important;
-  }
-  :host::backdrop { pointer-events: none !important; background: transparent !important; }
-  :host([data-capture]) :not(.blocker, .modal-probe) { visibility: hidden !important; }
-  .blocker { position: absolute; inset: 0; pointer-events: auto; touch-action: none; }
-  .modal-probe { position: absolute; z-index: 1; inset: 0; pointer-events: auto; }
-  .dock {
-    color-scheme: light dark;
-    position: absolute;
-    box-sizing: border-box;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    width: max-content;
-    max-width: 100vw;
-    max-height: 100vh;
-    overflow: auto;
-    padding: 8px 10px;
-    border: 1px solid light-dark(#bdc5cb, #596068);
-    border-radius: 10px;
-    box-shadow: 0 3px 16px #0003;
-    background: light-dark(#fff, #202328);
-    color: light-dark(#181a1e, #f2f4f7);
-    font: 13px/1.35 system-ui, sans-serif;
-    pointer-events: auto;
-  }
-  .dock.tucked { padding: 3px; }
-  .heading { display: flex; gap: 6px; font-weight: 650; }
-  .rec { color: light-dark(#b91c1c, #fca5a5); font-weight: 650; }
-  .line2 { overflow-wrap: anywhere; max-width: 320px; }
-  .controls { display: flex; flex-wrap: wrap; gap: 4px; }
-  .controls:not(:empty) { margin-top: 5px; }
-  .grip { cursor: grab; padding: 8px 3px; user-select: none; touch-action: none; }
-  button { font: inherit; padding: 3px 7px; cursor: pointer; }
-  [hidden] { display: none !important; }
-`;

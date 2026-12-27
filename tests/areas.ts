@@ -55,6 +55,7 @@ export const unitAreas: Record<string, readonly string[]> = {
     'agent-field-math',
     'badge',
     'dock',
+    'dock-style',
     'overview-cards',
     'phase-three-regressions',
   ],
