@@ -82,7 +82,13 @@ const TRI_STATE = ['checked', 'pressed', 'expanded', 'selected'] as const;
 const MAX_NAME = 160;
 const MAX_VALUE = 120;
 const MAX_TEXT = 200;
-const DEFAULT_MAX_LINES = 1500;
+const MAX_HREF = 80;
+export const DEFAULT_SNAPSHOT_MAX_LINES = 1500;
+const RUN_ROLES = new Map([
+  ['row', 'rows'], ['listitem', 'list items'], ['option', 'options'], ['treeitem', 'tree items'],
+]);
+const CELL_ROLES = new Set(['cell', 'gridcell', 'columnheader', 'rowheader']);
+const ACTIVE_PROPERTIES = new Set(['focused', 'selected', 'checked']);
 
 interface Item {
   frameId?: string;
@@ -96,6 +102,8 @@ interface Item {
   inViewport: boolean;
   children: Item[];
   isText: boolean;
+  transparent?: boolean;
+  active: boolean;
   keep?: boolean;
 }
 
@@ -104,9 +112,13 @@ function str(value: AXValue | undefined): string {
   return typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '';
 }
 
-function cut(text: string, max: number): string {
-  const chars = Array.from(text.replace(/\s+/g, ' ').trim());
+function ellipsize(text: string, max: number): string {
+  const chars = Array.from(text);
   return chars.length > max ? `${chars.slice(0, max).join('')}…` : chars.join('');
+}
+
+function cut(text: string, max: number): string {
+  return ellipsize(text.replace(/\s+/g, ' ').trim(), max);
 }
 
 function cutExact(text: string, max: number): string {
@@ -129,7 +141,7 @@ function linkHref(href: string | undefined, pageUrl: string): string | undefined
   return `${target.pathname}${target.search}${target.hash === '#' ? '' : target.hash}`;
 }
 
-function properties(node: AXNode, role: string, dom: DomInfo | undefined, pageUrl: string): { props: string[]; draggable: boolean } {
+function properties(node: AXNode, role: string, dom: DomInfo | undefined, pageUrl: string, compact: boolean): { props: string[]; draggable: boolean } {
   const byName = new Map((node.properties ?? []).map((property) => [property.name, property.value]));
   const props: string[] = [];
   const level = byName.get('level');
@@ -145,7 +157,7 @@ function properties(node: AXNode, role: string, dom: DomInfo | undefined, pageUr
   if (truthy(byName.get('focused'))) props.push('focused');
   if (role === 'link') {
     const href = linkHref(dom?.attributes?.href ?? (typeof byName.get('url')?.value === 'string' ? String(byName.get('url')!.value) : undefined), pageUrl);
-    if (href) props.push(`href=${href}`);
+    if (href) props.push(`href=${compact ? ellipsize(href, MAX_HREF) : href}`);
   }
   const draggable = dom?.attributes?.draggable === 'true';
   if (draggable) props.push('draggable');
@@ -156,16 +168,9 @@ function secretValue(dom: DomInfo | undefined, value: string): boolean {
   return dom?.attributes?.type === 'password' || /^[•●*·]+$/.test(value);
 }
 
-function buildItems(tree: SnapshotTree): Item[] {
-  const nodeIndex = new Map<string, { doc: SnapshotDocument; node: AXNode; byId: Map<string, AXNode> }>();
+function buildItems(tree: SnapshotTree, compact: boolean): Item[] {
   const owners = new Map<string, SnapshotDocument[]>();
   tree.documents.forEach((doc) => {
-    const byId = new Map(doc.nodes.map((node) => [node.nodeId, node]));
-    for (const node of doc.nodes) {
-      if (node.backendDOMNodeId !== undefined) {
-        nodeIndex.set(`${doc.sessionId ?? ''}:${node.backendDOMNodeId}`, { doc, node, byId });
-      }
-    }
     if (doc.ownerBackendNodeId !== undefined) {
       const ownerKey = `${doc.ownerSessionId ?? ''}:${doc.ownerBackendNodeId}`;
       owners.set(ownerKey, [...(owners.get(ownerKey) ?? []), doc]);
@@ -200,28 +205,30 @@ function buildItems(tree: SnapshotTree): Item[] {
       return children;
     };
 
-    if (node.ignored || SKIP_ROLES.has(role) || role === '') return childrenOf(parentName);
-    if (role === 'StaticText') {
+    const skipped = node.ignored || SKIP_ROLES.has(role) || role === '';
+    if (!skipped && role === 'StaticText') {
       if (fieldAncestor) return [];
       const text = name.replace(/\s+/g, ' ').trim();
-      if (!text || (parentName && parentName.replace(/\s+/g, ' ').includes(text))) return [];
+      if (!text || (!compact && parentName && parentName.replace(/\s+/g, ' ').includes(text))) return [];
       return [{
         role: 'text', name: cutExact(text, MAX_TEXT), sessionId, frameId: doc.frameId, props: [], wantsRef: false,
-        inViewport: dom?.inViewport !== false, children: [], isText: true,
+        inViewport: dom?.inViewport !== false, children: [], isText: true, active: false,
       }];
     }
     const printedRole = role === 'Iframe' ? 'iframe' : role;
-    const { props, draggable } = properties(node, printedRole, dom, tree.url);
-    if (COLLAPSE_ROLES.has(role) && !name && !draggable) return childrenOf(parentName);
+    const { props, draggable } = skipped ? { props: [], draggable: false } : properties(node, printedRole, dom, tree.url, compact);
+    const transparent = skipped || (COLLAPSE_ROLES.has(role) && !name && !draggable);
+    const children = childrenOf(transparent ? parentName : name || parentName);
+    const active = children.some((child) => child.active) || (node.properties ?? []).some(({ name, value }) =>
+      ACTIVE_PROPERTIES.has(name) && (truthy(value) || value.value === 'mixed'));
 
     let value: string | undefined;
     const rawValue = str(node.value);
     if (rawValue && !secretValue(dom, rawValue) && rawValue !== name) value = cut(rawValue, MAX_VALUE);
-    const children = childrenOf(name || parentName);
     const wantsRef = REF_ROLES.has(printedRole) || (NAMED_REF_ROLES.has(printedRole) && !!name) || draggable;
     return [{
       role: printedRole, name: printedRole === 'iframe' ? '' : cut(name, MAX_NAME), value, sessionId, frameId: doc.frameId, backendNodeId: node.backendDOMNodeId,
-      props, wantsRef, inViewport: dom?.inViewport !== false, children, isText: false,
+      props, wantsRef, inViewport: dom?.inViewport !== false, children, isText: false, transparent, active,
     }];
   }
 
@@ -235,7 +242,7 @@ function markKept(items: Item[], viewportOnly: boolean): boolean {
   let any = false;
   for (const item of items) {
     const childKept = markKept(item.children, viewportOnly);
-    item.keep = !viewportOnly || item.inViewport || childKept;
+    item.keep = childKept || (!item.transparent && (!viewportOnly || item.inViewport));
     any ||= item.keep;
   }
   return any;
@@ -251,13 +258,59 @@ function findRoot(items: Item[], sessionId: string, backendNodeId: number): Item
 }
 
 function anyOmitted(items: Item[]): boolean {
-  return items.some((item) => !item.keep || anyOmitted(item.children));
+  return items.some((item) => (!item.transparent && !item.keep) || anyOmitted(item.children));
+}
+
+type AddressableItem = Item & { backendNodeId: number };
+interface OmittedRun { count: number; label: string; container: AddressableItem }
+
+function isAddressable(item: Item): item is AddressableItem {
+  return item.backendNodeId !== undefined;
+}
+
+function* condenseRuns(items: Item[], container: AddressableItem): Generator<Item | OmittedRun> {
+  for (let start = 0; start < items.length;) {
+    const { role, transparent } = items[start];
+    const label = transparent ? undefined : RUN_ROLES.get(role);
+    let end = start + 1;
+    if (label) {
+      while (end < items.length && items[end].role === role && !items[end].transparent) end += 1;
+    }
+    if (label && end - start > 30) {
+      const middle = items.slice(start + 20, end - 3);
+      const count = middle.filter((item) => !item.active).length;
+      yield* items.slice(start, start + 20);
+      let summary = count ? { count, label: count === 1 ? label.slice(0, -1) : label, container } : undefined;
+      for (const item of middle) {
+        if (item.active) yield item;
+        else if (summary) {
+          yield summary;
+          summary = undefined;
+        }
+      }
+      yield* items.slice(end - 3, end);
+    } else {
+      yield* items.slice(start, end);
+    }
+    start = end;
+  }
+}
+
+function printedChildren(items: Item[]): Item[] {
+  return items.flatMap((item) => !item.keep ? [] : item.transparent ? printedChildren(item.children) : [item]);
+}
+
+function nameRepeatsCells(item: Item): boolean {
+  if (item.role !== 'row' || !item.name) return false;
+  const names = printedChildren(item.children).filter((child) => CELL_ROLES.has(child.role)).map((cell) => cell.name);
+  return names.filter(Boolean).join(' ') === item.name;
 }
 
 export function buildSnapshot(tree: SnapshotTree, options: SnapshotOptions): string {
-  const maxLines = options.maxLines ?? DEFAULT_MAX_LINES;
+  const maxLines = options.maxLines ?? DEFAULT_SNAPSHOT_MAX_LINES;
+  const compact = options.root === undefined && options.maxLines === undefined;
   const viewportOnly = options.scope === 'viewport';
-  let items = buildItems(tree);
+  let items = buildItems(tree, compact);
   if (options.root !== undefined) {
     const entry = /^@(\d+)$/.test(options.root) ? options.refs.get(Number(options.root.slice(1))) : undefined;
     const found = entry && findRoot(items, entry.sessionId, entry.backendNodeId);
@@ -268,23 +321,44 @@ export function buildSnapshot(tree: SnapshotTree, options: SnapshotOptions): str
 
   const lines: string[] = [];
   let truncated = false;
-  function emit(list: Item[], depth: number) {
-    for (const item of list) {
-      if (!item.keep) continue;
-      if (lines.length >= maxLines) { truncated = true; return; }
-      let line = `${'  '.repeat(depth)}- ${item.role}`;
-      if (item.isText) line += ` ${JSON.stringify(item.name)}`;
-      else {
-        if (item.name) line += ` ${JSON.stringify(item.name)}`;
-        if (item.wantsRef && item.backendNodeId !== undefined) {
-          line += ` @${options.refs.allocate(item.sessionId, item.backendNodeId, item.role, item.name, item.frameId)}`;
-        }
-        if (item.value !== undefined) line += ` value=${JSON.stringify(item.value)}`;
-        for (const prop of item.props) line += ` [${prop}]`;
+  function ref(item: AddressableItem): string {
+    return `@${options.refs.allocate(item.sessionId, item.backendNodeId, item.role, item.name, item.frameId)}`;
+  }
+  function emit(list: Item[], depth: number, container?: AddressableItem, parentName = '') {
+    const visible = list.filter((item) => item.keep);
+    const entries = compact && container ? condenseRuns(visible, container) : visible;
+    const indent = '  '.repeat(depth);
+    for (const item of entries) {
+      if ('count' in item) {
+        if (lines.length >= maxLines) { truncated = true; return; }
+        lines.push(`${indent}… ${item.count} ${item.label} omitted (pass root="${ref(item.container)}" to expand)`);
+        continue;
       }
-      lines.push(line);
-      emit(item.children, depth + 1);
+      const addressable = isAddressable(item) ? item : undefined;
+      if (item.transparent) {
+        emit(item.children, depth, addressable ?? container, parentName);
+        if (truncated) return;
+        continue;
+      }
+      if (compact && item.isText && parentName.includes(item.name)) continue;
+      if (lines.length >= maxLines) { truncated = true; return; }
+      const prefix = `${indent}- ${item.role}`;
+      if (item.isText) {
+        lines.push(`${prefix} ${JSON.stringify(item.name)}`);
+        continue;
+      }
+      let details = '';
+      if (item.wantsRef && addressable) details += ` ${ref(addressable)}`;
+      if (item.value !== undefined) details += ` value=${JSON.stringify(item.value)}`;
+      for (const prop of item.props) details += ` [${prop}]`;
+      const lineIndex = lines.length;
+      const name = item.name ? ` ${JSON.stringify(item.name)}` : '';
+      lines.push(`${prefix}${name}${details}`);
+      const repeatsCells = compact && nameRepeatsCells(item);
+      const childParentName = item.role === 'iframe' ? '' : repeatsCells ? parentName : item.name || parentName;
+      emit(item.children, depth + 1, addressable ?? container, childParentName);
       if (truncated) return;
+      if (repeatsCells) lines[lineIndex] = `${prefix}${details}`;
     }
   }
   emit(items, 0);

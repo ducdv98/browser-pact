@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import invoiceNodes from '../fixtures/invoice-ax-tree.json' with { type: 'json' };
-// @ts-ignore The snapshot builder is added by a later ticket.
 import { buildSnapshot, createSnapshotRefs } from '../../mcp/snapshot.ts';
 
 type AXValue = { type: string; value: string | number | boolean };
@@ -115,4 +114,122 @@ test('formats headings and control state from a recorded Chrome AX tree', () => 
   assert.match(snapshot, /- checkbox "Paid" @\d+ \[checked\]/);
   assert.match(snapshot, /- button "Remind" @\d+ \[disabled\]/);
   assert.doesNotMatch(snapshot, /RootWebArea|InlineTextBox|- none/);
+});
+
+for (const [container, role, label] of [
+  ['rowgroup', 'row', 'rows'], ['list', 'listitem', 'list items'],
+  ['listbox', 'option', 'options'], ['tree', 'treeitem', 'tree items'],
+]) {
+  test(`condenses a long run of ${role}s and keeps active items and stable refs`, () => {
+    const itemIds = Array.from({ length: 40 }, (_, index) => index + 10);
+    const nodes = [
+      node(1, 'RootWebArea', '', [2, 3, 4]),
+      node(2, container, '', itemIds),
+      node(3, container, 'Short run', itemIds.slice(0, 30).map((id) => id + 100)),
+      node(4, 'button', 'After the runs'),
+      ...itemIds.map((id, index) => node(id, role, `Item ${index + 1}`, index === 25 ? [5] : index === 26 ? [6] : [], {
+        properties: index === 24 ? [{ name: 'selected', value: { type: 'boolean', value: true } }] : [],
+      })),
+      node(5, 'generic', '', [], {
+        properties: [{ name: 'focused', value: { type: 'boolean', value: true } }],
+      }),
+      node(6, 'checkbox', 'Mark item', [], {
+        properties: [{ name: 'checked', value: { type: 'tristate', value: 'mixed' } }],
+      }),
+      ...itemIds.slice(0, 30).map((id, index) => node(id + 100, role, `Short item ${index + 1}`)),
+    ];
+    const page = { url, title: 'Items', documents: [{ nodes }] };
+    const options = { scope: 'full_page' as const, refs: createSnapshotRefs() };
+    const compact = buildSnapshot(page, options);
+    const parentRef = new RegExp(`14 ${label} omitted.*root.*(@\\d+)`).exec(compact)?.[1];
+    assert.ok(parentRef, compact);
+    assert.deepEqual([...compact.matchAll(/"Item (\d+)"/g)].map((match) => Number(match[1])),
+      [...Array.from({ length: 20 }, (_, index) => index + 1), 25, 26, 27, 38, 39, 40]);
+    assert.equal([...compact.matchAll(/"Short item \d+"/g)].length, 30);
+
+    const expanded = buildSnapshot(page, { ...options, maxLines: 1500 });
+    assert.equal([...expanded.matchAll(/"Item \d+"/g)].length, 40);
+    assert.doesNotMatch(expanded, /omitted/);
+    const rooted = buildSnapshot(page, { ...options, root: parentRef });
+    assert.equal([...rooted.matchAll(/"Item \d+"/g)].length, 40);
+    assert.doesNotMatch(rooted, /omitted|Short run|After the runs/);
+    assert.equal(buildSnapshot(page, options), compact);
+    for (const line of compact.matchAll(/^ *- .* @\d+.*$/gm)) {
+      assert.ok(expanded.includes(line[0]), `Expected stable ref in ${line[0]}`);
+    }
+  });
+}
+
+test('expands a run inside an unnamed container without combining it with other siblings', () => {
+  const optionIds = Array.from({ length: 32 }, (_, index) => index + 10);
+  const nodes = [
+    node(1, 'RootWebArea', '', [2, 3]),
+    node(2, 'generic', '', optionIds),
+    node(3, 'option', 'Outside the container'),
+    ...optionIds.map((id, index) => node(id, 'option', `Option ${index + 1}`)),
+  ];
+  const page = { url, title: 'Options', documents: [{ nodes }] };
+  const options = { scope: 'full_page' as const, refs: createSnapshotRefs() };
+  const compact = buildSnapshot(page, options);
+  const root = /9 options omitted.*root="(@\d+)"/.exec(compact)?.[1];
+  assert.ok(root);
+  assert.match(compact, /Outside the container/);
+  const expanded = buildSnapshot(page, { ...options, root });
+  assert.equal([...expanded.matchAll(/"Option \d+"/g)].length, 32);
+  assert.doesNotMatch(expanded, /omitted|Outside the container/);
+});
+
+test('shortens long hrefs and removes only names repeated by printed content', () => {
+  const href = '/' + 'x'.repeat(90);
+  const nodes = [
+    node(1, 'RootWebArea', '', [2, 3, 4, 5, 6]),
+    node(2, 'row', 'Order 1 Ready', [7, 8]),
+    node(3, 'row', 'Urgent order', [9]),
+    node(4, 'link', 'Long link', [10]),
+    node(5, 'link', 'Boundary link'),
+    node(6, 'button', 'Save', [11, 12]),
+    node(7, 'rowheader', 'Order 1'),
+    node(8, 'cell', 'Ready'),
+    node(9, 'gridcell', 'Order 2'),
+    node(10, 'StaticText', 'Long link'),
+    node(11, 'StaticText', 'Save'),
+    node(12, 'StaticText', 'Save changes now'),
+  ];
+  const dom = new Map([
+    [4, { attributes: { href } }],
+    [5, { attributes: { href: href.slice(0, 80) } }],
+  ]);
+  const page = { url, title: 'Orders', documents: [{ nodes, dom }] };
+  const options = { scope: 'full_page' as const, refs: createSnapshotRefs() };
+  const compact = buildSnapshot(page, options);
+  assert.match(compact, /- row @\d+\n  - rowheader "Order 1" @\d+\n  - cell "Ready" @\d+/);
+  assert.match(compact, /- row "Urgent order"/);
+  assert.match(compact, /- link "Long link" @\d+ \[href=\/x{79}…\]/);
+  assert.match(compact, /- link "Boundary link" @\d+ \[href=\/x{79}\]/);
+  assert.doesNotMatch(compact, /text "(Long link|Save)"/);
+  assert.match(compact, /text "Save changes now"/);
+
+  const expanded = buildSnapshot(page, { ...options, maxLines: 100 });
+  assert.match(expanded, /- row "Order 1 Ready"/);
+  assert.ok(expanded.includes(`[href=${href}]`));
+  const linkRef = /- link "Long link" (@\d+)/.exec(compact)?.[1];
+  assert.ok(linkRef);
+  const rooted = buildSnapshot(page, { ...options, root: linkRef });
+  assert.ok(rooted.includes(`[href=${href}]`));
+});
+
+test('prints a row name when the line limit cuts off the cells that repeat it', () => {
+  const textIds = Array.from({ length: 1499 }, (_, index) => index + 10);
+  const nodes = [
+    node(1, 'RootWebArea', '', [...textIds, 2]),
+    node(2, 'row', 'Order 1 Ready', [3, 4]),
+    node(3, 'rowheader', 'Order 1'),
+    node(4, 'cell', 'Ready'),
+    ...textIds.map((id) => node(id, 'StaticText', 'Entry')),
+  ];
+  const snapshot = buildSnapshot({ url, title: 'Orders', documents: [{ nodes }] }, {
+    scope: 'full_page', refs: createSnapshotRefs(),
+  });
+  assert.match(snapshot.split('\n').at(-2) ?? '', /^- row "Order 1 Ready" @\d+$/);
+  assert.match(snapshot, /output truncated at 1500 lines/);
 });

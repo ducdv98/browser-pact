@@ -1,6 +1,6 @@
 # Make snapshots denser
 
-Status: claimed
+Status: resolved
 Blocked by: 01
 
 ## Acceptance

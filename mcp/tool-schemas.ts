@@ -96,7 +96,7 @@ export const tools = [
     scope: snapshotScope,
     maxLines: z.int().min(50).max(5000).optional(),
     root: z.string().optional(),
-  }, 'Read an accessibility snapshot with element refs that keep their numbers across snapshots until the tab loads a new page; then take a new snapshot. Use root to capture the subtree of an element or iframe by ref or selector. On big pages, pass the panel or iframe you work in as root to keep the snapshot small.' + largeReply),
+  }, 'Read an accessibility snapshot with refs that keep their numbers until the tab loads a new page. The default condenses long runs of rows or items and shortens long link URLs. Pass root (a ref or selector) to expand a subtree, or maxLines to request an expanded snapshot up to that many lines.' + largeReply),
   tool('browser_screenshot', {
     tabId,
     fullPage: z.boolean().default(false),
