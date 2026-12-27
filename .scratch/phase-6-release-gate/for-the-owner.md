@@ -4,7 +4,7 @@ Everything else in Phase 6 was done without you, on the branch `phase-6-work`. E
 
 ## Steps, in this order
 
-1. **Read the decisions below,** first the table of changed tests (ticket 02): it is the last decision that blocks the release. A change to shipped code after step 3 makes the evidence stale, so decide first.
+1. **Read the decisions below,** none of them blocks the release any more: you decided the speed targets (ticket 44) and accepted the changed tests (ticket 02). A change to shipped code after step 3 makes the evidence stale, so decide first.
 2. **Merge `phase-6-work` into `main`.** Then delete the branches `phase-6-probe-*` on GitHub: they only started test runs. `git ls-remote origin 'refs/heads/phase-6-probe-*'` lists them.
 3. **Repository settings:**
    - Turn on private vulnerability reporting. The link in `SECURITY.md` does not work before that (ticket 14).
@@ -39,7 +39,7 @@ Everything else in Phase 6 was done without you, on the branch `phase-6-work`. E
 9. **Credentials split over two results stay visible**, and those in event streams, XML and HTML too (ticket 21).
 10. **`BROWSER_PACT_ALLOW_PATHS`** permits reading from a dot folder, not writing (tickets 06, 28). Is that what you want?
 11. **The hotkey Alt+Shift+R** gets no key in Chromium on Linux (ticket 11). macOS is not known; look at it in step 6.
-12. **A few tests were changed because they asked for something that is no longer right.** Each has a reason in its ticket: 23 (the number of gate changes, a held Dock button), 29 and 37 (typing goes on after a pause, the count of sent input), 33 (one unit test), 35 (the time of a picture). The table below has those that came from the hosted runs. Look at these if you look at only one thing.
+12. **A few tests were changed because they asked for something that is no longer right.** Each has a reason in its ticket: 23 (the number of gate changes, a held Dock button), 29 and 37 (typing goes on after a pause, the count of sent input), 33 (one unit test), 35 (the time of a picture). The table below has those that came from the hosted runs. You accepted the changed tests on 2026-12-27 (ticket 02).
 13. **macOS: no key of the Agent reaches an open native list** (ticket 42). `browser_select` works. Alternative: refuse the click and name that tool.
 14. **Long slow texts may take up to 297 s** before the Agent hears that they hang (ticket 41). Before, they failed on slow machines.
 15. **The moving dots stand still except in the browser window that was last in front** (ticket 43). Drawing them in covered windows made Chrome on X11 stop drawing those windows, so previews and screenshots failed. The red edge, the cursor and the ripples still show everywhere. Alternative: moving everywhere, with that failure.
