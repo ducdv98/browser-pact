@@ -17,6 +17,7 @@
     "manual": "node tests/e2e/manual-script.ts",
     "test-site": "node test-site/server.ts",
     "demo-shop": "node demo/shop/server.ts",
+    "demo-app": "node demo/app/server.ts",
     "mcp": "node mcp/server.ts",
     "precheck:g0": "npm run build",
     "check:g0": "node scripts/check-g0.ts --allow-passes",

@@ -123,6 +123,7 @@ Performance work uses `Tracing` instead of `Profiler`. `browser_capabilities` re
 | `extension/` | `manifest.json`; `src/background/` (service worker and its modules: debugger, CDP policy, known methods, input permits and deadlines, frame input, panel hub, hand-off notice, recovery); `src/content/` (overlay, effects, frame input); `src/overview/`, `src/panel/` |
 | `scripts/` | build, release build, install, doctor, isolated Chrome, release verify and smoke, CDP protocol diff, CI helpers |
 | `test-site/`, `demo/shop/` | Local pages for tests; a demo shop with planted bugs |
+| `demo/app/` | Fernway Billing, the local billing app for the product demo |
 | `tests/unit/`, `tests/e2e/`, `tests/fixtures/` | Unit and end-to-end tests and their fixtures; 7 `*.manual.ts` scripts (demo video, visual check, Claude Code session, site) run by hand on macOS before releases, and `gnome-session.manual.ts`, run in a real GNOME Wayland session |
 | `bench/` | Benchmark: the quiz site, a scripted run (`bench/run.ts`) and a real-agent run (`bench/agent.ts`) |
 | `site/` | The product site |
@@ -1203,6 +1204,7 @@ Tarball `manifest.json`: `{"name": "browser-pact", "version": "X.Y.Z", "protocol
 | `npm run manual -- NAME` | One manual script, `tests/e2e/NAME.manual.ts`, for a person at a terminal: sets up each scene, asks for a verdict on each point and writes `evidence/manual-NAME.json`. `gnome-session` tries the focus guard, writes `evidence/gnome-session.json`, and runs only in a real GNOME Wayland session; it always gives the person’s setting back. `demo-video` also writes `demo.mp4`, `demo.jpg` and `demo.vtt` in `site/` and needs ffmpeg; `claude-session` needs a Claude login and may cost money |
 | `npm run install:host`, `npm run doctor`, `npm run mcp` | Install, diagnose, run the MCP server from the checkout |
 | `npm run test-site`, `npm run demo-shop` | Local test pages (127.0.0.1:8765) and demo shop (127.0.0.1:8790) |
+| `npm run demo-app` | Fernway Billing (127.0.0.1:8791) |
 | `npm run benchmark` | The scripted benchmark; writes `evidence/benchmark-scripted.json` and fails when a target is missed by more than 20%. `-- --out DIR` writes elsewhere; `--short` with `--out` takes few samples, to try the command |
 | `npm run benchmark:compare -- DIR DIR DIR` | Reads the evidence of three benchmark runs on the benchmark machine; says by how much the medians of each measure differ, and which differ by more than 10% of the smallest. It only informs: a difference is no failure |
 | `npm run build && node bench/agent.ts` | The benchmark with a real Claude Agent; uses a Claude subscription, needs `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, and starts only by hand or by manual dispatch. The quiz site’s record gives the verdict. Writes `evidence/benchmark-agent.json`; the transcript stays in `bench/transcripts/`, which git ignores. `--max-seconds` (180) and `--max-usd` (1) are its limits |
@@ -1299,6 +1301,10 @@ Each e2e file runs on its own; a failing file is retried once and, if the retry 
 | SHOP-31 | The WELCOME10 discount grows every time a quantity changes |
 | SHOP-44 | Checkout hangs on “Calculating shipping” for ZIP codes starting with 0 (`/api/shipping` 500) |
 | SHOP-57 | The cart badge keeps the old count after removing an item (cached in `sessionStorage`) |
+
+### Fernway Billing
+
+`demo/app` is a dependency-free, in-memory B2B billing app with fictional customer accounts, a revenue overview, and an invoice editor. The 40-second product video shows the Agent opening a customer and drafting an invoice, the Person taking over to change the seat count, and the Agent resuming to apply a discount and fill in the payment terms and PO number. The Person reviews and sends the invoice after the final handoff. Sending records the invoice locally in memory.
 
 ### Performance targets
 

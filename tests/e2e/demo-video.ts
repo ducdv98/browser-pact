@@ -1,5 +1,5 @@
 /**
- * Records the demo video: a scripted Agent and a scripted Person in the demo shop, in steps at fixed times. The pictures
+ * Records the demo video: a scripted Agent and a scripted Person in Fernway Billing, in steps at fixed times. The pictures
  * are of the page alone, so no window, address, tab or folder of the machine can get into them.
  */
 import { spawnSync } from 'node:child_process';
@@ -103,33 +103,76 @@ export function demoSteps({ demo, handOff }: { demo: Page; handOff(): Promise<un
   const dock = dockOn(demo.page);
   const pointer = personPointer(demo);
   const pointAt = async (label: string) => pointer.moveTo(await dock.center(await dock.button(label)), false);
-  const quantity = '[data-testid="cart-quantity"]';
+  const quantity = '[name="seats"]';
+  const discount = '#discount';
+  const reference = '[name="reference"]';
+  const waitForValue = (selector: string, expected: string) =>
+    waitFor(() => demo.page.evaluate(`document.querySelector(${JSON.stringify(selector)}).value`),
+      (value) => value === expected, `The field should contain ${expected}`);
+  const waitForText = (selector: string, expected: string) =>
+    waitFor(() => demo.page.evaluate(`(() => {
+      const element = document.querySelector(${JSON.stringify(selector)});
+      return element?.checkVisibility() ? element.textContent.trim() : null;
+    })()`), (value) => value === expected, `The page should show ${expected}`);
   return [
     { at: 0, caption: 'An Agent works in a window of its own. The red edge means that the Agent drives.' },
-    { at: 2, run: () => agent('click', { target: 'text=Fernway Kettle', label: 'Opening the kettle' }) },
-    { at: 5, run: () => agent('click', { target: 'text="Add to cart"', label: 'Adding it to the cart', waitForText: 'Added to cart.' }) },
-    { at: 8, run: () => agent('click', { target: 'nav a[href="/cart"]', label: 'Opening the cart' }) },
-    { at: 10, caption: 'You want two kettles. Press Take over at any time.', run: () => pointer.show() },
+    { at: 2, run: () => agent('click', { target: 'nav a[href="/customers"]', label: 'Opening Customers', waitForText: 'Billing contact' }) },
+    { at: 5, run: () => agent('click', { target: 'text="Morrowvale Labs"', label: 'Opening Morrowvale Labs', waitForText: 'Billing history' }) },
+    { at: 8, run: () => agent('click', { target: 'text="New invoice"', label: 'Starting an invoice', waitForText: 'Line items' }) },
+    { at: 10, caption: 'Need to change the seat count? Press Take over.', run: () => pointer.show() },
     { at: 11, run: () => pointAt('Take over') },
-    { at: 12.7, run: () => dock.click('Take over') },
+    { at: 12.7, run: async () => {
+      await dock.click('Take over');
+      await dock.button('Give back');
+    } },
     { at: 13.5, caption: 'The red edge is gone: the Agent has stopped, and the page is yours.' },
     { at: 14.5, run: async () => pointer.moveTo(await center(demo.page, quantity)) },
     { at: 16, run: async () => {
       await demo.page.click(await center(demo.page, quantity));
       await demo.page.evaluate(`document.querySelector('${quantity}').select()`);
       await delay(400);
-      await demo.page.keys({ key: '2', code: 'Digit2', text: '2', windowsVirtualKeyCode: 50 }, { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
-      await waitFor(() => demo.page.evaluate('document.querySelector("#total").textContent'), (total) => total === '$96.00', 'The Person should change the cart');
+      await demo.page.keys({ key: '2', code: 'Digit2', text: '2', windowsVirtualKeyCode: 50 },
+        { key: '4', code: 'Digit4', text: '4', windowsVirtualKeyCode: 52 }, { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+      await waitForValue(quantity, '24');
+      await waitForText('#total', '$1,392.00');
     } },
     { at: 18.5, caption: 'Press Give back, and the Agent goes on from where you left the page.', run: () => pointAt('Give back') },
-    { at: 20.2, run: () => dock.click('Give back') },
+    { at: 20.2, run: async () => {
+      await dock.click('Give back');
+      await dock.button('Take over');
+    } },
     { at: 20.9, run: () => pointer.hide() },
-    { at: 22, run: () => agent('type', { target: '[data-testid="discount-code"]', label: 'Typing the discount code', text: 'WELCOME10' }) },
-    { at: 24.5, run: () => agent('click', { target: 'text="Apply discount"', label: 'Applying the discount' }) },
-    { at: 27, run: () => agent('click', { target: 'text="Checkout"', label: 'Opening the checkout' }) },
-    { at: 29.5, run: () => agent('type', { target: '[data-testid="shipping-zip"]', label: 'Typing the ZIP code', text: '94103' }) },
-    { at: 32.5, run: () => agent('click', { target: 'text="Calculate shipping"', label: 'Calculating the shipping', waitForText: 'Shipping $5.95' }) },
-    { at: 35, caption: 'The Agent leaves the last step to you.', run: handOff },
+    { at: 22, run: async () => {
+      await agent('type', { target: discount, label: 'Typing the discount code', text: 'GROWTH10', slowly: true });
+      await waitForValue(discount, 'GROWTH10');
+    } },
+    { at: 24.5, run: async () => {
+      await agent('click', { target: '#apply', label: 'Applying the discount', waitForText: 'GROWTH10 applied' });
+      await waitForText('#total', '$1,252.80');
+    } },
+    { at: 27, run: async () => {
+      await agent('select', { target: '[name="terms"]', label: 'Setting payment terms', values: '30' });
+      await waitForText('#due-date', 'Dec 31, 2026');
+    } },
+    { at: 29.5, run: async () => {
+      await agent('type', { target: reference, label: 'Adding the PO number', text: 'PO-3816', slowly: true });
+      await waitForValue(reference, 'PO-3816');
+    } },
+    { at: 32.5, run: async () => {
+      await agent('click', { target: '#open-preview', label: 'Previewing the invoice', waitForText: 'Review invoice' });
+      await waitForText('#preview-reference', 'PO-3816');
+      await waitForText('#preview-total', '$1,252.80');
+    } },
+    { at: 35, caption: 'The Agent hands off so you can check and send the invoice.', run: async () => {
+      await handOff();
+      await waitFor(() => dock.find((node) => node.nodeValue === 'Your turn'), Boolean, 'The Dock should show the handoff');
+    } },
+    { at: 35.6, run: () => pointer.show() },
+    { at: 36, run: async () => pointer.moveTo(await center(demo.page, '#send')) },
+    { at: 37.5, run: async () => {
+      await demo.page.click(await center(demo.page, '#send'));
+      await waitForText('#delivery-heading', 'Invoice sent');
+    } },
   ];
 }
 
@@ -143,11 +186,11 @@ function ffmpeg(directory: string, args: string[]) {
 export const ffmpegMissing = () => (spawnSync('ffmpeg', ['-version']).error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
 
 /** Writes demo.mp4, its poster demo.jpg and its captions demo.vtt to a folder. */
-export async function recordDemo(harness: Harness, shopUrl: string, output: string, tolerance?: number) {
+export async function recordDemo(harness: Harness, appUrl: string, output: string, tolerance?: number) {
   const folder = resolve(output);
   const pictures = await mkdtemp(join(tmpdir(), 'bp-demo-'));
   try {
-    const demo = await openPage(harness, 'Kitchen order', `${shopUrl}/`);
+    const demo = await openPage(harness, 'Fernway Billing', `${appUrl}/`);
     const { page, spaceId, windowId } = demo;
     await page.command('Emulation.setDeviceMetricsOverride', layout);
     await page.command('Emulation.setEmulatedMedia', {
@@ -173,7 +216,7 @@ export async function recordDemo(harness: Harness, shopUrl: string, output: stri
       await page.command('Page.startScreencast', { format: 'jpeg', quality: 95, maxWidth: videoSize.width, maxHeight: videoSize.height });
       await waitFor(async () => frames.length, Boolean, 'Chrome should send pictures of the page');
       steps = demoSteps({
-        demo, handOff: async () => toolResult(await harness.callTool(0, 'space_handoff', { spaceId, reason: 'Check the order and place it' })),
+        demo, handOff: async () => toolResult(await harness.callTool(0, 'space_handoff', { spaceId, reason: 'Review and send the invoice' })),
       });
       const begun = start = Date.now() / 1000;
       await keepPace(steps, {

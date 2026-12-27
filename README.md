@@ -4,9 +4,9 @@ browser-pact lets an AI agent, such as Claude Code or Codex, work in the browser
 
 It is for you if you use an agent that supports MCP on macOS or Linux, and want it to work on sites that need your login: test a web app, fill in a form, collect data, reproduce a bug. It is not for you if you need Windows, Firefox or Safari, or a browser that hides automation from websites.
 
-![A shop page in an Agent's window. The edge of the page glows red, a labelled cursor clicks Add to cart, and a small bar in the corner offers Take over, Pause, Stop and Side panel.](docs/images/agent-driving.png)
+![An invoice draft in Fernway Billing. The Agent's labelled red cursor applies a discount, the page glows red, and the Dock offers Take over, Pause, Stop and Side panel.](docs/images/agent-driving.png)
 
-*An Agent at work on a demo shop. The red edge means that the Agent is driving; the bar in the corner is yours.*
+*An Agent prepares an invoice in Fernway Billing. The red edge shows who’s driving. Use the Dock in the corner to take over.*
 
 browser-pact has not reached version 1.0 yet. Expect rough edges.
 

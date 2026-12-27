@@ -4,7 +4,7 @@ WEBVTT
 An Agent works in a window of its own. The red edge means that the Agent drives.
 
 00:10.000 --> 00:13.500 position:3% size:60% align:start
-You want two kettles. Press Take over at any time.
+Need to change the seat count? Press Take over.
 
 00:13.500 --> 00:18.500 position:3% size:60% align:start
 The red edge is gone: the Agent has stopped, and the page is yours.
@@ -13,4 +13,4 @@ The red edge is gone: the Agent has stopped, and the page is yours.
 Press Give back, and the Agent goes on from where you left the page.
 
 00:35.000 --> 00:40.000 position:3% size:60% align:start
-The Agent leaves the last step to you.
+The Agent hands off so you can check and send the invoice.

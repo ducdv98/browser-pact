@@ -4,7 +4,7 @@ import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { startDemoShop } from '../../demo/shop/server.ts';
+import { startDemoApp } from '../../demo/app/server.ts';
 import { privateWords } from '../../scripts/evidence.ts';
 import { ffmpegSkipReason } from '../../scripts/g4-files.ts';
 import { ffmpegMissing, recordDemo, videoSeconds, videoSize } from './demo-video.ts';
@@ -14,10 +14,15 @@ test('the demo video has the same length and size each time, no sound and no per
   if (ffmpegMissing()) return t.skip(ffmpegSkipReason);
   const kept = process.env.DEMO_VIDEO_DIR;
   const folder = kept ?? await mkdtemp(join(tmpdir(), 'demo-video-'));
-  const shop = await startDemoShop({ port: 0, bugs: 'off' });
+  const app = await startDemoApp({ port: 0 });
   try {
     // A test machine may be slow. The manual script allows half a second.
-    await withHarness({}, async (harness) => { t.diagnostic(JSON.stringify(await recordDemo(harness, shop.url, folder, 5))); });
+    await withHarness({}, async (harness) => {
+      t.diagnostic(JSON.stringify(await recordDemo(harness, app.url, folder, 5)));
+    });
+    const invoices = await fetch(`${app.url}/invoices`);
+    assert.equal(invoices.status, 200);
+    assert.match(await invoices.text(), /FW-1049[\s\S]*?Morrowvale Labs[\s\S]*?>Sent<[\s\S]*?\$1,252\.80/);
     assert.deepEqual((await readdir(folder)).sort(), ['demo.jpg', 'demo.mp4', 'demo.vtt']);
     const probe = (file: string, entries: string) => {
       const { stdout, stderr } = spawnSync('ffprobe', ['-v', 'error', '-show_entries', entries, '-of', 'json', join(folder, file)], { encoding: 'utf8' });
@@ -35,7 +40,7 @@ test('the demo video has the same length and size each time, no sound and no per
       for (const word of ['/home/', '/Users/', '/tmp/', ...privateWords()]) assert.ok(!bytes.includes(word), `${file} holds a path or a name of this machine`);
     }
   } finally {
-    await shop.close();
+    await app.close();
     if (!kept) await rm(folder, { recursive: true, force: true });
   }
 });
