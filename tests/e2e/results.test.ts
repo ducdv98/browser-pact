@@ -875,7 +875,9 @@ test('network results, events and raw browser commands mask credentials in every
       }
       assert.match(readable(detail.body), /kettle/, name);
     }
-    const { events } = await action<{ events: { method: string }[] }>('events', { methodPrefix: 'Network.', limit: 500 });
+    const { events } = await action<{ events: { method: string }[] }>('events', {
+      methodPrefix: 'Network.', limit: 500, maxChars: 100_000,
+    });
     assert.ok(events.some(({ method }) => method === 'Network.webSocketCreated'));
     for (const event of events) {
       for (const [leak] of readable(event).matchAll(/leak-\w+/g)) problems.push(`${event.method} ${leak}`);

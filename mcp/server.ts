@@ -17,6 +17,7 @@ import { registerAdvanced } from './advanced-tools.ts';
 import { registerPhaseTwo } from './phase-two-tools.ts';
 import { browserRecord, createRecordingTools } from './record-tool.ts';
 import { browserReport, createReportTool } from './report-tool.ts';
+import { cleanOldReplies, limitReply } from './reply-limit.ts';
 import { browserRun, createRunHandler } from './run-tool.ts';
 import { agentInstructions, tools } from './tool-schemas.ts';
 
@@ -127,9 +128,13 @@ async function runTool(definition: (typeof tools)[number], params: CallToolReque
 server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
   const started = performance.now();
   const { reply, code } = await callTool(params);
+  const shape = definitions.get(params.name)?.inputSchema.shape;
+  const limit = shape && 'maxChars' in shape ? shape.maxChars.safeParse(params.arguments?.maxChars).data : undefined;
+  const limited = await limitReply(reply, broker.home, limit);
   // An unknown name is free text from the Agent, so it stays out of the log.
   logCall(definitions.has(params.name) ? params.name : 'unknown', performance.now() - started, code);
-  return reply;
+  return limited;
 });
 
+await cleanOldReplies(broker.home);
 await server.connect(new StdioServerTransport());

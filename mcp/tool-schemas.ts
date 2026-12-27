@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DEFAULT_REPLY_CHARS, MAX_REPLY_CHARS, MIN_REPLY_CHARS } from './reply-limit.ts';
 
 function textLength(maximum: number, minimum = 0) {
   const string = minimum ? z.string().min(minimum) : z.string();
@@ -7,6 +8,9 @@ function textLength(maximum: number, minimum = 0) {
 
 const tabId = z.int();
 const spaceId = z.int();
+const maxChars = z.int().min(MIN_REPLY_CHARS).max(MAX_REPLY_CHARS).optional()
+  .describe(`Maximum characters in the text reply. Defaults to ${DEFAULT_REPLY_CHARS.toLocaleString('en-US')}.`);
+const largeReply = ' Use maxChars to change the reply limit. Oversized text is saved in full to a file.';
 const snapshotScope = z.enum(['viewport', 'full_page']).default('viewport');
 const snapshotOpts = {
   snapshot: z.boolean().default(false),
@@ -88,10 +92,11 @@ export const tools = [
 
   tool('browser_snapshot', {
     tabId,
+    maxChars,
     scope: snapshotScope,
     maxLines: z.int().min(50).max(5000).optional(),
     root: z.string().optional(),
-  }, 'Read an accessibility snapshot with element refs that keep their numbers across snapshots until the tab loads a new page; then take a new snapshot. Use root to capture the subtree of an element or iframe by ref or selector. On big pages, pass the panel or iframe you work in as root to keep the snapshot small.'),
+  }, 'Read an accessibility snapshot with element refs that keep their numbers across snapshots until the tab loads a new page; then take a new snapshot. Use root to capture the subtree of an element or iframe by ref or selector. On big pages, pass the panel or iframe you work in as root to keep the snapshot small.' + largeReply),
   tool('browser_screenshot', {
     tabId,
     fullPage: z.boolean().default(false),
@@ -106,14 +111,16 @@ export const tools = [
   }, 'Capture the viewport, full page or a target in CSS pixels unless hiDpi is enabled. Pinch zoom is captured as shown. Include the overlay only when requested. A path saves the image without returning it inline unless inline is true. Large images without a path go to ~/.browser-pact/captures. Metadata includes MIME type, bytes, saved path, viewport, content size, clip, full-page flag, scale in image pixels per CSS pixel, and any note.'),
   tool('browser_evaluate', {
     tabId,
+    maxChars,
     expression: z.string().optional(),
     file: z.string().optional(),
     frameId: z.string().optional(),
     awaitPromise: z.boolean().default(true),
     timeoutMs: z.int().max(120_000).optional(),
-  }, 'Evaluate a JavaScript expression or an absolute .js, .mjs or .cjs file of at most 1 MB in the tab or specified frame. Supports top-level await and awaits returned promises by default. Returns the JSON value or exception without filtering the output.'),
+  }, 'Evaluate a JavaScript expression or an absolute .js, .mjs or .cjs file of at most 1 MB in the tab or specified frame. Supports top-level await and awaits returned promises by default. Returns the JSON value or exception without filtering the output.' + largeReply),
   tool('browser_network', {
     tabId,
+    maxChars,
     action: z.enum(['list', 'get', 'clear']).default('list'),
     requestId: z.string().optional(),
     urlIncludes: z.string().optional(),
@@ -122,19 +129,21 @@ export const tools = [
     failedOnly: z.boolean().optional(),
     includeBody: z.boolean().default(true),
     limit: z.int().max(400).default(50),
-  }, 'List, inspect, or clear network traffic captured since the tab was first used. Credentials are masked.'),
+  }, 'List, inspect, or clear network traffic captured since the tab was first used. Credentials are masked.' + largeReply),
   tool('browser_console', {
     tabId,
+    maxChars,
     level: z.string().optional(),
     sinceSeq: z.int().optional(),
     limit: z.int().max(400).default(100),
-  }, 'Read console messages, exception stacks, and log entries. Filter by level or sequence number.'),
+  }, 'Read console messages, exception stacks, and log entries. Filter by level or sequence number.' + largeReply),
   tool('browser_events', {
     tabId,
+    maxChars,
     methodPrefix: z.string().optional(),
     sinceSeq: z.int().optional(),
     limit: z.int().max(500).default(50),
-  }, 'Read masked events from domains enabled through browser_cdp. Returns latestSeq and events.'),
+  }, 'Read masked events from domains enabled through browser_cdp. Returns latestSeq and events.' + largeReply),
   tool('browser_frames', { tabId },
     'List the frame tree, including out-of-process iframes and their CDP session IDs. Each iframe includes its owner @ref, a readable ownerElement selector, and name.'),
 
@@ -213,13 +222,14 @@ export const tools = [
 
   tool('browser_run', {
     tabId,
+    maxChars,
     file: z.string().optional(),
     script: textLength(100_000).optional(),
     args: z.json().optional(),
     timeoutMs: z.int().min(1000).max(600_000).default(120_000),
     maxSteps: z.int().min(1).max(5000).default(1000),
     ...snapshotOpts,
-  }, 'Run a script file or up to 100,000 Unicode code points of inline script using the browser script API. Pass optional JSON args. Of the page data it reads, you get only what the script returns (result) or logs, with a short trail of its calls. Click, type, select, press and drag calls return the same results as the tools of those names. After fixing a script file, run the same file again; if steps already ran, check the page first so that nothing is done twice. A failed run includes a snapshot unless paused.'),
+  }, 'Run a script file or up to 100,000 Unicode code points of inline script using the browser script API. Pass optional JSON args. Of the page data it reads, you get only what the script returns (result) or logs, with a short trail of its calls. Click, type, select, press and drag calls return the same results as the tools of those names. After fixing a script file, run the same file again; if steps already ran, check the page first so that nothing is done twice. A failed run includes a snapshot unless paused.' + largeReply),
   tool('browser_report', {
     tabId,
     action: z.enum(['start', 'step', 'note', 'update', 'get', 'export']),
@@ -301,10 +311,11 @@ export const tools = [
   }, 'Control the tab’s JavaScript debugger, including breakpoints and stepping. State returns call frames and locals. Evaluate runs on the top paused frame. Lines are 1-based.'),
   tool('browser_cdp', {
     tabId,
+    maxChars,
     method: z.string().regex(/^[A-Z][A-Za-z]+\.[a-z][A-Za-z]+$/),
     params: z.looseObject({}).default({}),
     sessionId: z.string().optional(),
-  }, 'Call a CDP method permitted by policy. Profile-wide cookie and cache operations are denied by design. Input commands go through the input gate. Results are masked, and emitted events can be read through browser_events.'),
+  }, 'Call a CDP method permitted by policy. Profile-wide cookie and cache operations are denied by design. Input commands go through the input gate. Results are masked, and emitted events can be read through browser_events.' + largeReply),
   tool('browser_capabilities', { tabId },
     'Probe which CDP domains work on this tab and whether the input gate is available. Times out after 60 seconds.'),
 ] as const;

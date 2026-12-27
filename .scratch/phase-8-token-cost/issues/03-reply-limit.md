@@ -1,6 +1,6 @@
 # Limit replies and save the full result to a file
 
-Status: claimed
+Status: resolved
 Blocked by: 01
 
 ## What

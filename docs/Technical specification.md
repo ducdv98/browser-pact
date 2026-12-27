@@ -420,6 +420,10 @@ On browser connection loss (including a service worker restart) recordings stop 
 
 The MCP server registers 41 tools with zod input schemas. Tools return text content, and screenshots can also include an image. JSON tool results use compact serialization without indentation, including JSON blocks returned with snapshots or images and the `browser_run` and `browser_report` replies. Errors return `isError: true` with text `CODE: message`. Common parameter types: `tabId` and `spaceId` are integers; a **target** is a string (`@12`, `text=Sign in`, `xpath=//button`, a CSS selector, or `x,y`). Every call is logged (time, agent name, tool, duration, outcome code) to `~/.browser-pact/logs/mcp-<pid>.log`, never arguments or results. When the broker is newer than the MCP server, the first tool result after that gets one extra text line telling the agent a restart picks up the update; tools keep working.
 
+Each tool reply has a default budget of 20,000 characters (UTF-16 code units) across all text blocks, including errors, late notes and the truncation notice. The tools with `maxChars` accept an integer from 1,000 to 100,000 for that call's budget. Snapshots also apply their own `maxLines` setting. The budget is applied as the reply leaves the server. A `browser_run` script still reads complete data from its calls, and the budget applies to the script's final MCP reply.
+
+When a reply exceeds the budget, the Agent gets the beginning of its text, cut at a line end where possible, followed by the count of omitted characters and the full result's path. A receipt preceding a long snapshot stays whole if it fits in the available budget. The server writes all text blocks with the same credential masking as the reply and indents JSON in the saved file. These files have mode 0600 and are named `reply-<time>-<random>` in `~/.browser-pact/captures` (under `BROWSER_PACT_HOME` when set). A save failure still yields a bounded preview and a notice. The server deletes reply files older than seven days at startup and when it saves another reply. Screenshots and traces are kept.
+
 In the parameter tables, an untyped parameter is a string unless a common type applies. A parameter is optional when marked with `?` or given a default. String length limits count Unicode code points. Conditions depending on another parameter or on browser state are checked when the tool runs.
 
 Two option groups are shared:
@@ -458,12 +462,12 @@ Two option groups are shared:
 
 | Tool | Parameters | Behaviour |
 | --- | --- | --- |
-| `browser_snapshot` | `tabId`, `scope` (viewport \| full_page, default viewport), `maxLines?` (int 50–5000), `root?` | Accessibility snapshot (format in Automation engine). `root` = one element or iframe by ref or selector, its whole subtree; keeps the snapshot of a big page small. Refs keep their numbers across snapshots until the tab loads a new page |
+| `browser_snapshot` | `tabId`, `scope` (viewport \| full_page, default viewport), `maxLines?` (int 50–5000), `root?`, `maxChars?` (int 1,000–100,000) | Accessibility snapshot (format in Automation engine). `root` = one element or iframe by ref or selector, its whole subtree; keeps the snapshot of a big page small. Refs keep their numbers across snapshots until the tab loads a new page |
 | `browser_screenshot` | `tabId`, `fullPage` (false), `target?`, `format` (png \| jpeg \| webp), `quality?` (int 1–100), `path?`, `overwrite?` (bool), `inline?` (bool), `includeOverlay` (false), `hiDpi` (false) | Image in CSS pixels unless `hiDpi`. Overlay hidden for the capture unless asked. With `path` the image is not inline unless `inline: true`. Large images without a path go to `~/.browser-pact/captures`. Meta: `{mimeType, bytes, savedTo, viewport, contentSize, clip, fullPage, scale, note}`. A pinch-zoomed viewport is captured as is; `scale` = image px per CSS px |
-| `browser_evaluate` | `tabId`, `expression?` or `file?` (string; absolute .js/.mjs/.cjs file ≤ 1 MB), `frameId?`, `awaitPromise` (true), `timeoutMs?` (int ≤ 120,000) | Console-style: top-level `await` allowed, a returned Promise is awaited. Returns the JSON value or the exception. Not output-filtered |
-| `browser_network` | `tabId`, `action` (list \| get \| clear, default list), `requestId?`, `urlIncludes?`, `type?`, `status?` (int), `failedOnly?` (bool), `includeBody` (true), `limit` (int ≤ 400, default 50) | Traffic since the tab was first used; credentials masked |
-| `browser_console` | `tabId`, `level?`, `sinceSeq?` (int), `limit` (int ≤ 400, default 100) | Console messages, exceptions with stacks, log entries |
-| `browser_events` | `tabId`, `methodPrefix?`, `sinceSeq?` (int), `limit` (int ≤ 500, default 50) | `{latestSeq, events}` for domains enabled via `browser_cdp`; masked |
+| `browser_evaluate` | `tabId`, `expression?` or `file?` (string; absolute .js/.mjs/.cjs file ≤ 1 MB), `frameId?`, `awaitPromise` (true), `timeoutMs?` (int ≤ 120,000), `maxChars?` (int 1,000–100,000) | Console-style: top-level `await` allowed, a returned Promise is awaited. Returns the JSON value or the exception. Not output-filtered |
+| `browser_network` | `tabId`, `action` (list \| get \| clear, default list), `requestId?`, `urlIncludes?`, `type?`, `status?` (int), `failedOnly?` (bool), `includeBody` (true), `limit` (int ≤ 400, default 50), `maxChars?` (int 1,000–100,000) | Traffic since the tab was first used; credentials masked |
+| `browser_console` | `tabId`, `level?`, `sinceSeq?` (int), `limit` (int ≤ 400, default 100), `maxChars?` (int 1,000–100,000) | Console messages, exceptions with stacks, log entries |
+| `browser_events` | `tabId`, `methodPrefix?`, `sinceSeq?` (int), `limit` (int ≤ 500, default 50), `maxChars?` (int 1,000–100,000) | `{latestSeq, events}` for domains enabled via `browser_cdp`; masked |
 | `browser_frames` | `tabId` | Frame tree incl. out-of-process iframes with CDP session ids; `owner` = `@ref` of each `<iframe>`, `ownerElement` = readable selector, `name` |
 
 ### Input
@@ -485,7 +489,7 @@ Two option groups are shared:
 
 | Tool | Parameters |
 | --- | --- |
-| `browser_run` | `tabId`, `file?` or `script?` (≤ 100,000 chars), `args?` (any JSON), `timeoutMs` (int 1000–600,000, default 120,000), `maxSteps` (int 1–5000, default 1000), snapshotOpts |
+| `browser_run` | `tabId`, `file?` or `script?` (≤ 100,000 chars), `args?` (any JSON), `timeoutMs` (int 1000–600,000, default 120,000), `maxSteps` (int 1–5000, default 1000), snapshotOpts, `maxChars?` (int 1,000–100,000) |
 | `browser_report` | `tabId`, `action` (start \| step \| note \| update \| get \| export), `title?` (≤ 200), `bugId?` (≤ 60), `environment?` (≤ 300), `preconditions?` (≤ 20 × 300), `expected?` (≤ 1000), `actual?` (≤ 1000), `attempts?` (`{reproduced (int), total (int)}`), `hypothesis?` (≤ 2000), `step?` (≤ 200), `how?` (≤ 1000), `expect?` (≤ 500), `requestId?`, `purpose?` (≤ 300), `fields?` (≤ 20 × `{name ≤ 100, expected?, actual?, note? ≤ 300}`), `note?` (≤ 1000), `dir?` |
 | `browser_record` | `tabId?`, `action` (start \| stop \| status \| export), `live?` (bool), `maxMinutes?` (number 0.1–15), `recording?` (string; recording ID for export), `format?` (html \| mp4 \| gif), `skipIdle?` (bool), `maxIdleMs?` (int 300–10,000) |
 
@@ -499,7 +503,7 @@ A failed run always includes a snapshot unless paused. See “Scripts, repro rep
 | `browser_emulate` | `tabId`, `device?`, `width?` (int), `height?` (int), `deviceScaleFactor?` (number), `mobile?` (bool), `userAgent?`, `touch?` (bool), `colorScheme?` (light \| dark), `offline?` (bool), `reset?` (bool) | Presets: iPhone 15 (393×852, DPR 3), Pixel 8 (412×915, 2.625), iPad (820×1180, 2), Desktop 1440 (1440×900, 1), the three mobile ones with a matching user agent. Width/height without `touch` sets touch from `mobile`; a device without a UA restores the browser’s own |
 | `browser_trace` | `tabId`, `action` (start \| stop), `categories?`, `path?`, `overwrite?` (bool) | Saves Chrome trace JSON (loads in DevTools Performance) and a metrics summary. Default folder `~/.browser-pact/captures`. An existing file is refused and the trace keeps running for a retry; if the path fails after the trace ended, it is saved in captures with a warning |
 | `browser_debug` | `tabId`, `action` (enable \| disable \| set\_breakpoint \| remove\_breakpoint \| pause \| resume \| step\_over \| step\_into \| step\_out \| state \| evaluate), `url?`, `urlRegex?`, `line?` (1-based), `column?` (int), `condition?`, `breakpointId?`, `expression?` | JS debugger; `state` = call frames + locals; `evaluate` on the top paused frame |
-| `browser_cdp` | `tabId`, `method` (regex `^[A-Z][A-Za-z]+\.[a-z][A-Za-z]+$`), `params` (object, default {}), `sessionId?` | Any CDP command that passes the policy (profile-wide cookie and cache operations are denied); `Input.*` goes through the input gate; results masked. Events appear in `browser_events` |
+| `browser_cdp` | `tabId`, `method` (regex `^[A-Z][A-Za-z]+\.[a-z][A-Za-z]+$`), `params` (object, default {}), `sessionId?`, `maxChars?` (int 1,000–100,000) | Any CDP command that passes the policy (profile-wide cookie and cache operations are denied); `Input.*` goes through the input gate; results masked. Events appear in `browser_events` |
 | `browser_capabilities` | `tabId` | Probes which CDP domains work on this tab and whether the input gate is available (60 s timeout) |
 
 For `browser_capabilities`, `domains.Input` reports whether Chrome accepts the native gate command on this tab. `inputGate` also requires a reply from the top document’s shield.
@@ -1226,6 +1230,7 @@ One file per module, pure where possible. `tests/areas.ts` names the test files 
 - **Snapshot:** Building from recorded AX trees.
 - **Selector errors:** Messages and the naming of ambiguous matches.
 - **Receipts:** URLs and telemetry hosts.
+- **Reply limit:** Combined text budget, whole receipts and lines, saved content and permissions, bounded errors on save failure, and expiry.
 - **Reports:** Markdown, evidence of a step, writes that stay in the report folder.
 - **Recorder:** Frames, timeline and limits.
 - **`browser_run` sandbox:** No file, network or child process; hard stops; limits.
@@ -1267,7 +1272,7 @@ The harness launches the installed Chrome with a temporary profile (never the pe
 | Spaces and control | Two Agents stay in their own Spaces, new windows stay in the background, take over, give back and stop, an action goes on after a pause, badge and shortcut, close Space |
 | Input | Navigation during input, a page that comes back from the browser’s memory (also its dock and frames), human input racing agent clicks, blocked input, one click on the Dock during each kind of agent input, input deadlines, drags |
 | Selectors and iframes | Search order, refs across snapshots, cross-site frames, shadow roots, `text=` rules |
-| Results | Receipts: requests, modals, same-document navigation, url/title only when changed, waitForText. Reply sizes for fixed scenarios, the tool list and server instructions stay within 2% of the recorded counts. |
+| Results | Receipts: requests, modals, same-document navigation, url/title only when changed, waitForText. Reply sizes for fixed scenarios, the tool list and server instructions stay within 2% of the recorded counts. Oversized text keeps its full masked content in owner-only files. Per-call limits, complete data in scripts and seven-day reply file retention. |
 | CDP scope | Deny-list and site scope with real Chrome; isolated profile shares nothing |
 | Files | Upload, downloads, popups, local-file refusal |
 | UI | Overview (incl. theme), dock persistence and tuck, agent field, hand-off notifications, side panel, close Space |

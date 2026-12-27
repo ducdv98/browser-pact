@@ -3,7 +3,7 @@ import {
   realpathSync, statSync, unlinkSync,
 } from 'node:fs';
 import type { BigIntStats } from 'node:fs';
-import { lstat, mkdir, open, realpath } from 'node:fs/promises';
+import { lstat, mkdir, open, realpath, unlink } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -135,11 +135,21 @@ export async function saveHostFile(path: string, source: string | Buffer | { fil
 }
 
 /** Saves to the captures folder, where the tools save when the agent names no path. */
-export async function saveCapture(name: string, data: string | Buffer) {
-  const folder = join(resolveStateFolder(homedir(), process.env), 'captures');
+export async function saveCapture(name: string, data: string | Buffer, home = resolveStateFolder(homedir(), process.env)) {
+  const folder = join(home, 'captures');
   await mkdir(folder, { recursive: true, mode: 0o700 });
   const path = join(folder, name);
   const file = await open(path, 'wx', 0o600);
-  try { await file.writeFile(data); } finally { await file.close(); }
+  try {
+    try {
+      await file.chmod(0o600);
+      await file.writeFile(data);
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    await unlink(path).catch(() => undefined);
+    throw error;
+  }
   return path;
 }

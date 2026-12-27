@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { test } from 'node:test';
-import { content } from './g2-tools.ts';
+import { content, savedReplyNotice } from './g2-tools.ts';
 import { withHarness } from './harness.ts';
 
 const baselineFile = new URL('reply-sizes-baseline.json', import.meta.url);
@@ -43,6 +43,8 @@ test('MCP replies stay within 2% of the recorded character counts', { timeout: 1
       });
       const structured = reply.structuredContent;
       record(scenario, label, structured === undefined ? blocks : [...blocks, JSON.stringify(structured)]);
+      const saved = savedReplyNotice.exec(blocks.at(-1) ?? '');
+      if (saved) return [await readFile(JSON.parse(saved[2]), 'utf8')];
       return blocks;
     }
 

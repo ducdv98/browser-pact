@@ -7,7 +7,7 @@
   {
     "scenario": "MCP setup",
     "call": "tools/list",
-    "characters": 30723
+    "characters": 32256
   },
   {
     "scenario": "MCP setup",
@@ -22,7 +22,7 @@
   {
     "scenario": "Long table",
     "call": "browser_snapshot",
-    "characters": 47252
+    "characters": 19997
   },
   {
     "scenario": "App page",
@@ -32,7 +32,7 @@
   {
     "scenario": "App page",
     "call": "browser_snapshot",
-    "characters": 46186
+    "characters": 19801
   },
   {
     "scenario": "Noisy console",
@@ -47,7 +47,7 @@
   {
     "scenario": "Noisy console",
     "call": "browser_console",
-    "characters": 98519
+    "characters": 19892
   },
   {
     "scenario": "Large API response",
@@ -57,7 +57,7 @@
   {
     "scenario": "Large API response",
     "call": "browser_evaluate",
-    "characters": 45404
+    "characters": 20000
   },
   {
     "scenario": "Large API response",
@@ -67,7 +67,7 @@
   {
     "scenario": "Large API response",
     "call": "browser_network get",
-    "characters": 50085
+    "characters": 19992
   },
   {
     "scenario": "Form flow",

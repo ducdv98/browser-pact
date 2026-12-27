@@ -23,6 +23,7 @@ export const unitAreas: Record<string, readonly string[]> = {
   Snapshot: ['snapshot'],
   'Selector errors': ['selector-errors'],
   Receipts: ['receipt'],
+  'Reply limit': ['reply-limit'],
   Reports: [
     'report',
     'report-tool',
@@ -129,6 +130,7 @@ export const e2eAreas: Record<string, readonly string[]> = {
     'iframes',
   ],
   Results: [
+    'reply-limit',
     'reply-sizes',
     'results',
   ],
