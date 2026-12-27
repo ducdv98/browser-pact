@@ -62,6 +62,19 @@ test('the product site works at both widths, by keyboard, and loads only its own
       }
       assert.equal(backgrounds.size, 2, 'Each theme should have its own background');
 
+      const surfaces = () => page.evaluate<{ blur: string; solid: boolean }[]>(`[...document.querySelectorAll('.top, .dock')].map((element) => {
+        const { backdropFilter, backgroundColor } = getComputedStyle(element);
+        return { blur: backdropFilter, solid: backgroundColor.startsWith('rgb(') };
+      })`);
+      assert.deepEqual(await surfaces(), Array(2).fill({ blur: 'blur(12px)', solid: false }));
+      for (const preference of ['prefers-reduced-transparency', 'forced-colors']) {
+        await page.command('Emulation.setEmulatedMedia', { features: [
+          { name: 'prefers-color-scheme', value: 'dark' },
+          { name: preference, value: preference === 'forced-colors' ? 'active' : 'reduce' },
+        ] });
+        assert.deepEqual(await surfaces(), Array(2).fill({ blur: 'none', solid: true }), preference);
+      }
+
       // The Person's browser can have a text size twice the normal one.
       await open({ ...phone, theme: 'light' });
       await page.evaluate(`document.documentElement.style.fontSize = '34px'`);
@@ -96,19 +109,26 @@ test('the product site works at both widths, by keyboard, and loads only its own
         edge: getComputedStyle(document.querySelector('.edge')).boxShadow,
         dock: document.querySelector('.dock strong').textContent, focus: document.activeElement.textContent,
       })`);
+      const filledAction = () => page.evaluate<boolean>(`getComputedStyle(document.activeElement).backgroundColor
+        === getComputedStyle(document.querySelector('.dock')).color`);
       const driving = await state();
       assert.match(driving.edge, /232, 50, 79/);
       assert.equal(driving.focus, 'Take over');
+      assert.equal(await filledAction(), true);
       await page.keys(enter);
       const yours = await state();
       assert.equal(yours.edge, 'none');
       assert.deepEqual([yours.dock, yours.focus], ['You’re in control', 'Give back']);
+      assert.equal(await filledAction(), true);
+      assert.deepEqual(await lowContrast(page), []);
       await page.keys(enter);
       assert.deepEqual(await state(), driving);
       await page.keys(tab, enter);
       const paused = await state();
       assert.match(paused.edge, /238, 154, 40/);
       assert.equal(paused.focus, 'Resume');
+      assert.equal(await filledAction(), true);
+      assert.deepEqual(await lowContrast(page), []);
       await page.keys(enter);
       assert.deepEqual(await state(), driving);
       assert.equal(await page.evaluate(`document.getAnimations().length`), 0, 'Nothing should move with reduced motion');
@@ -181,9 +201,15 @@ function lowContrast(page: { evaluate<T>(expression: string): Promise<T> }) {
       const parent = walker.currentNode.parentElement;
       if (!text || !parent.checkVisibility() || parent.closest('video')) continue;
       const behind = [];
-      for (let part = parent; part; part = part.parentElement) behind.unshift(getComputedStyle(part).backgroundColor);
-      const pair = [light(pixel(...behind)), light(pixel(...behind, getComputedStyle(parent).color))].sort((a, b) => b - a);
-      const ratio = (pair[0] + 0.05) / (pair[1] + 0.05);
+      const worst = [];
+      for (let part = parent; part; part = part.parentElement) {
+        behind.unshift(getComputedStyle(part).backgroundColor);
+        if (part.matches('.top, .dock')) worst.push(['#000', ...behind], ['#fff', ...behind]);
+      }
+      const ratio = Math.min(...[behind, ...worst].map((layers) => {
+        const pair = [light(pixel(...layers)), light(pixel(...layers, getComputedStyle(parent).color))].sort((a, b) => b - a);
+        return (pair[0] + 0.05) / (pair[1] + 0.05);
+      }));
       if (ratio < 4.5) low.push(text.slice(0, 40) + ' ' + ratio.toFixed(2));
     }
     return low;
