@@ -139,6 +139,7 @@ figcaption { margin-inline: 1rem; color: var(--quiet); font-size: .9375rem; }
 }
 /* The browser's captions shrink with the video. */
 @media (max-width: 40rem) { video::cue { font-size: 13px; } }
+.dock { border-radius: 20px; }
 .dock > div { min-width: 0; }
 .dock strong { display: flex; align-items: center; gap: 6px; }
 .dock .mark { min-width: 18px; padding: 0 3px; border-radius: 999px; background: var(--ink); color: var(--on-ink); font-size: .846em; line-height: 18px; text-align: center; }
@@ -221,7 +222,8 @@ footer p:first-child { display: flex; flex-wrap: wrap; gap: .5rem 1.35rem; margi
 @media (forced-colors: active) {
   .top, .dock { background: Canvas; backdrop-filter: none; border-color: CanvasText; }
   .dock .mark { border: 1px solid CanvasText; }
-  .play, .dock button, .dock button.main, .dock button:hover { background: ButtonFace; color: ButtonText; border-color: ButtonText; }
+  .play, .dock button, .dock button:hover { background: ButtonFace; color: ButtonText; border-color: ButtonText; }
+  .dock button.main, .dock button.main:hover { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
   .main-link { background: Canvas; color: LinkText; border-color: LinkText; }
   :focus-visible { outline-color: Highlight; }
 }

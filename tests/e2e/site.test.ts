@@ -37,6 +37,7 @@ test('the product site works at both widths, by keyboard, and loads only its own
         await page.command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 600 });
         await page.command('Emulation.setEmulatedMedia', { features: [
           { name: 'prefers-color-scheme', value: theme }, { name: 'prefers-reduced-motion', value: reduced ? 'reduce' : 'no-preference' },
+          { name: 'prefers-reduced-transparency', value: 'no-preference' }, { name: 'forced-colors', value: 'none' },
         ] });
         await page.command('Page.navigate', { url: site.url });
         await waitFor(() => page.evaluate<boolean>(`location.href === ${JSON.stringify(site.url)} && document.readyState === 'complete'`),

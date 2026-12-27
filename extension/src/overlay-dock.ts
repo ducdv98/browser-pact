@@ -272,7 +272,8 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
       for (const control of [tab, ...controls.children] as HTMLElement[]) control.tabIndex = tabIndex;
       place(hadFocus);
       if (swap && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        content.animate([{ opacity: 0.5 }, { opacity: 1 }], { duration: 140 });
+        // It moves and does not fade: faded text would be hard to read.
+        content.animate([{ transform: 'translateY(4px)' }, { transform: 'none' }], { duration: 140 });
       }
     },
   };

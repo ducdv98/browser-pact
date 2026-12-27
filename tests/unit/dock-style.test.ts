@@ -44,6 +44,6 @@ test('the Dock text can be read over any page behind it', () => {
 });
 
 test('the Dock is solid where transparency is not wanted', () => {
-  assert.match(overlayStyles, /prefers-reduced-transparency: reduce\)[^{]*\{[^@]*backdrop-filter: none/);
+  assert.match(overlayStyles, /prefers-reduced-transparency: reduce\)[^{]*\{[^@]*--control: var\(--solid\); --hover: var\(--solid\); background: var\(--solid\); backdrop-filter: none/);
   assert.match(overlayStyles, /forced-colors: active\)[^{]*\{[^@]*backdrop-filter: none/);
 });

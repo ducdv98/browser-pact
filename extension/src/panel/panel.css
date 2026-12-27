@@ -64,6 +64,13 @@ button:where(:enabled:hover) { border-color: var(--ink); background: var(--hover
   color: var(--inverse);
 }
 .primary:enabled { font-weight: 650; }
+/* A paused Space has one main action, which is Resume. */
+.actions:has([data-testid="panel-resume"]:not([hidden])) [data-testid="panel-take-over"]:enabled {
+  border-color: var(--control-line);
+  background: var(--solid);
+  color: var(--ink);
+  font-weight: inherit;
+}
 :is(.primary, nav button[aria-pressed="true"]):enabled:hover {
   background: color-mix(in srgb, var(--ink) 86%, var(--solid));
 }

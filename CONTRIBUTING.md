@@ -65,7 +65,7 @@ This builds the extension first. Without a file name it runs every file, one aft
 
 ## Gates
 
-The [Roadmap](docs/Roadmap.md#phased-plan) divides the work into phases. Each ends at a gate, G0 to G7. The tests of a gate must pass on every platform in CI. G6 and G7, the last two before 1.0, also need checks by a person, such as installing on a fresh computer. A change must not break an earlier gate.
+The [Roadmap](docs/Roadmap.md#phased-plan) divides the work into phases. Each ends at a gate, G0 to G7. The tests of a gate must pass on every platform in CI. G6 and G7, the last two before 1.0, also need checks by a person, such as installing on a fresh computer; they were [waived for 1.0.0](docs/Roadmap.md#phased-plan) and are not recorded as passed. A change must not break an earlier gate.
 
 `npm run check:g5` runs the unit and end-to-end tests of G1 to G5 on your computer. It takes long; normally CI does this for you.
 

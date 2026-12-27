@@ -72,13 +72,14 @@ export const overlayStyles = `
   .product { display: inline-block; width: 16px; height: 16px; margin-right: 6px; vertical-align: -3px; }
   [hidden] { display: none !important; }
   @media (prefers-reduced-transparency: reduce) {
-    .dock { background: var(--solid); backdrop-filter: none; }
+    .dock { --control: var(--solid); --hover: var(--solid); background: var(--solid); backdrop-filter: none; }
   }
   @media (forced-colors: active) {
     .dock { background: Canvas; backdrop-filter: none; color: CanvasText; border-color: CanvasText; }
     .line2, .grip, .rec { color: CanvasText; }
     .mark { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
-    button, button.main, button.stop, button:hover { border-color: ButtonText; background: ButtonFace; color: ButtonText; }
+    button, button.stop, button:hover { border-color: ButtonText; background: ButtonFace; color: ButtonText; }
+    button.main, button.main:hover { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
     button:focus-visible { outline-color: Highlight; }
   }
 `;
