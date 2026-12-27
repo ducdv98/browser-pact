@@ -128,7 +128,10 @@ export const e2eAreas: Record<string, readonly string[]> = {
     'acceptance', // A ref from an older snapshot.
     'iframes',
   ],
-  Results: ['results'],
+  Results: [
+    'reply-sizes',
+    'results',
+  ],
   'CDP scope': [
     'cdp-scope',
     'isolated-profile',

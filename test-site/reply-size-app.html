@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Dispatch workspace</title>
+<style>
+  header nav { display: flex; gap: 1rem; }
+  .workspace { display: grid; grid-template-columns: 12rem 1fr; gap: 1rem; }
+  #cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; }
+  article { border: 1px solid; padding: 1rem; }
+</style>
+<header>
+  <nav aria-label="Main">
+    <a href="/dispatch">Dispatch</a>
+    <a href="/inventory">Inventory</a>
+    <a href="/customers">Customers</a>
+  </nav>
+</header>
+<div class="workspace">
+  <aside>
+    <nav aria-label="Dispatch filters">
+      <ul>
+        <li><a href="/dispatch/ready">Ready to send</a></li>
+        <li><a href="/dispatch/delayed">Delayed</a></li>
+        <li><a href="/dispatch/completed">Completed</a></li>
+      </ul>
+    </nav>
+  </aside>
+  <main>
+    <h1>Dispatch workspace</h1>
+    <div id="cards"></div>
+  </main>
+</div>
+<script>
+  document.querySelector('#cards').innerHTML = Array.from({ length: 80 }, (_, index) => {
+    const order = index + 1;
+    const path = `/dispatch/warehouses/north/loading-bays/4/shifts/afternoon/orders/${order}`;
+    const filters = '?view=dispatch-details&sort=scheduled-pickup&include=packages,receipts,delivery-history&returnTo=ready-for-dispatch';
+    return `<article>
+      <h2>Order ${order}</h2><p>Ready for pickup at the north warehouse.</p>
+      <a href="${path}${filters}">View order ${order}</a>
+      <a href="${path}/receipt${filters}">View receipt for order ${order}</a>
+    </article>`;
+  }).join('');
+</script>

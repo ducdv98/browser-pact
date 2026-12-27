@@ -1267,7 +1267,7 @@ The harness launches the installed Chrome with a temporary profile (never the pe
 | Spaces and control | Two Agents stay in their own Spaces, new windows stay in the background, take over, give back and stop, an action goes on after a pause, badge and shortcut, close Space |
 | Input | Navigation during input, a page that comes back from the browser’s memory (also its dock and frames), human input racing agent clicks, blocked input, one click on the Dock during each kind of agent input, input deadlines, drags |
 | Selectors and iframes | Search order, refs across snapshots, cross-site frames, shadow roots, `text=` rules |
-| Results | Receipts: requests, modals, same-document navigation, url/title only when changed, waitForText |
+| Results | Receipts: requests, modals, same-document navigation, url/title only when changed, waitForText. Reply sizes for fixed scenarios, the tool list and server instructions stay within 2% of the recorded counts. |
 | CDP scope | Deny-list and site scope with real Chrome; isolated profile shares nothing |
 | Files | Upload, downloads, popups, local-file refusal |
 | UI | Overview (incl. theme), dock persistence and tuck, agent field, hand-off notifications, side panel, close Space |
@@ -1279,6 +1279,8 @@ The harness launches the installed Chrome with a temporary profile (never the pe
 | Platform | GNOME focus guard (needs a Wayland session): new and restored Spaces, a killed Broker, the guard turned off; a Person who types in another window or program while the Agent works; other extensions’ frames removed |
 | Product site | Phone and desktop width, both themes, contrast, keyboard, reduced motion, the sample Dock, the video; no request to another host |
 | Test tools | The harness, both benchmark runners |
+
+The reply-size test counts characters in every MCP text block, including snapshots attached to action receipts. It also counts the server instructions and the JSON for the tool list and any structured tool content. The test replaces variable values such as ports, IDs and timings with fixed values before counting. Run `UPDATE_REPLY_SIZE_BASELINE=1 npm run test:e2e -- reply-sizes.test.ts` to rewrite `tests/e2e/reply-sizes-baseline.json`.
 
 ### CI (GitHub Actions)
 

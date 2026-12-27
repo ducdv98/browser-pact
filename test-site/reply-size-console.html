@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Dispatch diagnostics</title>
+<h1>Dispatch diagnostics</h1>
+<script>
+  function warnForOrder(order) {
+    console.warn(`Dispatch check ${order}: the loading bay schedule needs to be refreshed.`);
+  }
+
+  function checkSchedule() {
+    for (let order = 1; order <= 200; order++) warnForOrder(order);
+  }
+</script>
