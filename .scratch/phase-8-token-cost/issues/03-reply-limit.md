@@ -24,7 +24,7 @@ As `docs/adr/0001-oversized-replies-are-saved-to-a-file.md` says. Settle the def
 2026-12-27, design:
 
 - The limit covers all text blocks of one reply together, and is applied where the reply leaves the server, so calls made by a `browser_run` script are not affected.
-- The first block that does not fit is cut at a line end where possible. A receipt stays whole when the snapshot after it is what is too long.
+- The first block that does not fit is cut at a line end, unless that would lose more than half of the preview. A receipt stays whole when the snapshot after it is what is too long.
 - The saved file holds the full text. JSON in it is indented, so that the Agent can search it line by line.
 - The file is named `reply-<time>-<random>` in `captures`. Files with that prefix older than 7 days are deleted when the server starts and when it saves one.
 - If saving fails, the reply is still cut and says that the full result could not be saved.
