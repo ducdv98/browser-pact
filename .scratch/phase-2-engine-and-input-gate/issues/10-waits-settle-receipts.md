@@ -6,7 +6,7 @@
 
 **Status:** resolved
 
-- [ ] `results` e2e passes
-- [ ] Unit `receipt` passes (URL redaction, request filtering, telemetry hosts)
-- [ ] Wait timeouts name the condition still false
-- [ ] Take over ends a wait with `USER_IN_CONTROL`
+- [x] `results` e2e passes
+- [x] Unit `receipt` passes (URL redaction, request filtering, telemetry hosts)
+- [x] Wait timeouts name the condition still false
+- [x] Take over ends a wait with `USER_IN_CONTROL`

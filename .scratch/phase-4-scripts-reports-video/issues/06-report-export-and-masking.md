@@ -7,6 +7,6 @@
 **Status:** resolved
 
 - [ ] Exported bundle matches the layout and contains no credentials
-- [ ] Export folder follows the path guard rules
+- [x] Export folder follows the path guard rules
 - [ ] A `browser_run` script with `step()` produces report steps
-- [ ] Report Markdown unit tests pass
+- [x] Report Markdown unit tests pass

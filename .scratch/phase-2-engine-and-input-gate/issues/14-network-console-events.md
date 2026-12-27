@@ -6,6 +6,6 @@
 
 **Status:** resolved
 
-- [ ] Each tool returns the specified shape on the test site
+- [x] Each tool returns the specified shape on the test site
 - [ ] Limits (400, 400, 1500) drop the oldest entries
 - [ ] Credentials are masked in all three

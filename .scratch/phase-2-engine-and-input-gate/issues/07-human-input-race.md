@@ -6,6 +6,6 @@
 
 **Status:** resolved
 
-- [ ] `human-input-race` e2e passes
-- [ ] Keyboard clicks with detail 0 and label-forwarded clicks are left alone
-- [ ] Messages say the page got the press and release and tell the Agent to check before retrying
+- [x] `human-input-race` e2e passes
+- [x] Keyboard clicks with detail 0 and label-forwarded clicks are left alone
+- [x] Messages say the page got the press and release and tell the Agent to check before retrying

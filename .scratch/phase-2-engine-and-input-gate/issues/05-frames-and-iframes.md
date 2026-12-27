@@ -6,7 +6,7 @@
 
 **Status:** resolved
 
-- [ ] `iframes` e2e passes (search order, refs across snapshots, cross-site frames, shadow roots, `text=` rules)
-- [ ] Unit `frame-input-routing` passes
-- [ ] `browser_frames` lists out-of-process frames with owner refs
+- [x] `iframes` e2e passes (search order, refs across snapshots, cross-site frames, shadow roots, `text=` rules)
+- [x] Unit `frame-input-routing` passes
+- [x] `browser_frames` lists out-of-process frames with owner refs
 - [ ] Only the destination document holds a permit during a step

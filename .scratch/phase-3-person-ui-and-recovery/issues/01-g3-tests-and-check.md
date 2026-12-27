@@ -7,6 +7,6 @@
 **Status:** resolved
 
 - [ ] Every G3 file named in the spec exists and fails only because its feature is missing
-- [ ] New test-site pages exist and are served
-- [ ] `check:g0` classifies G3 files like G1 and G2
-- [ ] `check:g3` requires the G3 files plus the G1 and G2 gates
+- [x] New test-site pages exist and are served
+- [x] `check:g0` classifies G3 files like G1 and G2
+- [x] `check:g3` requires the G3 files plus the G1 and G2 gates

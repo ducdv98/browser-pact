@@ -6,7 +6,7 @@
 
 **Status:** resolved
 
-- [ ] Take over during a running and a sleeping script stops it and no later call acts
-- [ ] Leftover queued commands are refused after the run ends
-- [ ] Killing the server with SIGKILL leaves no child process
+- [x] Take over during a running and a sleeping script stops it and no later call acts
+- [x] Leftover queued commands are refused after the run ends
+- [x] Killing the server with SIGKILL leaves no child process
 - [ ] Failed run includes a snapshot except while paused

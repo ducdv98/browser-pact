@@ -6,7 +6,7 @@
 
 **Status:** resolved
 
-- [ ] A multi-step script on the test site returns its result with correct step count and trail
-- [ ] File rules refuse bad paths, extensions, sizes and non-regular files
-- [ ] Timeout, step limit and out-of-memory give the specified codes
+- [x] A multi-step script on the test site returns its result with correct step count and trail
+- [x] File rules refuse bad paths, extensions, sizes and non-regular files
+- [x] Timeout, step limit and out-of-memory give the specified codes
 - [ ] `run-sandbox` unit tests for no file, network or child-process access and limits pass; `check:tool-schemas` stays green

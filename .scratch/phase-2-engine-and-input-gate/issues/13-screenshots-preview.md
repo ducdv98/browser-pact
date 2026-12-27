@@ -6,6 +6,6 @@
 
 **Status:** resolved
 
-- [ ] `screenshot-settle` and `preview-capture` e2e pass
-- [ ] Files are written owner-only
-- [ ] Image dimensions match CSS pixels unless `hiDpi`
+- [x] `screenshot-settle` and `preview-capture` e2e pass
+- [x] Files are written owner-only
+- [x] Image dimensions match CSS pixels unless `hiDpi`

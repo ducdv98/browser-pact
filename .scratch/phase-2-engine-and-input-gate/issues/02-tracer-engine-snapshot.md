@@ -6,8 +6,8 @@
 
 **Status:** resolved
 
-- [ ] `browser_snapshot` returns the specified format through an MCP client
-- [ ] Refs keep their numbers across snapshots and reset on navigation
+- [x] `browser_snapshot` returns the specified format through an MCP client
+- [x] Refs keep their numbers across snapshots and reset on navigation
 - [ ] Viewport scope omits off-screen nodes and says so
-- [ ] Unit `snapshot` passes from recorded accessibility trees
-- [ ] Overlay nodes and password values never appear
+- [x] Unit `snapshot` passes from recorded accessibility trees
+- [x] Overlay nodes and password values never appear

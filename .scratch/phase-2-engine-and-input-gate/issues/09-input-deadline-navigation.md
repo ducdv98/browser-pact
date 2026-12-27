@@ -6,7 +6,7 @@
 
 **Status:** resolved
 
-- [ ] `input-deadline` and `navigate-input` e2e pass
-- [ ] Unit `input-deadline` passes
-- [ ] No step starts after the deadline expires
+- [x] `input-deadline` and `navigate-input` e2e pass
+- [x] Unit `input-deadline` passes
+- [x] No step starts after the deadline expires
 - [ ] Every document asked is revoked at the end of its step

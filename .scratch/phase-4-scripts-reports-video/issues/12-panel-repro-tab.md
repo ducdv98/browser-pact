@@ -6,6 +6,6 @@
 
 **Status:** resolved
 
-- [ ] Repro tab updates as the Agent adds steps
-- [ ] Copy bug report puts the Markdown on the clipboard
-- [ ] Save as evidence results in an exported bundle
+- [x] Repro tab updates as the Agent adds steps
+- [x] Copy bug report puts the Markdown on the clipboard
+- [x] Save as evidence results in an exported bundle

@@ -6,7 +6,7 @@
 
 **Status:** resolved
 
-- [ ] Standards and spec review of the Phase 2 diff done and findings recorded
-- [ ] Hosted-matrix status for G2 recorded in the Phase 2 spec
-- [ ] Findings that block Phase 3 are fixed or ticketed
+- [x] Standards and spec review of the Phase 2 diff done and findings recorded
+- [x] Hosted-matrix status for G2 recorded in the Phase 2 spec
+- [x] Findings that block Phase 3 are fixed or ticketed
 - [ ] No test skipped, deleted or loosened

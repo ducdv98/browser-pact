@@ -6,6 +6,6 @@
 
 **Status:** resolved
 
-- [ ] `emulation` and `emulation-hidpi` e2e pass
-- [ ] Emulation and interception are off during take over and back after give back
+- [x] `emulation` and `emulation-hidpi` e2e pass
+- [x] Emulation and interception are off during take over and back after give back
 - [ ] Preset values match the Technical specification

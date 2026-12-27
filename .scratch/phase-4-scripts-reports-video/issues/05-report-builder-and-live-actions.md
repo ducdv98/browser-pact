@@ -6,7 +6,7 @@
 
 **Status:** resolved
 
-- [ ] Reproducing a demo-shop bug yields steps with the failing request as a key request
-- [ ] `get` returns the draft with request ids and Markdown
-- [ ] Limits and request classification are enforced
-- [ ] `report` unit tests for builder behaviour pass
+- [x] Reproducing a demo-shop bug yields steps with the failing request as a key request
+- [x] `get` returns the draft with request ids and Markdown
+- [x] Limits and request classification are enforced
+- [x] `report` unit tests for builder behaviour pass

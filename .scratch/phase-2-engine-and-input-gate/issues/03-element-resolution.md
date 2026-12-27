@@ -6,8 +6,8 @@
 
 **Status:** resolved
 
-- [ ] All target forms resolve on the test site
-- [ ] Search order and visible-first rules hold
-- [ ] Ambiguity candidates never leak typed values or password fields
-- [ ] Error messages are verbatim from the Technical specification
-- [ ] Unit `selector-errors` passes
+- [x] All target forms resolve on the test site
+- [x] Search order and visible-first rules hold
+- [x] Ambiguity candidates never leak typed values or password fields
+- [x] Error messages are verbatim from the Technical specification
+- [x] Unit `selector-errors` passes

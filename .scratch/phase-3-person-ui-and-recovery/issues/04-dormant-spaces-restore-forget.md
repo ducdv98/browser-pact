@@ -10,6 +10,6 @@
 - [x] Restore keeps order, active tab, name and tab metadata
 - [x] Refused pages restore blank without blocking other tabs
 - [x] Forget and 7-day expiry remove the Space
-- [ ] Dormant-expiry unit and the Chrome-restart part of `restore-spaces` pass
+- [x] Dormant-expiry unit and the Chrome-restart part of `restore-spaces` pass
 
 The dormant-expiry unit passes. A real Chrome restart verified Restore and Forget through the background API. The Saved Space rows and clicks in `restore-spaces` await the Overview wiring in ticket 12.

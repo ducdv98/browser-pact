@@ -6,7 +6,7 @@
 
 **Status:** resolved
 
-- [ ] Trace and debug work on the test site
+- [x] Trace and debug work on the test site
 - [ ] Raw `Input.*` obeys shield, permits and deadlines
-- [ ] `browser_capabilities` reports whether the gate is available
-- [ ] Unit `cdp-scope` and `policy-keys-snapshot` still pass with reviewed snapshot changes
+- [x] `browser_capabilities` reports whether the gate is available
+- [x] Unit `cdp-scope` and `policy-keys-snapshot` still pass with reviewed snapshot changes

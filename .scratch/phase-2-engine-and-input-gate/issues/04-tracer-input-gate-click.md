@@ -6,8 +6,8 @@
 
 **Status:** resolved
 
-- [ ] An Agent click reaches the intended element on the test site
+- [x] An Agent click reaches the intended element on the test site
 - [ ] Person input is blocked during the burst and works again after it and after take over
 - [ ] Permit lifetimes follow the specified timing values
 - [ ] A service worker restart or debugger detach leaves input open (fails open)
-- [ ] Cursor coordinates and label are relayed to the top frame
+- [x] Cursor coordinates and label are relayed to the top frame

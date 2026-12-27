@@ -6,8 +6,8 @@
 
 **Status:** resolved
 
-- [ ] Every G2 e2e and unit file exists and runs
+- [x] Every G2 e2e and unit file exists and runs
 - [ ] Each fails only because its feature is missing, never from a harness error
-- [ ] `check:g2` requires all G2 files plus the G1 gate; `check:g0` accepts classified feature-missing failures for G2 files
-- [ ] Test-site pages listed above are served on the specified ports
+- [x] `check:g2` requires all G2 files plus the G1 gate; `check:g0` accepts classified feature-missing failures for G2 files
+- [x] Test-site pages listed above are served on the specified ports
 - [ ] No test is skipped or loosened in later tickets

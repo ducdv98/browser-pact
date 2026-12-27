@@ -7,6 +7,6 @@
 **Status:** resolved
 
 - [ ] All four bugs reproduce and can be switched off individually and all at once
-- [ ] Form key can be expired on demand from `/bugs`
-- [ ] `demo-shop` unit tests pass
+- [x] Form key can be expired on demand from `/bugs`
+- [x] `demo-shop` unit tests pass
 - [ ] Not included in the release tarball

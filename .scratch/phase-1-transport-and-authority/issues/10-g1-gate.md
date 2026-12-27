@@ -8,7 +8,7 @@ Parent spec: `.scratch/phase-1-transport-and-authority/spec.md`.
 
 **Status:** done
 
-- [ ] Unit `control`, `executor`, `broker`, `broker-client`, `cdp-scope`, `policy-keys-snapshot` pass on every platform
-- [ ] E2E `isolation`, `cdp-scope`, `close-space`, `foreign-extension`, `local-files` pass on the matrix
+- [x] Unit `control`, `executor`, `broker`, `broker-client`, `cdp-scope`, `policy-keys-snapshot` pass on every platform
+- [x] E2E `isolation`, `cdp-scope`, `close-space`, `foreign-extension`, `local-files` pass on the matrix
 - [x] `check:g0` passes; tools outside Phase 1 still return the not-implemented marker
 - [ ] Phase 0 and 1 start and end dates recorded in the spec

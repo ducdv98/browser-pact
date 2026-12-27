@@ -6,6 +6,6 @@
 
 **Status:** resolved
 
-- [ ] Each Phase 4 state is cleaned on connection loss, verified by e2e
-- [ ] Finalised recording is valid and exportable
-- [ ] A pending recording start does not fire after reconnect
+- [x] Each Phase 4 state is cleaned on connection loss, verified by e2e
+- [x] Finalised recording is valid and exportable
+- [x] A pending recording start does not fire after reconnect

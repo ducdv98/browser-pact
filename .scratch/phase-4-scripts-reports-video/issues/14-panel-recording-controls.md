@@ -6,6 +6,6 @@
 
 **Status:** resolved
 
-- [ ] Elapsed time shown only while recording
-- [ ] Stop recording ends the recording and writes `recording.html`
-- [ ] Only trusted clicks trigger it
+- [x] Elapsed time shown only while recording
+- [x] Stop recording ends the recording and writes `recording.html`
+- [x] Only trusted clicks trigger it

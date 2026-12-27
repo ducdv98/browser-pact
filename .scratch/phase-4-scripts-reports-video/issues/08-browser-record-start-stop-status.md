@@ -6,7 +6,7 @@
 
 **Status:** resolved
 
-- [ ] Start, status and stop work on a real tab
-- [ ] Auto-stop limits and retention cleanup work
-- [ ] Restart on the same tab, including after navigation or debugger re-attach, gives a valid new recording
-- [ ] `recorder` unit tests and `record-start-restart` e2e pass
+- [x] Start, status and stop work on a real tab
+- [x] Auto-stop limits and retention cleanup work
+- [x] Restart on the same tab, including after navigation or debugger re-attach, gives a valid new recording
+- [x] `recorder` unit tests and `record-start-restart` e2e pass

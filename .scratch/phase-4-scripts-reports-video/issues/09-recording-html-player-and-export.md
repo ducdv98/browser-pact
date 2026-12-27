@@ -9,4 +9,4 @@
 - [ ] Exported player plays the recording with captions and step marks
 - [ ] `live: false` export draws cursor and rings
 - [ ] Large recording uses the frames folder
-- [ ] Player opens without any tool or server
+- [x] Player opens without any tool or server

@@ -6,7 +6,7 @@
 
 **Status:** resolved
 
-- [ ] `acceptance` e2e passes including the burst test
-- [ ] Unit `focus` passes
+- [x] `acceptance` e2e passes including the burst test
+- [x] Unit `focus` passes
 - [ ] Typing never lands in a field other than the focused one without `receivedBy`
-- [ ] Error messages never name the typed key
+- [x] Error messages never name the typed key

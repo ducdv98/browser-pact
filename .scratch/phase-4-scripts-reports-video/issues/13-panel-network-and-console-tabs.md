@@ -6,7 +6,7 @@
 
 **Status:** resolved
 
-- [ ] Filters narrow the list correctly
-- [ ] Detail view shows masked credentials
-- [ ] Console shows messages and exceptions
+- [x] Filters narrow the list correctly
+- [x] Detail view shows masked credentials
+- [x] Console shows messages and exceptions
 - [ ] Data is gone after a service worker restart

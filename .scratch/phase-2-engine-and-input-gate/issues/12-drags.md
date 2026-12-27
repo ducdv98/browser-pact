@@ -9,4 +9,4 @@
 - [ ] Both drag kinds work on the test site, also into same-origin frames
 - [ ] A cross-site iframe drag is refused before it starts or at the drop
 - [ ] Drag interception is off after every burst
-- [ ] Unit `drag-paths` passes
+- [x] Unit `drag-paths` passes

@@ -7,6 +7,6 @@
 **Status:** resolved
 
 - [ ] Panel opens from all three entry points and shows nothing for a non-Space tab
-- [ ] Controls change control state through the service worker
-- [ ] Untrusted clicks do nothing
+- [x] Controls change control state through the service worker
+- [x] Untrusted clicks do nothing
 - [ ] Nothing in the panel appears in recordings

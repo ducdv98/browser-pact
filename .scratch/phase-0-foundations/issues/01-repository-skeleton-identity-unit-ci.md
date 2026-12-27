@@ -16,7 +16,7 @@ Parent spec: `.scratch/phase-0-foundations/spec.md` (sections "Repository and st
 - [x] A unit test proves the recorded extension id derives from the committed public key
 - [x] A unit test proves the state folder defaults to `~/.browser-pact` and honours `BROWSER_PACT_HOME`
 - [x] The private extension key is not in the repository; where the maintainer keeps it is stated in the ticket's comments
-- [ ] A GitHub Actions workflow runs typecheck and unit tests on macOS and Linux on every pull request, both green
+- [x] A GitHub Actions workflow runs typecheck and unit tests on macOS and Linux on every pull request, both green
 - [x] No empty files are created for modules of later phases
 
 ## Comments

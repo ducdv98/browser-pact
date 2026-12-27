@@ -6,6 +6,6 @@
 
 **Status:** resolved
 
-- [ ] `input-blocked` e2e passes, including in a frame
+- [x] `input-blocked` e2e passes, including in a frame
 - [ ] Not-judged cases never produce `INPUT_BLOCKED`
-- [ ] Wording differs correctly when earlier input did or did not go out
+- [x] Wording differs correctly when earlier input did or did not go out

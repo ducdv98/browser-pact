@@ -9,4 +9,4 @@
 - [ ] `check:g3` passes locally
 - [ ] `check:g2`, `check:g1`, `check:g0` and `npm test` still pass
 - [ ] No test skipped, deleted or loosened
-- [ ] Phase dates recorded and spec status set to resolved
+- [x] Phase dates recorded and spec status set to resolved

@@ -6,6 +6,6 @@
 
 **Status:** resolved
 
-- [ ] MP4 and GIF export produce playable files where ffmpeg exists
-- [ ] `FFMPEG_MISSING` returned when absent (unit test with a fake binary)
-- [ ] E2E for real ffmpeg is skipped with a reason where ffmpeg is missing
+- [x] MP4 and GIF export produce playable files where ffmpeg exists
+- [x] `FFMPEG_MISSING` returned when absent (unit test with a fake binary)
+- [x] E2E for real ffmpeg is skipped with a reason where ffmpeg is missing

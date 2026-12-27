@@ -6,7 +6,7 @@
 
 **Status:** resolved
 
-- [ ] Effects hidden and restored on mode change
-- [ ] Badge shows `REC` only when nothing needs the Person
-- [ ] Shield still blocks input while recording
-- [ ] Hand-off Dock visible during recording
+- [x] Effects hidden and restored on mode change
+- [x] Badge shows `REC` only when nothing needs the Person
+- [x] Shield still blocks input while recording
+- [x] Hand-off Dock visible during recording

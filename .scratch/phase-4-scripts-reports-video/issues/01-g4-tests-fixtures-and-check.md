@@ -7,5 +7,5 @@
 **Status:** resolved
 
 - [ ] Every G4 file named in the spec exists and fails only because its feature is missing
-- [ ] `check:g0` classifies G4 files like G1 to G3
-- [ ] `check:g4` requires the G4 files plus the G1, G2 and G3 gates
+- [x] `check:g0` classifies G4 files like G1 to G3
+- [x] `check:g4` requires the G4 files plus the G1, G2 and G3 gates

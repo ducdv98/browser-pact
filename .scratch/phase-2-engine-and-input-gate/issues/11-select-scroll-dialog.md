@@ -6,6 +6,6 @@
 
 **Status:** resolved
 
-- [ ] Select, scroll and dialog work on the test site
-- [ ] A dialog never wedges a Space with queued commands
+- [x] Select, scroll and dialog work on the test site
+- [x] A dialog never wedges a Space with queued commands
 - [ ] Scroll returns on stopped position, not a fixed delay

@@ -6,6 +6,6 @@
 
 **Status:** resolved
 
-- [ ] `files` e2e passes
-- [ ] Upload and save refuse paths the host file rules forbid
-- [ ] Popups opened by an action appear in `popups` and in the Space
+- [x] `files` e2e passes
+- [x] Upload and save refuse paths the host file rules forbid
+- [x] Popups opened by an action appear in `popups` and in the Space
