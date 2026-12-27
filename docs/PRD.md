@@ -195,7 +195,7 @@ The test site (`test-site/`), the Fernway demo shop with its four bugs (`demo/sh
 
 ## Acceptance criteria and scope
 
-1.0 is proven by the automated test suite, not by manual review. The release candidate is accepted when all of these hold; release 1.0 follows a private beta (Roadmap Phase 7):
+1.0 is proven by the automated test suite, not by manual review. The release candidate is accepted when all of these hold; release 1.0 follows a private beta (Roadmap Phase 7). On 2026-12-27 the owner waived this for 1.0.0 (Roadmap):
 
 - [ ] All 63 unit test files pass.
 - [ ] All 50 end-to-end test files (`tests/e2e/*.test.ts`) pass against our extension, broker and MCP server on macOS, Linux headless, Xvfb + openbox and GNOME Wayland.

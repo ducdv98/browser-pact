@@ -29,6 +29,8 @@ browser-pact is built by one engineer working with coding agents, in eight phase
 
 The gate lists name the main files, and every remaining test file must pass by G6.
 
+**Change, 2026-12-27:** the owner waived G6 and G7 to release sooner. There is no beta period. Polish of the icon and the Person’s pages comes before 1.0.0, and Windows support after it.
+
 ## Risks and dependencies
 
 | Risk | Impact | Mitigation |
