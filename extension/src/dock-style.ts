@@ -46,9 +46,9 @@ export const overlayStyles = `
     max-width: 100vw;
     max-height: 100vh;
     overflow: auto;
-    padding: 10px 14px 10px 10px;
+    padding: 8px 10px;
     border: 1px solid var(--rim);
-    border-radius: 24px;
+    border-radius: 20px;
     box-shadow: inset 0 1px 0 var(--highlight), 0 0 0 1px #2029291f, 0 8px 28px #0b12143d;
     background: var(--fill);
     backdrop-filter: blur(12px);
@@ -61,10 +61,10 @@ export const overlayStyles = `
   .mark { min-width: 18px; padding: 0 3px; box-sizing: border-box; border-radius: 999px; background: var(--ink); color: var(--onInk); font-size: 11px; line-height: 18px; text-align: center; }
   .rec { padding: 0 6px; color: var(--danger); font-weight: 650; }
   .line2 { overflow-wrap: anywhere; max-width: 320px; color: var(--quiet); }
-  .controls { display: flex; flex-wrap: wrap; gap: 6px; }
-  .controls:not(:empty) { margin-top: 8px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 4px; }
+  .controls:not(:empty) { margin-top: 6px; }
   .grip { cursor: grab; padding: 8px 3px; color: var(--quiet); user-select: none; touch-action: none; }
-  button { font: inherit; font-weight: 600; padding: 4px 11px; border: 1px solid var(--rim); border-radius: 999px; box-shadow: 0 0 0 1px #2029291f; background: var(--control); color: var(--ink); cursor: pointer; }
+  button { font: inherit; font-weight: 600; padding: 3px 8px; border: 1px solid var(--rim); border-radius: 999px; box-shadow: 0 0 0 1px #2029291f; background: var(--control); color: var(--ink); cursor: pointer; }
   button:hover { background: var(--hover); }
   button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
   button.main { border-color: var(--ink); background: var(--ink); color: var(--onInk); }

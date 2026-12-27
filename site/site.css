@@ -133,7 +133,7 @@ figcaption { margin-inline: 1rem; color: var(--quiet); font-size: .9375rem; }
   width: max-content;
   max-width: 100%;
   margin-top: .75rem;
-  padding: 10px 14px 10px 10px;
+  padding: 8px 10px;
   color: var(--ink);
   font: .765rem/1.35 system-ui, sans-serif;
 }
@@ -145,10 +145,10 @@ figcaption { margin-inline: 1rem; color: var(--quiet); font-size: .9375rem; }
 .dock .status, .grip { color: var(--quiet); }
 .dock .status { display: block; }
 .grip { padding: 8px 3px; }
-.buttons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.buttons { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .dock button {
   max-width: 100%;
-  padding: 4px 11px;
+  padding: 3px 8px;
   border: 1px solid var(--rim);
   border-radius: 999px;
   box-shadow: 0 0 0 1px #2029291f;
