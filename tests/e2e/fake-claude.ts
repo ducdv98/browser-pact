@@ -21,7 +21,7 @@ const on = { type: 'boolean' } as const;
 const { values: options, positionals: [prompt] } = parseArgs({
   args, allowPositionals: true,
   options: {
-    print: { ...on, short: 'p' }, bare: on, restricted: on, 'strict-mcp-config': on, 'disable-slash-commands': on,
+    print: { ...on, short: 'p' }, restricted: on, 'strict-mcp-config': on, 'disable-slash-commands': on,
     'no-chrome': on, 'no-session-persistence': on, verbose: on, 'include-partial-messages': on,
     'mcp-config': text, tools: text, allowedTools: text, 'permission-mode': text, model: text,
     'max-budget-usd': text, 'max-turns': text, 'output-format': text,
@@ -76,8 +76,9 @@ report();
 print({
   type: 'system', subtype: 'init', cwd: process.cwd(), claude_code_version: '2.1.357', model, permissionMode: 'dontAsk',
   tools: [...tools.map(({ name }) => toolName(name)), ...(scenario === 'extra-tool' ? ['Bash'] : [])],
-  mcp_servers: [{ name: serverName, status: 'connected' }], slash_commands: [], skills: [], plugins: [],
-  apiKeySource: 'ANTHROPIC_API_KEY', output_style: 'default',
+  mcp_servers: [{ name: serverName, status: 'connected' }], slash_commands: [], skills: [],
+  plugins: [{ name: 'cc-plugin-flag', path: 'builtin', source: 'cc-plugin-flag@builtin' }],
+  apiKeySource: 'none', output_style: 'default',
 });
 
 async function call(name: string, input: Record<string, unknown>) {
@@ -141,10 +142,10 @@ switch (scenario) {
       pids.push(spawn('sleep', ['600'], { detached, stdio: 'inherit' }).pid!);
     }
     report();
-    process.stderr.write(`Request failed with the key ${process.env.ANTHROPIC_API_KEY}\n`);
+    process.stderr.write(`Request failed with the key ${process.env.CLAUDE_CODE_OAUTH_TOKEN}\n`);
     process.exit(3);
   case 'malformed':
-    process.stdout.write(`Unexpected text with the key ${process.env.ANTHROPIC_API_KEY}\n`);
+    process.stdout.write(`Unexpected text with the key ${process.env.CLAUDE_CODE_OAUTH_TOKEN}\n`);
     await delay(600_000);
     break;
   default:

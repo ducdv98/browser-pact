@@ -47,7 +47,7 @@ async function runAgentBenchmark(scenario: string, args: string[] = [], during?:
     ], {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: {
-        ...process.env, HOME: home, ANTHROPIC_API_KEY: credential, PERSONAL_SETTING: 'private', CLAUDE_CODE_OAUTH_TOKEN: 'private',
+        ...process.env, HOME: home, CLAUDE_CODE_OAUTH_TOKEN: credential, PERSONAL_SETTING: 'private', ANTHROPIC_API_KEY: 'private',
         GITHUB_EVENT_NAME: 'workflow_dispatch', E2E_LOG_DIR: join(directory, 'logs'),
       },
     });
@@ -100,14 +100,14 @@ test('an Agent that reaches every checkpoint is measured, whatever it says', asy
   const { options, env, mcpServers, files } = seen;
   assert.deepEqual(Object.keys(mcpServers), ['browser-pact']);
   assert.deepEqual(options, {
-    print: true, bare: true, restricted: true, 'strict-mcp-config': true, 'disable-slash-commands': true, 'no-chrome': true,
+    print: true, restricted: true, 'strict-mcp-config': true, 'disable-slash-commands': true, 'no-chrome': true,
     'no-session-persistence': true, verbose: true, 'include-partial-messages': true, 'output-format': 'stream-json',
     tools: '', allowedTools: 'mcp__browser-pact__*', 'permission-mode': 'dontAsk', model: 'claude-sonnet-5-6',
     'max-budget-usd': '0.75', 'max-turns': '80', 'mcp-config': options['mcp-config'],
   });
-  assert.equal(env.ANTHROPIC_API_KEY, credential);
+  assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, credential);
   assert.equal(env.CLAUDE_CODE_MCP_ALLOWLIST_ENV, '1');
-  assert.deepEqual([env.PERSONAL_SETTING, env.CLAUDE_CODE_OAUTH_TOKEN], [undefined, undefined]);
+  assert.deepEqual([env.PERSONAL_SETTING, env.ANTHROPIC_API_KEY], [undefined, undefined]);
   assert.ok(env.CLAUDE_CONFIG_DIR.startsWith(env.HOME) && !env.HOME.includes('agent-benchmark-'), env.HOME);
   assert.deepEqual(files, [], 'The Agent starts in an empty folder');
 });

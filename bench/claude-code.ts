@@ -32,7 +32,7 @@ const responseSchema = z.object({ id: z.string(), model: z.string(), usage: usag
 const initSchema = z.object({
   tools: z.array(z.string()),
   mcp_servers: z.array(z.object({ name: z.string(), status: z.string() })),
-  plugins: z.array(z.object({ name: z.string() })),
+  plugins: z.array(z.object({ name: z.string(), source: z.string().optional() })),
   claude_code_version: z.string(),
 });
 const resultSchema = z.object({
@@ -75,7 +75,9 @@ export function setupProblem({ tools, mcp_servers: servers, plugins }: Omit<z.in
   if (others.length) return `other tools: ${others.join(', ')}`;
   const otherServers = servers.filter(({ name }) => name !== MCP_SERVER_NAME).map(({ name }) => name);
   if (otherServers.length) return `other MCP servers: ${otherServers.join(', ')}`;
-  if (plugins.length) return `plugins: ${plugins.map(({ name }) => name).join(', ')}`;
+  // Claude Code lists its own parts as plugins. Only an installed one is the person's.
+  const installed = plugins.filter(({ source }) => !source?.endsWith('@builtin'));
+  if (installed.length) return `plugins: ${installed.map(({ name }) => name).join(', ')}`;
   const status = servers[0]?.status ?? 'missing';
   if (status !== 'connected') return `the ${MCP_SERVER_NAME} MCP server is ${status}`;
   if (!tools.some((name) => name.startsWith(toolPrefix))) return `no ${MCP_SERVER_NAME} tool`;
@@ -196,7 +198,7 @@ export async function runClaudeCode({ claude, prompt, credential, directory, mcp
   /** The `claude` executable. */
   claude: string;
   prompt: string;
-  /** A Claude API key. Bare mode reads no other credential. */
+  /** A token of a Claude subscription, from `claude setup-token`. */
   credential: string;
   directory: string;
   mcpServer: { command: string; args: string[]; env: Record<string, string> };
@@ -219,8 +221,9 @@ export async function runClaudeCode({ claude, prompt, credential, directory, mcp
   const child = spawn(claude, [
     '-p', prompt,
     '--model', agentModel,
-    // Nothing of the person who runs it: no hooks, plugins, memory, skills, settings files or MCP servers.
-    '--bare', '--restricted', '--strict-mcp-config', '--disable-slash-commands', '--no-chrome', '--no-session-persistence',
+    // Nothing of the person who runs it: the folders below are new, so there are no hooks, plugins, memory or MCP
+    // servers of theirs, and restricted mode reads no settings file. Bare mode would refuse a subscription's token.
+    '--restricted', '--strict-mcp-config', '--disable-slash-commands', '--no-chrome', '--no-session-persistence',
     '--mcp-config', mcpConfig,
     // No built-in tool, and no question for a tool of ours. Anything else is denied.
     '--tools', '', '--allowedTools', `${toolPrefix}*`, '--permission-mode', 'dontAsk',
@@ -231,7 +234,7 @@ export async function runClaudeCode({ claude, prompt, credential, directory, mcp
     env: {
       PATH: process.env.PATH, LANG: process.env.LANG, HOME: home, TMPDIR: temporary,
       CLAUDE_CONFIG_DIR: join(home, '.claude'),
-      ANTHROPIC_API_KEY: credential,
+      CLAUDE_CODE_OAUTH_TOKEN: credential,
       // MCP servers get only the environment in their configuration, so not the credential.
       CLAUDE_CODE_MCP_ALLOWLIST_ENV: '1',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',

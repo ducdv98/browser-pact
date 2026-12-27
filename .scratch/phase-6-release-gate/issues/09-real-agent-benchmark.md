@@ -4,7 +4,7 @@
 
 **Blocked by:** 07 (Quiz site and scripted benchmark)
 
-**Status:** ready-for-human (the runner and the hosted workflow are done; a run needs the owner's API key and costs money)
+**Status:** ready-for-human (the runner and the hosted workflow are done; a run needs a token of the owner's Claude subscription)
 
 - [ ] Claude Code runs without interaction, with only the browser-pact MCP server and a fixed prompt
 - [x] The verdict comes from the quiz site's record, never from what the Agent says (`tests/e2e/agent-benchmark.test.ts`: an Agent that claims success after one round fails; one that reaches all 10 and says it could not is judged on its speed alone)
@@ -14,7 +14,7 @@
 - [x] It starts only by hand or manual dispatch, never on a pull request or nightly (only `agent-benchmark.yml` starts it, by hand and on `main`, and the runner refuses every other GitHub event: `tests/unit/agent-benchmark.test.ts`)
 - [x] The transcript of a failed run is kept locally and is not committed (`bench/transcripts/`, ignored by git; both test files)
 
-**Note:** Needs a model credential from the owner, and each run costs money. Use the current Sonnet model.
+**Note:** Needs a model credential from the owner. Use the current Sonnet model.
 
 **State on 2026-12-23:** built and tested with a fake `claude` (`tests/e2e/fake-claude.ts`) that plays the Agent through the real MCP server, Broker and browser. No real Agent was started, so the four open boxes wait for the owner's run. What the tests prove of them is under `## What is proven without a real run`.
 
@@ -114,3 +114,13 @@ Codex reviewed the first version on both axes. Fixed: the guard now starts befor
 
 - *Pieces of the key spread over several messages would stay in the transcript.* The model never gets the key, and neither does the MCP server, so it cannot write it.
 - *A link to `evidence/` as `--out` gets around the refusal.* The refusal prevents a mistake. Whoever wants false evidence can write the file by hand.
+
+### 2026-12-27: the run uses the owner's subscription
+
+The owner does not want to pay for API use. The runner now takes `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) and the workflow takes it from the secret of the same name. This replaces the API key in all sections above.
+
+- `--bare` is gone: it does not read this token. `--safe-mode` cannot replace it: it also turns off the MCP server of `--mcp-config`.
+- What keeps the person's setup out: new `HOME`, config and working folders, `--restricted`, `--strict-mcp-config`, and the check of the first message.
+- Claude Code 2.1.357 then lists its own built-in plugins (`*@builtin`). The runner accepts those and refuses any other. Checked with the real command and a made-up token: the 41 browser tools and no other, one MCP server.
+- `--max-usd` and the reported cost are estimates at API prices; a subscription is not billed by them.
+

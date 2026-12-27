@@ -2,7 +2,7 @@
  * Real-Agent benchmark: Claude Code does the quiz through the MCP server, and the quiz site's own record
  * decides whether it did. Writes evidence/benchmark-agent.json. Exits 1 unless the run passes.
  *
- * Each run costs money. It starts only by hand or by manual dispatch.
+ * Each run uses a Claude subscription's usage limits. It starts only by hand or by manual dispatch.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -38,7 +38,7 @@ const { values } = parseArgs({
 });
 const event = process.env.GITHUB_EVENT_NAME;
 if (event && event !== 'workflow_dispatch') {
-  refuse(`The Agent benchmark costs money, so it starts only by hand or by manual dispatch, not on ${event}.`);
+  refuse(`The Agent benchmark spends usage of a subscription, so it starts only by hand or by manual dispatch, not on ${event}.`);
 }
 if (values.claude !== 'claude' && (!values.out || resolve(values.out) === resolve('evidence'))) {
   refuse('--claude needs --out with another directory than evidence: only the real command makes evidence for the gate.');
@@ -47,10 +47,10 @@ const limits = { usd: Number(values['max-usd']), ms: Number(values['max-seconds'
 for (const [name, limit] of Object.entries(limits)) {
   if (!(limit > 0 && limit < 2 ** 31)) refuse(`--max-${name === 'usd' ? name : 'seconds'} must be a positive number.`);
 }
-const credential = process.env.ANTHROPIC_API_KEY;
-if (!credential) refuse('Set ANTHROPIC_API_KEY to a Claude API key. The run costs money.');
+const credential = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+if (!credential) refuse('Set CLAUDE_CODE_OAUTH_TOKEN to a token from `claude setup-token`. The run uses your subscription.');
 // The browser, the Broker and the MCP server have no use for it.
-delete process.env.ANTHROPIC_API_KEY;
+delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
 
 const interruption = new AbortController();
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
@@ -108,7 +108,7 @@ await withHarness({}, async (harness) => {
       prompt: quizPrompt(url), credential, directory: join(harness.directory, 'agent'),
       mcpServer: harness.mcpServer, limits, signal: interruption.signal,
     });
-    // Before the browser stops: a failure there must not lose the result of a run that was paid for.
+    // Before the browser stops: a failure there must not lose the result of a run that used up part of a limit.
     report(run, record.reached.length, product);
   } finally {
     await quiz.stop();

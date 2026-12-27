@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 function refused(args: string[], env: NodeJS.ProcessEnv) {
   const { status, stderr } = spawnSync(process.execPath, ['bench/agent.ts', '--claude', 'false', ...args], {
     cwd: root, encoding: 'utf8', timeout: 20_000,
-    env: { PATH: process.env.PATH, ANTHROPIC_API_KEY: 'sk-ant-test', ...env },
+    env: { PATH: process.env.PATH, CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-test', ...env },
   });
   assert.equal(status, 2, stderr);
   assert.ok(!stderr.includes('sk-ant-test'), stderr);
@@ -24,13 +24,13 @@ test('the Agent benchmark starts only by hand or by manual dispatch', () => {
   }
 });
 
-test('only a maintainer starts the hosted run of the Agent benchmark, and only its last step but one sees the key', () => {
+test('only a maintainer starts the hosted run of the Agent benchmark, and only its last step but one sees the token', () => {
   const workflow = readFileSync(new URL('../../.github/workflows/agent-benchmark.yml', import.meta.url), 'utf8');
   assert.match(workflow, /^on:\n  workflow_dispatch:\n\npermissions:/m);
   assert.match(workflow, /if: github\.ref == 'refs\/heads\/main'/);
   assert.match(workflow, /environment: agent-benchmark/);
   assert.equal(workflow.match(/secrets\./g)?.length, 1);
-  assert.match(workflow, /secrets\.ANTHROPIC_API_KEY \}\}\n(?: +E2E_.*\n)+ +run: node bench\/agent\.ts/);
+  assert.match(workflow, /secrets\.CLAUDE_CODE_OAUTH_TOKEN \}\}\n(?: +E2E_.*\n)+ +run: node bench\/agent\.ts/);
   assert.match(workflow, /claude-code@\d+\.\d+\.\d+\n/);
   // The transcript must not become public.
   assert.deepEqual([...workflow.matchAll(/^ +path: (.+)$/gm)].map(([, path]) => path), ['${{ runner.temp }}/benchmark/benchmark-agent.json']);
@@ -38,7 +38,7 @@ test('only a maintainer starts the hosted run of the Agent benchmark, and only i
 });
 
 test('the Agent benchmark needs a credential from the environment', () => {
-  assert.match(refused(['--out', '/nowhere'], { ANTHROPIC_API_KEY: '' }), /ANTHROPIC_API_KEY/);
+  assert.match(refused(['--out', '/nowhere'], { CLAUDE_CODE_OAUTH_TOKEN: '' }), /CLAUDE_CODE_OAUTH_TOKEN/);
 });
 
 test('another command than claude cannot write into the evidence of the gate', () => {
@@ -90,4 +90,6 @@ test('only a session with the browser-pact tools and nothing else is accepted', 
   assert.match(setupProblem({ ...session, mcp_servers: [{ name: 'browser-pact', status: 'failed' }] })!, /failed/);
   assert.match(setupProblem({ ...session, mcp_servers: [...session.mcp_servers, { name: 'mail', status: 'connected' }] })!, /mail/);
   assert.match(setupProblem({ ...session, plugins: [{ name: 'helper' }] })!, /helper/);
+  assert.match(setupProblem({ ...session, plugins: [{ name: 'helper', source: 'helper@market' }] })!, /helper/);
+  assert.equal(setupProblem({ ...session, plugins: [{ name: 'own', source: 'own@builtin' }] }), undefined);
 });

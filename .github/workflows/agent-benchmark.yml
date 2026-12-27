@@ -1,8 +1,8 @@
 name: Agent benchmark
 run-name: Agent benchmark
 
-# A real Claude Agent does the quiz, and each run costs money (limit: about $1). So nothing starts this but a maintainer,
-# and the key belongs to the environment "agent-benchmark", where a reviewer can be required.
+# A real Claude Agent does the quiz, and each run uses the usage limits of a maintainer's Claude subscription. So nothing
+# starts this but a maintainer, and the token (from `claude setup-token`) belongs to the environment "agent-benchmark", where a reviewer can be required.
 on:
   workflow_dispatch:
 
@@ -42,7 +42,7 @@ jobs:
       - run: npm install --global @anthropic-ai/claude-code@2.1.357
       - name: Let the Agent do the quiz
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           E2E_HEADLESS: '1'
           E2E_CHROME_NO_SANDBOX: '1'
         run: node bench/agent.ts --out "$RUNNER_TEMP/benchmark"
