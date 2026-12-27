@@ -53,7 +53,7 @@ Every release has two files: the tarball, and a signed statement (`.sigstore.jso
 1. Download both files. Put the version you want in the first line.
 
    ```sh
-   VERSION=0.9.0
+   VERSION=0.9.1
    URL="https://github.com/ducdv98/browser-pact/releases/download/v$VERSION"
    curl -fLO "$URL/browser-pact-$VERSION.tar.gz"
    curl -fLO "$URL/browser-pact-$VERSION.tar.gz.sigstore.json"
