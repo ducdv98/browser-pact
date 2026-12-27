@@ -783,6 +783,6 @@ export class DebuggerSessions {
     await this.inspect(tab);
     signal.throwIfAborted();
     session.controller.signal.throwIfAborted();
-    return { domains: { ...domains, Input: false }, inputGate: false };
+    return { domains };
   }
 }

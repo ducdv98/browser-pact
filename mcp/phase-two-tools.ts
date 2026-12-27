@@ -586,11 +586,6 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     return new Blocks([json(result), text(await snapshotBlock(args.tabId, snapshotScope, state))]);
   });
 
-  handle(definition('browser_capabilities'), async ({ tabId }) => {
-    const capabilities = await broker.request<JsonObject>('capabilities', { tabId });
-    return { ...capabilities, inputGate: true };
-  });
-
   handle(definition('browser_drag'), async (args) => runAction(args, async (state, _reaction, look, page) => {
     let kind: string | undefined;
     const { from, to } = await aim(state, async () => {

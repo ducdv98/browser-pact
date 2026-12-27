@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expectToolError, toolResult, waitFor } from './g1-tools.ts';
 import { brokerResult, center, openBrokerPage, openPage, snapshotRef, textBlock } from './g2-tools.ts';
+import { extensionWorker } from './g3-tools.ts';
 import { withHarness } from './harness.ts';
 import { dockOn } from './person.ts';
 
@@ -67,6 +68,33 @@ test('an Agent sees, clicks, types, navigates, and gives control to the Person',
     await dock.click('Stop');
     expectToolError(await pending, 'STOPPED');
     assert.equal(await page.evaluate('document.querySelector("#fresh").value'), 'h');
+  });
+});
+
+test('capabilities reports whether this tab supports the input gate', async () => {
+  await withHarness({}, async (harness) => {
+    const { action, tabId } = await openPage(harness, 'Input gate capabilities', `${harness.urls.main}/input.html`);
+    const read = async () => {
+      const { domains, inputGate } = await action<{ domains: Record<string, boolean>; inputGate: boolean }>('capabilities');
+      assert.equal(domains.Page, true);
+      return { inputGate, input: domains.Input };
+    };
+    const available = await read();
+    const worker = await extensionWorker(harness);
+    await worker.evaluate(`{
+      const send = chrome.debugger.sendCommand.bind(chrome.debugger);
+      chrome.debugger.sendCommand = async (target, method, params) => {
+        if (target.tabId === ${tabId} && method === 'Input.setIgnoreInputEvents') {
+          throw new Error('Input.setIgnoreInputEvents is unavailable');
+        }
+        return send(target, method, params);
+      };
+    }`);
+    const unavailable = await read();
+    assert.deepEqual({ available, unavailable }, {
+      available: { inputGate: true, input: true },
+      unavailable: { inputGate: false, input: false },
+    });
   });
 });
 

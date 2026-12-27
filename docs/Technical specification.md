@@ -501,6 +501,8 @@ A failed run always includes a snapshot unless paused. See “Scripts, repro rep
 | `browser_cdp` | `tabId`, `method` (regex `^[A-Z][A-Za-z]+\.[a-z][A-Za-z]+$`), `params` (object, default {}), `sessionId?` | Any CDP command that passes the policy (profile-wide cookie and cache operations are denied); `Input.*` goes through the input gate; results masked. Events appear in `browser_events` |
 | `browser_capabilities` | `tabId` | Probes which CDP domains work on this tab and whether the input gate is available (60 s timeout) |
 
+For `browser_capabilities`, `domains.Input` reports whether Chrome accepts the native gate command on this tab. `inputGate` also requires a reply from the top document’s shield.
+
 ### Agent instructions
 
 The MCP server sends these instructions in its `initialize` response. They are part of the product: agents behave well because of them. Ship them word for word.
@@ -562,6 +564,8 @@ The engine enables `Page`, `Runtime`, `Network`, `Log` and the DOM domains lazil
 | `120,340` | Viewport coordinates in CSS pixels |
 
 **Search order:** the top document, then same-origin iframes (including those inside open shadow roots and nested frames, up to 50 documents), then cross-site iframes through their own CDP sessions. Within that: visible matches in the top document, then visible matches in iframes, then hidden matches anywhere. Shadow roots (open) are searched. A frame that moves to another process during the search counts as one that navigated, because Chrome numbers the objects of each process alike.
+
+The limit is for finding a target: one that is only beyond it results in `ELEMENT_NOT_FOUND`. `browser_wait` and `waitForText` look at every frame.
 
 **Errors:** none → `ELEMENT_NOT_FOUND`; several → `ELEMENT_AMBIGUOUS` “\<target> matched N elements; make it unique ...” with up to 5 candidates listed by role and a safe name. A candidate’s name is shown only when it cannot contain a typed value: an aria-label of a non-field, the content of a button, link or heading that holds no field, or a label that holds no field. Password fields and masked values never get a name. Playwright-only syntax (`>>`, `nth=`, `:has-text()`, `:text()`, `:visible`) and an XPath without the prefix get `BAD_REQUEST` with a hint.
 

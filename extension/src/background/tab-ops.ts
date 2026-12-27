@@ -241,7 +241,12 @@ export class TabOperations {
   }
 
   capabilities(agent: Agent, tabId: number, queuedSignal?: AbortSignal) {
-    return this.onTab(agent, tabId, (tab, signal) => this.debuggerSessions.capabilities(tab, signal), { deadlineMs: 60_000, queuedSignal });
+    return this.onTab(agent, tabId, async (tab, signal) => {
+      const [{ domains }, { input, inputGate }] = await Promise.all([
+        this.debuggerSessions.capabilities(tab, signal), this.gate.probe(tab, signal),
+      ]);
+      return { domains: { ...domains, Input: input }, inputGate };
+    }, { deadlineMs: 60_000, queuedSignal });
   }
 
   navigate(agent: Agent, args: OperationArgs['tabs.navigate'], queuedSignal?: AbortSignal) {

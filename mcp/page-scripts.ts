@@ -13,6 +13,25 @@ export interface MatchInfo {
   visible: boolean;
 }
 
+function isField(element: Element) {
+  return element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
+    || element instanceof HTMLSelectElement || (element as HTMLElement).isContentEditable === true;
+}
+
+function hasFieldDescendant(element: Element) {
+  const roots: (Element | ShadowRoot)[] = [element];
+  if (element.shadowRoot) roots.push(element.shadowRoot);
+  for (const root of roots) {
+    for (const child of root.querySelectorAll('*')) {
+      if (isField(child)) return true;
+      if (child.shadowRoot) roots.push(child.shadowRoot);
+    }
+  }
+  return false;
+}
+
+export const fieldDeps = { isField, hasFieldDescendant };
+
 /** Finds elements for a target in one document. Returns an array with `info`, `total` and `visibleCount` expandos. */
 export function findElements(spec: TargetSpec) {
   const collapse = (value: string) => value.replace(/\s+/g, ' ').trim();
@@ -74,14 +93,14 @@ export function findElements(spec: TargetSpec) {
   const ordered = [...found.filter((_, i) => visibleFlags[i]), ...found.filter((_, i) => !visibleFlags[i])];
   const limited = ordered.slice(0, 6);
   const info = limited.map((element): MatchInfo => {
-    const field = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
-      || element instanceof HTMLSelectElement || (element as HTMLElement).isContentEditable === true;
-    const containsField = !!element.querySelector('input, textarea, select, [contenteditable=""], [contenteditable="true"]');
+    const field = isField(element);
+    const containsField = !field && hasFieldDescendant(element);
+    const safe = !field && !containsField;
     return {
       role: element.getAttribute('role') ?? (element.localName === 'a' ? 'link' : /^h[1-6]$/.test(element.localName) ? 'heading'
         : element instanceof HTMLInputElement ? 'textbox' : element.localName),
-      ariaLabel: element.getAttribute('aria-label') ?? undefined,
-      text: collapse(element.textContent ?? '').slice(0, 80),
+      ariaLabel: safe ? element.getAttribute('aria-label') ?? undefined : undefined,
+      text: safe ? collapse(element.textContent ?? '').slice(0, 80) : undefined,
       field,
       password: element instanceof HTMLInputElement && element.type === 'password',
       containsField,
@@ -116,8 +135,9 @@ export function actionability(this: Element, force: boolean, dropTarget = false)
     const name = node.localName;
     const id = node.id ? `#${node.id}` : '';
     const cls = typeof node.className === 'string' && node.className.trim() ? `.${node.className.trim().split(/\s+/)[0]}` : '';
-    const label = (node.getAttribute('aria-label') || (node as HTMLElement).innerText || '').replace(/\s+/g, ' ').trim();
-    const named = label && !(node instanceof HTMLInputElement) && label.length <= 40 ? ` "${label}"` : '';
+    const label = isField(node) || hasFieldDescendant(node) ? ''
+      : (node.getAttribute('aria-label') || (node as HTMLElement).innerText || '').replace(/\s+/g, ' ').trim();
+    const named = label && label.length <= 40 ? ` "${label}"` : '';
     return `${name}${id}${cls}${named}`;
   };
   if (!element.isConnected) {

@@ -72,6 +72,94 @@ test('reports ambiguity across frames and never names field or password values',
   });
 });
 
+test('ambiguity names withhold text from editable descendants', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, call } = await openPage(harness, 'Editable ambiguity', `${harness.urls.main}/ambiguous.html`);
+    await page.evaluate(`{
+      for (const [id, markup] of [
+        ['plain', '<span contenteditable="PlAiNtExT-OnLy">Plaintext secret</span>'],
+        ['rich', '<span contenteditable="TrUe">Rich text secret</span>'],
+        ['empty', '<span contenteditable>Empty attribute secret</span>'],
+        ['shadow', '<span slot="label">Slotted secret</span>'],
+        ['readable', '<span contenteditable="false">Readable choice</span>'],
+      ]) {
+        const choice = document.createElement('div');
+        choice.id = id;
+        choice.className = 'editable-choice';
+        choice.setAttribute('role', 'button');
+        choice.innerHTML = markup;
+        if (id === 'shadow') {
+          choice.attachShadow({ mode: 'open' }).innerHTML = '<div contenteditable="plaintext-only"><slot name="label"></slot></div>';
+        }
+        document.body.prepend(choice);
+      }
+    }`);
+    const error = expectToolError(await call('click', { target: '.editable-choice' }), 'ELEMENT_AMBIGUOUS');
+    assert.match(error, /\.editable-choice matched 5 elements/);
+    assert.match(error, /Readable choice/);
+    assert.doesNotMatch(error, /Plaintext secret|Rich text secret|Empty attribute secret|Slotted secret/);
+  });
+});
+
+test('a click describes its target and blocker without naming editable text', async () => {
+  await withHarness({}, async (harness) => {
+    const { page, call, action } = await openPage(harness, 'Editable descriptions', `${harness.urls.main}/waits.html`);
+    await page.evaluate(`{
+      const box = 'position:fixed; left:240px; top:180px; width:150px; height:60px';
+      const target = document.createElement('div');
+      target.id = 'editable-target';
+      target.style.cssText = box;
+      target.innerHTML = '<span contenteditable="PlAiNtExT-OnLy">Target secret</span>';
+      const cover = document.createElement('div');
+      cover.id = 'editable-cover';
+      cover.style.cssText = box;
+      cover.setAttribute('contenteditable', 'plaintext-only');
+      cover.textContent = 'Blocker secret';
+      document.body.append(target, cover);
+    }`);
+    const blocked = expectToolError(await call('click', { target: '#editable-target' }), 'ELEMENT_NOT_ACTIONABLE');
+    assert.match(blocked, /covered by div#editable-cover/);
+    await page.evaluate('document.querySelector("#editable-cover").remove()');
+    const { clicked } = await action<{ clicked: string }>('click', { target: '#editable-target' });
+    assert.match(clicked, /^div#editable-target/);
+    assert.doesNotMatch(`${blocked}\n${clicked}`, /Target secret|Blocker secret/);
+  });
+});
+
+test('searches only the first 50 same-origin iframes and still searches cross-site frames', async (t) => {
+  await withHarness({}, async (harness) => {
+    const { page, call, action } = await openPage(harness, 'Frame search limit', `${harness.urls.main}/waits.html`);
+    const cross = `${harness.urls.localhost}/frame.html?name=across-limit`;
+    await page.evaluate(`(async () => {
+      const add = (parent, attributes) => new Promise((resolve) => {
+        const frame = document.createElement('iframe');
+        frame.style.cssText = 'display:block; width:220px; height:70px';
+        frame.onload = () => resolve(frame.contentDocument);
+        Object.assign(frame, attributes);
+        parent.append(frame);
+      });
+      const main = document.querySelector('main');
+      const frames = await Promise.all(Array.from({ length: 49 }, () => add(main, { srcdoc: '<p>Filler</p>' })));
+      const host = frames.at(-1).body.appendChild(document.createElement('div'));
+      const shadow = host.attachShadow({ mode: 'open' });
+      const last = await add(shadow, { srcdoc: '<button id="last-frame">Last searched frame</button>' });
+      const beyond = await add(main, { srcdoc: '<button id="beyond-limit">Beyond the frame limit</button>' });
+      await add(main, { src: ${JSON.stringify(cross)} });
+    })()`);
+
+    await t.test('target resolution reaches frame 50 and the cross-site frame', async () => {
+      await action('click', { target: '#last-frame' });
+      await action('click', { target: '#across-limit-choice' });
+      expectToolError(await call('click', { target: '#beyond-limit' }), 'ELEMENT_NOT_FOUND');
+    });
+    await t.test('waits still look beyond the frame limit', async () => {
+      await action('wait', { selector: '#beyond-limit', text: 'Beyond the frame limit' });
+      const gone = await call('wait', { textGone: 'Beyond the frame limit', timeoutMs: 500 });
+      assert.match(expectToolError(gone, 'TIMEOUT'), /still false/);
+    });
+  });
+});
+
 test('does pointer and HTML5 drags in the top and child documents, refuses a cross-site drop, then restores Person drags', async () => {
   await withHarness({}, async (harness) => {
     const cross = `${harness.urls.localhost}/drag.html?name=cross`;

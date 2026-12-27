@@ -105,6 +105,24 @@ export class InputGate {
     this.channel = channel;
   }
 
+  /** The native command and the top document's shield must both answer before input can run. */
+  async probe(tab: SpaceTab, signal: AbortSignal) {
+    // The Space queue holds new bursts, but an interrupted burst may still be restoring the native gate.
+    await interruptible(this.bursts.get(tab.tabId) ?? Promise.resolve(), signal);
+    const { tabId } = tab;
+    const { document } = this.channel.frame(tabId, 0);
+    const answers = (probe: Promise<unknown>) => probe.then(() => true, () => {
+      signal.throwIfAborted();
+      return false;
+    });
+    const [input, shield] = await Promise.all([
+      // The native gate is already open between bursts. Check support without closing it or sending input.
+      answers(this.sessions.gate(tab, 'Input.setIgnoreInputEvents', { ignore: false }, signal)),
+      document ? answers(this.channel.request(tabId, 0, { type: 'gate-focus' }, PERMIT_REASK_MS, signal, document)) : false,
+    ]);
+    return { input, inputGate: input && shield && this.channel.frame(tabId, 0).document === document };
+  }
+
   /** Runs one burst. The Space's queue goes on as soon as an action is ended, so wait for the cleanup of the last one. */
   async batch(agent: Agent, tab: SpaceTab, args: OperationArgs['input.batch'], signal: AbortSignal, progress: InputProgress) {
     const previous = this.bursts.get(tab.tabId) ?? Promise.resolve();

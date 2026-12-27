@@ -5,7 +5,7 @@ import { ProtocolFailure } from '../shared/protocol-error.ts';
 import type { AgentEvent, ErrorCode, InputDocument, InputStep, JsonObject, SpaceSummary } from '../shared/protocol.ts';
 import { maskCredentials } from '../shared/credential-mask.ts';
 import type { BrokerClient } from './broker-client.ts';
-import { actionability, checkMatches, declaration, elementState, expression, findElements } from './page-scripts.ts';
+import { actionability, checkMatches, declaration, elementState, expression, fieldDeps, findElements } from './page-scripts.ts';
 import type { Actionable, MatchInfo, Modal, TargetSpec, Toggles } from './page-scripts.ts';
 import type { ReceiptRequest, RequestRecord } from './receipt.ts';
 import { summarizeRequests } from './receipt.ts';
@@ -22,6 +22,7 @@ export const NETWORK_LIMIT = 400;
 export const CONSOLE_LIMIT = 400;
 export const EVENT_LIMIT = 1500;
 const IN_FLIGHT_GRACE_MS = 150;
+const SEARCHED_FRAMES = 50;
 /** How Chrome says that the document a command was meant for is not there any more. */
 export const CONTEXT_GONE = /cannot find context|could not find object|no frame (?:for|with) given id|navigated or closed|context was destroyed|promise was collected|same javascript world/i;
 /** How long a page that asked for another document may take to begin loading it. */
@@ -789,10 +790,10 @@ export class Engine {
     return out;
   }
 
-  /** The documents to search, top first, then same-origin frames, then cross-site frames. */
+  /** The documents to search for a target: top first, then up to 50 frames of its process, then cross-site frames. */
   private searchOrder(all: FrameInfo[]): FrameInfo[] {
     const [top, ...rest] = all;
-    return [top, ...rest.filter((frame) => !frame.sessionId), ...rest.filter((frame) => frame.sessionId)];
+    return [top, ...rest.filter((frame) => !frame.sessionId).slice(0, SEARCHED_FRAMES), ...rest.filter((frame) => frame.sessionId)];
   }
 
   /**
@@ -827,7 +828,8 @@ export class Engine {
     let objectId: string | undefined;
     let sessionId: string | undefined;
     let frame: FrameInfo | undefined;
-    const find = (spec: TargetSpec, frame?: FrameInfo) => this.evaluate<any>(tabId, expression(findElements, [spec]), { frameId: frame?.frameId, sessionId: frame?.sessionId, byValue: false })
+    const find = (spec: TargetSpec, frame?: FrameInfo) => this.evaluate<any>(tabId, expression(findElements, [spec], fieldDeps),
+      { frameId: frame?.frameId, sessionId: frame?.sessionId, byValue: false })
       .then((result) => ({ result }), (error: unknown) => ({ result: undefined, error }));
     // The page's own document is nearly always searched, so ask without waiting for the frames.
     const [all, topFind] = await Promise.all([this.frames(tabId), parsed.kind === 'spec' ? find(parsed.spec) : undefined]);
@@ -860,7 +862,7 @@ export class Engine {
         if (candidate === all[0] && error instanceof ProtocolFailure && CONTEXT_GONE.test(error.message)) throw error;
         lostFrame ||= frameGone(candidate, error);
         if (!result?.objectId) { continue; }
-        const matches = this.callOn<Matches>(tabId, result.objectId, declaration(checkMatches, { actionability, elementState }),
+        const matches = this.callOn<Matches>(tabId, result.objectId, declaration(checkMatches, { actionability, elementState, ...fieldDeps }),
           [all.length === 1, ...checkArgs], candidate.sessionId);
         // Visible matches come first, so the first one is the target if there is only one.
         const first = this.callOn<{ objectId?: string }>(tabId, result.objectId, 'function() { return this[0]; }', [], candidate.sessionId, false)
@@ -889,7 +891,7 @@ export class Engine {
       frame = hit.frame;
       sessionId = hit.frame.sessionId;
     }
-    check ??= await this.callOn<Actionable>(tabId, objectId!, declaration(actionability, { elementState }), checkArgs, sessionId)
+    check ??= await this.callOn<Actionable>(tabId, objectId!, declaration(actionability, { elementState, ...fieldDeps }), checkArgs, sessionId)
       .catch((): undefined => undefined);
     if (!check || check.removed) fromTargetError(removedTarget());
     if (check.coveredBy) fromTargetError(coveredTarget(check.coveredBy));
