@@ -2,7 +2,7 @@
 
 ### Issue tracker
 
-Issues are tracked as local markdown files under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
+Specs and tickets are tracked as local markdown files under `.scratch/<feature>/`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
@@ -14,7 +14,7 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 
 ## Agent delegation policy
 
-When running Matt Pocock engineering workflows, Claude is the orchestrator. Codex is consider as executor or sub-agent to help speed up implementation and review work. Claude owns the final decision and is responsible for the quality of the work. Also, if possible, to speed up the implementation, these tasks can be done in parallel, Claude can work on tasks while Codex works on different tasks.
+When running the `d2d-skills` engineering workflows, Claude is the orchestrator. Codex is consider as executor or sub-agent to help speed up implementation and review work. Claude owns the final decision and is responsible for the quality of the work. Also, if possible, to speed up the implementation, these tasks can be done in parallel, Claude can work on tasks while Codex works on different tasks.
 
 Note: Codex usually hangs and did not produce any output. Check its progress after a 2 minutes. If Codex is stuck, you can cancel the current task and re-run it.
 
@@ -34,7 +34,9 @@ Use:
 
     codex exec "<research instruction prompt>"
 
-### /implement
+### /d2d-skills:implement
+
+The commit rules here override the skill's own order: review the uncommitted work first (the review skill's work-in-progress mode, against the `HEAD` recorded before the ticket), and commit once it is acceptable.
 
 For each ticket:
 
@@ -42,7 +44,7 @@ For each ticket:
 2. Delegate implementation to Codex CLI.
 3. Codex modifies the working tree and runs relevant tests.
 4. Claude verifies the result and acceptance criteria.
-5. Continue the normal `/implement` workflow.
+5. Continue the normal `d2d-skills:implement` workflow.
 
 Use:
 
@@ -54,12 +56,12 @@ Note: Some specific cases, Claude can work in parallel with Codex to speed up th
 - Codex hit the quota limit and cannot continue, Claude can continue the implementation.
 - Tasks can be done in parallel, Claude can work on one task while Codex works on another task.
 
-### /code-review
+### /d2d-skills:code-review
 
-When `/implement` reaches the code-review phase, delegate the actual review work
+When `d2d-skills:implement` reaches the code-review phase, delegate the actual review work
 to Codex instead of performing the review directly with Claude sub-agents.
 
-The review must preserve Matt Pocock's two review axes:
+The review must preserve the skill's two review axes:
 
 1. Standards review
    - Compare the diff against repository coding standards.
