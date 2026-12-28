@@ -8,13 +8,37 @@ export type FirefoxStep =
   | { kind: 'reload'; context: string; wait: 'none' | 'complete' }
   | { kind: 'page'; context: string; selector?: string }
   | { kind: 'snapshot'; context: string; root?: TargetSpec }
-  | { kind: 'frames'; context: string };
+  | { kind: 'frames'; context: string }
+  | { kind: 'script'; context: string; frame?: string; script: PageScript }
+  /** `frame`: a frame of another origin, which takes no input sent to the tab. The points are then its own. */
+  | { kind: 'input'; context: string; frame?: string; input: FirefoxInput; documents?: { frameId: string; loaderId: string }[] };
+
+/** One function that runs in browser-pact's sandbox of a frame. A handle names an object that an earlier one returned. */
+export interface PageScript {
+  function: string;
+  this?: string;
+  args?: ({ value: unknown } | { handle: string })[];
+  /** The result stays in the page and its handle comes back. */
+  byHandle?: boolean;
+  deadlineMs?: number;
+  /** Handles to let go. */
+  disown?: string[];
+}
+
+/** One input step: the Broker carries it out in one `input.performActions`. */
+export type FirefoxInput =
+  | { type: 'move'; x: number; y: number }
+  | { type: 'click'; x: number; y: number; button: 0 | 1 | 2; count: number }
+  | { type: 'wheel'; x: number; y: number; dx: number; dy: number }
+  | { type: 'key'; events: { down: boolean; key: string }[] };
 
 /** The steps the Broker may forward for each operation. */
 export const FIREFOX_STEPS: Partial<Record<string, readonly FirefoxStep['kind'][]>> = {
   'tabs.navigate': ['context', 'navigate', 'reload', 'page'],
   'tabs.snapshot': ['context', 'snapshot'],
   'tabs.frames': ['context', 'frames'],
+  'page.script': ['context', 'script'],
+  'input.batch': ['context', 'input'],
 };
 
 /** A node as the walker writes it. */

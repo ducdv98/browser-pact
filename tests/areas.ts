@@ -25,6 +25,8 @@ export const unitAreas: Record<string, readonly string[]> = {
   ],
   'Browser driver': [
     'browser-driver-boundary',
+    'firefox-input',
+    'firefox-input-gate',
     'firefox-navigation',
     'firefox-settings',
   ],

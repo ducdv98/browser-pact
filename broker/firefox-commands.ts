@@ -5,6 +5,7 @@ import { firefoxNavigationUrl } from '../shared/firefox-commands.ts';
 import type { FirefoxFrame, FirefoxStep, WalkedDocument } from '../shared/firefox-commands.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 import { MAX_BUFFER_BYTES } from './client-io.ts';
+import { performInput, runPageScript } from './firefox-input.ts';
 import { CHUNK_LENGTH, matchRoot, readChunk, walkDocument } from './firefox-walker.ts';
 
 /** How long a navigation that does not wait for the load may take to be refused. */
@@ -81,7 +82,7 @@ async function readFrames(command: Command, step: Extract<FirefoxStep, { kind: '
   return frames;
 }
 
-export async function executeFirefoxStep(command: Command, step: FirefoxStep): Promise<unknown> {
+export async function executeFirefoxStep(command: Command, step: FirefoxStep, release: Command = command): Promise<unknown> {
   if (step.kind === 'context') {
     if (!Array.isArray(step.frameIds) || !step.frameIds.length
       || !step.frameIds.every((id) => Number.isSafeInteger(id) && id > 0)) {
@@ -98,6 +99,8 @@ export async function executeFirefoxStep(command: Command, step: FirefoxStep): P
     throw new ProtocolFailure({ code: 'BAD_REQUEST', message: 'Invalid Firefox browsing context.' });
   }
   switch (step.kind) {
+    case 'script': return runPageScript(command, step);
+    case 'input': return performInput(command, step, release);
     case 'snapshot':
     case 'frames': {
       const frames = await readFrames(command, step);

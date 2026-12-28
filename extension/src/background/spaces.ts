@@ -142,13 +142,11 @@ export class SpaceRegistry {
       const entry = this.discover(tab);
       if (entry) return this.refreshTabOrder(entry.space);
     }));
-    if (!spaceFeaturesUnavailable) {
-      chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId }) => this.observe(() => {
-        const opener = this.tabs.get(sourceTabId);
-        if (!opener?.managed || opener.space.summary.control !== 'AGENT_CONTROL' || opener.space.closing) return;
-        return this.joinPopup(opener, tabId);
-      }));
-    }
+    chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId }) => this.observe(() => {
+      const opener = this.tabs.get(sourceTabId);
+      if (!opener?.managed || opener.space.summary.control !== 'AGENT_CONTROL' || opener.space.closing) return;
+      return this.joinPopup(opener, tabId);
+    }));
     chrome.tabs.onAttached.addListener((id) => this.observe(async () => {
       const tab = await chrome.tabs.get(id).catch(() => undefined);
       const entry = tab && this.discover(tab);

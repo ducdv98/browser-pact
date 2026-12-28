@@ -1,3 +1,4 @@
+import { remainingSteps } from '../../../shared/input-steps.ts';
 import { debuggerAvailable, pendingTabUrl } from '#extension-platform';
 import { firefoxNavigationUrl } from '../../../shared/firefox-commands.ts';
 import { isLocalUrl, LOCAL_URL_MESSAGE } from '../../../shared/local-url.ts';
@@ -12,6 +13,7 @@ import { checkedFailure, errorCode, failure, integer, string } from './failure.t
 import { localFailure } from './local-file-guard.ts';
 import type { Agent, Space, SpaceRegistry, SpaceTab } from './spaces.ts';
 import type { InputGate } from './input-gate.ts';
+import type { FirefoxInputGate, SendInput } from './firefox-input.ts';
 import type { Capture } from './capture.ts';
 import { FirefoxNavigation } from './firefox-navigation.ts';
 import type { SendFirefoxStep } from './firefox-navigation.ts';
@@ -78,7 +80,10 @@ export class TabOperations {
   private readonly gate: InputGate;
   private readonly capture: Capture;
 
-  constructor(registry: SpaceRegistry, debuggerSessions: DebuggerSessions, gate: InputGate, capture: Capture) {
+  private readonly firefoxInput?: FirefoxInputGate;
+
+  constructor(registry: SpaceRegistry, debuggerSessions: DebuggerSessions, gate: InputGate, capture: Capture, firefoxInput?: FirefoxInputGate) {
+    this.firefoxInput = firefoxInput;
     this.gate = gate;
     this.capture = capture;
     this.registry = registry;
@@ -189,7 +194,7 @@ export class TabOperations {
     return this.onTab(agent, args.tabId, (tab, signal) => this.capture.capture(tab, args, signal), { method: 'screenshot', deadlineMs: 30_000, queuedSignal });
   }
 
-  inputBatch(agent: Agent, args: OperationArgs['input.batch'], queuedSignal?: AbortSignal) {
+  inputBatch(agent: Agent, args: OperationArgs['input.batch'], queuedSignal?: AbortSignal, approve?: SendFirefoxStep) {
     if (!Array.isArray(args.steps) || !args.steps.length || args.steps.length > 5_000) {
       throw failure('BAD_REQUEST', 'Pass between 1 and 5000 input steps.');
     }
@@ -207,10 +212,13 @@ export class TabOperations {
     const progress: InputProgress = { dispatched: 0, confirmed: 0, total: args.steps.length };
     return this.onTab(agent, args.tabId, async (tab, signal) => {
       const { confirmed } = progress;
-      const [next, ...others] = args.steps.slice(confirmed);
-      const steps = confirmed && !isPointerMove(next) ? [{ ...next, focus: { resumed: true } }, ...others] : [next, ...others];
+      const steps = remainingSteps(args.steps, confirmed, this.firefox !== undefined);
       try {
-        const receipt = await this.gate.batch(agent, tab, { ...args, steps, deadlineMs }, signal, progress);
+        const input = { ...args, steps, deadlineMs };
+        const receipt = this.firefox
+          ? await this.firefoxInput!.batch(agent, tab, input, signal, progress,
+            await this.firefoxSender(this.firefox, agent, tab, signal, approve), () => this.debuggerSessions.inspect(tab))
+          : await this.gate.batch(agent, tab, input, signal, progress);
         this.registry.recordActivity(tab.space);
         return receipt;
       } catch (error) {
@@ -339,6 +347,43 @@ export class TabOperations {
         timeout.clear();
       }
     }, { deadlineMs: timeoutMs + 1_000, recoverLocal: true, queuedSignal });
+  }
+
+  /** The browsing context of a tab, and steps to it for as long as the Agent may work on it. */
+  private async firefoxTarget(
+    firefox: FirefoxNavigation, agent: Agent, tab: SpaceTab, signal: AbortSignal, approve: SendFirefoxStep | undefined,
+  ) {
+    if (!approve) throw failure('EXTENSION_NOT_CONNECTED', 'Working on a Firefox page needs the Broker.');
+    const inspect = () => this.debuggerSessions.inspect(tab);
+    const mutate = <T>(run: () => T | Promise<T>) => this.registry.mutate(tab.space, agent, signal, run);
+    const approved: SendFirefoxStep = async (step) => {
+      await inspect();
+      return mutate(() => approve(step, signal));
+    };
+    return { context: await firefox.context(tab, await inspect(), approved, mutate, signal), approved };
+  }
+
+  private async firefoxSender(
+    firefox: FirefoxNavigation, agent: Agent, tab: SpaceTab, signal: AbortSignal, approve: SendFirefoxStep | undefined,
+  ): Promise<SendInput> {
+    const { context } = await this.firefoxTarget(firefox, agent, tab, signal, approve);
+    // The gate asks for control right before each step, so the step is not held here.
+    return (input, frameId, documents, own) => approve!({
+      kind: 'input', context, input, ...(frameId === undefined ? {} : { frame: String(frameId) }),
+      ...(documents?.length ? { documents } : {}),
+    }, own);
+  }
+
+  /** Runs a tool's script in one frame of a Firefox tab. What it returns goes from the Broker to the Agent. */
+  pageScript(agent: Agent, args: OperationArgs['page.script'], queuedSignal?: AbortSignal, approve?: SendFirefoxStep) {
+    const firefox = this.firefox;
+    if (!firefox) throw failure('UNSUPPORTED', 'This operation runs page scripts in Firefox.');
+    if (args.frameId !== undefined) string(args.frameId, 'frameId');
+    return this.onTab(agent, args.tabId, async (tab, signal) => {
+      const { context, approved } = await this.firefoxTarget(firefox, agent, tab, signal, approve);
+      await approved({ kind: 'script', context, script: args.script, ...(args.frameId ? { frame: args.frameId } : {}) }, signal);
+      return {};
+    }, { deadlineMs: 60_000, queuedSignal });
   }
 
   /** Reads a tab's page or frames in Firefox. What is read goes from the Broker to the Agent. */

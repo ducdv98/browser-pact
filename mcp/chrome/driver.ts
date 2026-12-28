@@ -1,6 +1,4 @@
-import { randomUUID } from 'node:crypto';
-import { PAUSE_TIMEOUT_MS } from '../../shared/executor.ts';
-import { inputDeadlineMs, isInputPaused } from '../../shared/input-deadline.ts';
+import { inputDeadlineMs } from '../../shared/input-deadline.ts';
 import { ProtocolFailure } from '../../shared/protocol-error.ts';
 import type { AgentEvent, ElementPointerTarget, InputDocument, InputStep, JsonObject, SpaceSummary } from '../../shared/protocol.ts';
 import { maskCredentials } from '../../shared/credential-mask.ts';
@@ -14,8 +12,6 @@ import { ambiguousTarget, coveredTarget, fromTargetError, notFoundTarget, parseT
 import type { ParsedTarget } from '../selector-errors.ts';
 import { buildSnapshot, createSnapshotRefs } from '../snapshot.ts';
 import type { DomInfo, SnapshotDocument, SnapshotRefs } from '../snapshot.ts';
-import { ToolCall } from './tool-call.ts';
-import { isControlError } from '../tool-call-context.ts';
 import { matchRule } from '../emulation-settings.ts';
 import type { Emulation, InterceptRule } from '../emulation-settings.ts';
 import { fail } from '../browser-driver.ts';
@@ -25,7 +21,9 @@ import type {
   Screenshot, ScreenshotOptions, TabState as BrowserTabState, TypeOptions,
 } from '../browser-driver.ts';
 import { emulationCommands } from './emulation.ts';
-import { chordSteps, keyDescriptor } from './keys.ts';
+import { clickSteps, moveStep, pressSteps, typingSteps, wheelStep } from '../../shared/input-steps.ts';
+import { agentTime, followPause, goOn, PAGE_TOOLS, resumed, runOnPage, sendInput, watchControl } from '../control-watch.ts';
+import type { SendOptions } from '../control-watch.ts';
 
 export const NETWORK_LIMIT = 400;
 export const CONSOLE_LIMIT = 400;
@@ -36,13 +34,6 @@ const SEARCHED_FRAMES = 50;
 export const CONTEXT_GONE = /cannot find context|could not find object|no frame (?:for|with) given id|navigated or closed|context was destroyed|promise was collected|same javascript world/i;
 /** How long a page that asked for another document may take to begin loading it. */
 export const NAVIGATION_START_MS = 100;
-/** Tools that wait for the page, which answers nothing while a JavaScript dialog is open. */
-const PAGE_TOOLS = new Set(['click', 'type', 'press', 'select', 'drag', 'hover', 'scroll', 'upload', 'snapshot', 'screenshot',
-  'wait', 'evaluate', 'emulate', 'run'].map((name) => `browser_${name}`));
-/** Tools that also end at once when their tab or Space goes away. The others learn that from their next request. */
-const WATCHING_TOOLS = new Set(['click', 'type', 'press', 'select', 'drag', 'wait'].map((name) => `browser_${name}`));
-/** Tools whose error says what the page has got. */
-const INPUT_TOOLS = new Set(['click', 'type', 'press', 'select', 'drag', 'hover', 'scroll', 'upload'].map((name) => `browser_${name}`));
 /** Tools that run code or commands of the Agent, which can navigate the page as well as the page itself can. */
 const NAVIGATING_TOOLS = new Set(['browser_evaluate', 'browser_cdp', 'browser_debug']);
 /** Chrome hands any other URL, such as a mail address, to another program, and the page stays. */
@@ -190,50 +181,20 @@ export class ChromeDriver implements BrowserDriver {
     if (!READ_TOOLS.has(name)) state.actedAt = performance.now();
   }
 
-  /**
-   * Runs a tool on the page of a tab. It ends at once when the Person takes over or stops the Agent, whatever it is
-   * doing. A pause holds its requests back until Resume.
-   */
-  async onPage<T>(name: string, tabId: number, run: () => Promise<T>): Promise<T> {
-    // A script watches for itself and says where it stopped.
-    if (name === 'browser_run' || !(PAGE_TOOLS.has(name) || name === 'browser_navigate')) return this.onDocument(name, tabId, run);
-    const call = new ToolCall();
-    const watch = this.watchControl(tabId, { allowPause: true });
-    void watch.failed.catch((error: ProtocolFailure) => {
-      if (isControlError(error) || WATCHING_TOOLS.has(name)) call.end(error);
-    });
-    try {
-      return await Promise.race([this.broker.inCall(call, () => this.onDocument(name, tabId, run)), call.ended]);
-    } catch (error) {
-      if (isControlError(error)) call.end(error);
-      const reason = call.error ?? error;
-      throw INPUT_TOOLS.has(name) ? await call.told(reason) : reason;
-    } finally {
-      watch.dispose();
-    }
+  onPage<T>(name: string, tabId: number, run: () => Promise<T>): Promise<T> {
+    return runOnPage(this.broker, name, tabId, () => this.onDocument(name, tabId, run));
   }
 
-  /** A clock that stands still while the Agent is paused. */
-  time({ pausedAt, pausedMs }: TabState) {
-    return (pausedAt ?? performance.now()) - pausedMs;
+  time(state: TabState) {
+    return agentTime(state);
   }
 
-  /** For waits that send no request: throws once the call has ended or the pause is too long. */
-  goOn({ pausedAt }: TabState) {
-    const call = this.broker.toolCall;
-    if (call?.error) throw call.error;
-    if (pausedAt !== undefined && performance.now() - Math.max(pausedAt, call?.startedAt ?? 0) >= PAUSE_TIMEOUT_MS) {
-      fail('AGENT_PAUSED_TIMEOUT', `The human paused the agent and did not resume within ${PAUSE_TIMEOUT_MS} ms.`);
-    }
+  goOn(state: TabState) {
+    goOn(this.broker, state);
   }
 
-  /** Waits for Resume. */
-  async resumed(state: TabState) {
-    do {
-      this.goOn(state);
-      await sleep(25);
-    } while (state.pausedAt !== undefined);
-    this.goOn(state);
+  resumed(state: TabState) {
+    return resumed(this.broker, state);
   }
 
   /** If the document or frame of a tool goes away meanwhile, it fails with that instead of Chrome's own words. */
@@ -329,14 +290,7 @@ export class ChromeDriver implements BrowserDriver {
           const state = this.tabs.get(tab.tabId);
           if (!state) continue;
           const returned = event.space.control === 'AGENT_CONTROL' && state.control !== undefined && state.control !== 'AGENT_CONTROL';
-          state.control = event.space.control;
-          if (state.control === 'AGENT_PAUSED') {
-            if (state.pausedAt === undefined) state.pauses += 1;
-            state.pausedAt ??= performance.now();
-          } else if (state.pausedAt !== undefined) {
-            state.pausedMs += performance.now() - state.pausedAt;
-            state.pausedAt = undefined;
-          }
+          followPause(state, event.space.control);
           // Emulation and interception are lifted while the Person drives; put them back when control returns.
           if (returned) void this.reapply(state);
         }
@@ -364,35 +318,8 @@ export class ChromeDriver implements BrowserDriver {
     this.broker.on('event', (event) => { if (event.type === 'control') listener(event.space); });
   }
 
-  /** Watches the Space holding this tab, including control changes during a run with no pending browser request. */
   watchControl(tabId: number, options: { spaceId?: number; allowPause: boolean }): { failed: Promise<never>; dispose: () => void } {
-    const run = this.broker.runContext;
-    const spaceId = options.spaceId ?? run?.spaceId;
-    const { allowPause } = options;
-    let listener!: (event: AgentEvent) => void;
-    const failed = new Promise<never>((_, reject) => {
-      listener = (event) => {
-        if (event.type === 'extension' && !event.connected) {
-          reject(new ProtocolFailure({ code: 'EXTENSION_NOT_CONNECTED', message: 'The browser connection was lost.' }));
-        } else if (event.type === 'control'
-          && (spaceId === undefined ? event.space.tabs.some((tab) => tab.tabId === tabId) : event.space.spaceId === spaceId)
-          && event.space.control !== 'AGENT_CONTROL' && !(allowPause && event.space.control === 'AGENT_PAUSED')) {
-          reject(new ProtocolFailure({
-            code: event.space.control === 'STOPPED' ? 'STOPPED' : 'USER_IN_CONTROL',
-            message: 'The Person took control of this Space. Stop and wait for control to return.',
-          }));
-        } else if (event.type === 'tab-closed' && event.tabId === tabId) {
-          reject(new ProtocolFailure({ code: event.code ?? 'TAB_CLOSED', message: event.reason ?? `Tab ${tabId} closed.` }));
-        } else if (event.type === 'tab-removed' && event.tabId === tabId && (spaceId === undefined || event.spaceId === spaceId)) {
-          reject(new ProtocolFailure({ code: 'TAB_NOT_IN_SPACE', message: event.reason }));
-        } else if (event.type === 'space-closed' && (spaceId === undefined || event.spaceId === spaceId)) {
-          reject(new ProtocolFailure({ code: 'SPACE_CLOSED', message: event.reason ?? 'The Space closed.' }));
-        }
-      };
-      this.broker.on('event', listener);
-    });
-    failed.catch(() => undefined);
-    return { failed, dispose: () => { this.broker.off('event', listener); } };
+    return watchControl(this.broker, tabId, options);
   }
 
   private onCdp(tabId: number, sessionId: string | undefined, method: string, params: JsonObject) {
@@ -1063,61 +990,30 @@ export class ChromeDriver implements BrowserDriver {
   }
 
   click(tabId: number, at: Point, { button, clickCount, humanlike, from, ...options }: ClickOptions) {
-    const steps = stepsForClick(at, button, clickCount, humanlike, from);
+    const steps = clickSteps(at, button, clickCount, humanlike, from);
     if (options.typing) steps[steps.length - 1].focus = { mark: true };
     return this.inputBatch(tabId, steps, this.inputOptions(options));
   }
 
   movePointer(tabId: number, at: Point, options: InputOptions, record = true) {
-    return this.inputBatch(tabId, [{
-      method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x: at.x, y: at.y, button: 'none', buttons: 0 },
-    }], { ...this.inputOptions(options), record });
+    return this.inputBatch(tabId, [moveStep(at)], { ...this.inputOptions(options), record });
   }
 
   wheel(tabId: number, at: Point, dx: number, dy: number, options: InputOptions) {
-    return this.inputBatch(tabId, [{
-      method: 'Input.dispatchMouseEvent', params: { type: 'mouseWheel', x: at.x, y: at.y, deltaX: dx, deltaY: dy, button: 'none', buttons: 0 },
-    }], this.inputOptions(options));
+    return this.inputBatch(tabId, [wheelStep(at, dx, dy)], this.inputOptions(options));
   }
 
-  prepareTyping({ text, clear, slowly, submit, hasTarget }: TypeOptions) {
-    const steps: InputStep[] = [];
-    if (clear) {
-      const select = chordSteps('ControlOrMeta+a', process.platform);
-      select[0].focus = !hasTarget ? { mark: true } : { check: true };
-      steps.push(...select, ...chordSteps('Backspace', process.platform));
-    }
-    const afterClear = steps.length;
-    if (slowly) {
-      for (const char of Array.from(text)) {
-        const descriptor = keyDescriptor(char);
-        if (!descriptor?.code && descriptor) {
-          steps.push({ method: 'Input.insertText', params: { text: char } });
-          continue;
-        }
-        if (!descriptor) { steps.push({ method: 'Input.insertText', params: { text: char } }); continue; }
-        steps.push(
-          { method: 'Input.dispatchKeyEvent', delayMs: 25, params: { type: 'keyDown', key: descriptor.key, code: descriptor.code, windowsVirtualKeyCode: descriptor.vk, text: descriptor.text ?? char } },
-          { method: 'Input.dispatchKeyEvent', params: { type: 'keyUp', key: descriptor.key, code: descriptor.code, windowsVirtualKeyCode: descriptor.vk } },
-        );
-      }
-    } else if (text) {
-      steps.push({ method: 'Input.insertText', params: { text } });
-    }
-    if (!clear && steps.length && hasTarget) steps[0].focus = { check: true };
-    if (submit) steps.push(...chordSteps('Enter', process.platform));
-    if (clear && steps.length > afterClear) steps[afterClear].focus = { check: true };
+  prepareTyping(typing: TypeOptions) {
+    const steps = typingSteps(typing, process.platform);
     return (tabId: number, options: InputOptions) => {
       if (!steps.length) return Promise.resolve();
-      return this.inputBatch(tabId, steps, { ...this.inputOptions(options), deadlineMs: inputDeadlineMs(steps.length, text.length) });
+      return this.inputBatch(tabId, steps, { ...this.inputOptions(options), deadlineMs: inputDeadlineMs(steps.length, typing.text.length) });
     };
   }
 
   prepareKeyPress(keys: string, repeat: number) {
-    const steps: InputStep[] = [];
-    for (let i = 0; i < repeat; i += 1) {
-      try { steps.push(...chordSteps(keys, process.platform)); } catch (error) { fail('BAD_REQUEST', (error as Error).message); }
-    }
+    let steps: InputStep[];
+    try { steps = pressSteps(keys, repeat, process.platform); } catch (error) { fail('BAD_REQUEST', (error as Error).message); }
     return (tabId: number, options: InputOptions) =>
       this.inputBatch(tabId, steps, { ...this.inputOptions(options), deadlineMs: inputDeadlineMs(steps.length) });
   }
@@ -1138,41 +1034,15 @@ export class ChromeDriver implements BrowserDriver {
     return { ...options, documents: documents as (ChromeDocument | undefined)[] | undefined };
   }
 
-  /**
-   * `documents`: where the targets were found. Chrome's queue can hold the input until another page has come.
-   * What a pause cuts short goes on after Resume, in the extension. With `aimed`, input that a pause has held back
-   * before more than pointer moves went out fails instead (`isInputPaused`), so that the caller can look at the page again.
-   * `typing` joins a click on a field and the text for it.
-   */
-  async inputBatch(tabId: number, steps: InputStep[], { label, deadlineMs, record = true, documents = [], aimed = false, typing = randomUUID() }: {
-    label?: string; deadlineMs?: number; record?: boolean; documents?: (InputDocument | undefined)[]; aimed?: boolean; typing?: string;
-  } = {}) {
+  async inputBatch(tabId: number, steps: InputStep[], { record = true, ...options }: SendOptions & { record?: boolean } = {}) {
     const state = this.tab(tabId);
-    const known = documents.filter((document, index) => document !== undefined
-      && documents.findIndex((other) => other?.loaderId === document.loaderId) === index) as InputDocument[];
-    const finished = Promise.withResolvers<void>();
-    const call = this.broker.toolCall;
-    // Nothing of this input goes out, and the error can hold the count of another one.
-    if (call?.error) throw call.error;
-    const chromeCall = call instanceof ToolCall ? call : undefined;
-    const input = chromeCall?.input(steps, finished.promise);
     state.actedAt = performance.now();
     try {
-      const result = await this.broker.request<{ dispatched: number; kind?: 'pointer' | 'html5' }>('input.batch', {
-        tabId, steps, label, deadlineMs, typing, ...(known.length ? { documents: known } : {}), ...(aimed ? { aimed } : {}),
-      }, (deadlineMs ?? 10_000) + 8_000);
-      if (input) Object.assign(input, { dispatched: result.dispatched, dragged: true });
-      if (record && result.dispatched > 0) this.recordingHooks?.recordInput(tabId, steps, label);
+      const result = await sendInput(this.broker, tabId, steps, options);
+      if (record && result.dispatched > 0) this.recordingHooks?.recordInput(tabId, steps, options.label);
       return result;
-    } catch (error) {
-      if (input && isInputPaused(error)) chromeCall?.forget(input);
-      else if (input && error instanceof ProtocolFailure) {
-        Object.assign(input, { dispatched: error.data?.dispatched, dragged: error.data?.dragged === true });
-      }
-      throw this.unanswered(error);
     } finally {
       state.actedAt = performance.now();
-      finished.resolve();
     }
   }
 
@@ -1267,14 +1137,6 @@ export class ChromeDriver implements BrowserDriver {
 
   requestBody(tabId: number, request: NetRecord, options: BodyReadOptions) {
     return this.readBody<RequestBody>(tabId, request, 'Network.getRequestPostData', options);
-  }
-
-  /** TIMEOUT tells the Agent that nothing reached the page, which nobody knows when no answer came. */
-  private unanswered(error: unknown) {
-    if (!(error instanceof ProtocolFailure) || error.code !== 'TIMEOUT' || !error.data?.noReply) return error;
-    return new ProtocolFailure({
-      code: 'INPUT_INTERRUPTED', message: `${error.message} The page can have got some of the input or all of it. Check the page before you retry.`, data: error.data,
-    });
   }
 
   async sleep(ms: number, signal?: AbortSignal) {

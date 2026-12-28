@@ -6,12 +6,24 @@ import { maskCredentials } from '../../shared/credential-mask.ts';
 import { firefoxNavigationUrl } from '../../shared/firefox-commands.ts';
 import type { FirefoxFrame } from '../../shared/firefox-commands.ts';
 import { ProtocolFailure } from '../../shared/protocol-error.ts';
-import type { JsonObject } from '../../shared/protocol.ts';
+import type { JsonObject, SpaceSummary } from '../../shared/protocol.ts';
 import { fail, validateNavigationTarget } from '../browser-driver.ts';
-import type { BrowserDriver, NavigateOptions, SnapshotOptions, TabState } from '../browser-driver.ts';
+import type {
+  BrowserDriver, ClickOptions, EvaluateOptions, CallOptions, DocumentHandle, InputOptions, NavigateOptions, RemoteHandle,
+  Resolved, SnapshotOptions, TabState, TypeOptions,
+} from '../browser-driver.ts';
+import { frameContentBox, transformOf } from '../../extension/src/frame-box.ts';
+import { inputDeadlineMs } from '../../shared/input-deadline.ts';
+import { clickSteps, moveStep, pressSteps, typingSteps, wheelStep } from '../../shared/input-steps.ts';
+import type { Point } from '../../shared/drag-paths.ts';
+import type { PageScript } from '../../shared/firefox-commands.ts';
+import type { AgentEvent, InputStep } from '../../shared/protocol.ts';
+import { actionability, checkMatches, declaration, elementState, expression, fieldDeps, findElements } from '../page-scripts.ts';
+import type { Actionable, MatchInfo, TargetSpec } from '../page-scripts.ts';
 import type { BrokerClient } from '../broker-client.ts';
-import { ambiguousTarget, fromTargetError, notFoundTarget, parseTarget } from '../selector-errors.ts';
+import { ambiguousTarget, coveredTarget, fromTargetError, notFoundTarget, parseTarget, removedTarget, staleRef } from '../selector-errors.ts';
 import { buildSnapshot, createSnapshotRefs } from '../snapshot.ts';
+import { agentTime, followPause, goOn, resumed, runOnPage, sendInput, watchControl } from '../control-watch.ts';
 import type { SnapshotDocument, SnapshotRefs } from '../snapshot.ts';
 import { ensureFirefox } from '../start-firefox.ts';
 
@@ -20,7 +32,25 @@ const tools = new Set([
   'browser_tabs', 'browser_navigate', 'browser_snapshot', 'browser_frames',
   'space_claim', 'space_release', 'space_handoff', 'space_resume', 'space_wait_for_control', 'space_status',
   'space_mark_error',
+  'browser_click', 'browser_type', 'browser_press', 'browser_hover', 'browser_scroll', 'browser_select',
 ]);
+
+const SEARCHED_FRAMES = 50;
+/** How long a page that asked for another document may show no sign of loading it before that is given up. */
+const NAVIGATION_LIMIT_MS = 1_000;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** WebDriver reads these code points as keys such as Enter, so as text they would do something else than arrive. */
+function refuseSpecialKeys(text: string) {
+  if (/[\uE000-\uF8FF]/.test(text)) {
+    fail('UNSUPPORTED', 'Firefox takes the private use characters U+E000 to U+F8FF for special keys, so they cannot be typed or pressed.');
+  }
+}
+
+interface FirefoxHandle extends RemoteHandle { handle: string; frameId?: string }
+interface FirefoxDocument extends DocumentHandle { frameId: string; loaderId: string }
+type FirefoxTab = TabState & { pausedMs: number; control?: string; actedAt: number };
 
 /** A `root` selector, parsed. A point selects no element. */
 function specOf(root: string) {
@@ -100,24 +130,47 @@ function rootRef(root: string, frames: FirefoxFrame[], refs: SnapshotRefs) {
 export class FirefoxDriver implements BrowserDriver {
   readonly broker: BrokerClient;
   readonly ownTabs = new Set<number>();
-  private readonly tabs = new Map<number, TabState>();
+  private readonly tabs = new Map<number, FirefoxTab>();
   private readonly refs = new Map<number, Refs>();
   private startup?: Promise<void>;
 
   constructor(broker: BrokerClient) {
     this.broker = broker;
-    broker.on('event', (event) => {
-      if (event.type === 'tab-closed' || event.type === 'tab-removed') {
-        this.tabs.delete(event.tabId);
-        this.refs.delete(event.tabId);
-        this.ownTabs.delete(event.tabId);
+    broker.on('event', (event) => this.onEvent(event));
+  }
+
+  private onEvent(event: AgentEvent) {
+    if (event.type === 'tab-closed' || event.type === 'tab-removed') {
+      this.tabs.delete(event.tabId);
+      this.refs.delete(event.tabId);
+      this.ownTabs.delete(event.tabId);
+    } else if (event.type === 'extension' && !event.connected) {
+      this.tabs.clear();
+      this.refs.clear();
+      this.ownTabs.clear();
+    } else if (event.type === 'control') {
+      for (const { tabId } of event.space.tabs) {
+        const state = this.tabs.get(tabId);
+        if (state) followPause(state, event.space.control);
       }
-      if (event.type === 'extension' && !event.connected) {
-        this.tabs.clear();
-        this.refs.clear();
-        this.ownTabs.clear();
+    } else if (event.type === 'navigation') {
+      const state = this.tabs.get(event.tabId);
+      if (state) this.navigation(state, event);
+    }
+  }
+
+  private navigation(state: FirefoxTab, { phase, url }: Extract<AgentEvent, { type: 'navigation' }>) {
+    if (phase === 'start') state.navigating ??= { at: performance.now() };
+    else if (phase === 'done') state.navigating = undefined;
+    else if (phase === 'popup') state.windowOpens += 1;
+    else {
+      state[phase === 'commit' ? 'navigations' : 'sameDocument'] += 1;
+      state.wentTo = url;
+      if (phase === 'commit') {
+        state.watcher = undefined;
+        state.navigating = undefined;
       }
-    });
+    }
   }
 
   prepare(name: string, args: Partial<NavigateOptions> & { snapshot?: boolean }) {
@@ -150,11 +203,11 @@ export class FirefoxDriver implements BrowserDriver {
     }
   }
 
-  tab(tabId: number): TabState {
+  tab(tabId: number): FirefoxTab {
     let tab = this.tabs.get(tabId);
     if (!tab) {
       tab = {
-        tabId, navigations: 0, sameDocument: 0, net: new Map(), console: [],
+        tabId, pausedMs: 0, actedAt: 0, navigations: 0, sameDocument: 0, net: new Map(), console: [],
         rules: [], ruleCounter: 0, pauses: 0, windowOpens: 0, byTool: { navigations: 0, sameDocument: 0 },
       };
       this.tabs.set(tabId, tab);
@@ -164,7 +217,62 @@ export class FirefoxDriver implements BrowserDriver {
 
   knownTab(tabId: number) { return this.tabs.get(tabId); }
 
-  onPage<T>(_name: string, _tabId: number, run: () => Promise<T>) { return run(); }
+  onPage<T>(name: string, tabId: number, run: () => Promise<T>) {
+    const state = this.tabs.get(tabId);
+    // The page to come has nothing to do with the last action.
+    if (state && name === 'browser_navigate') state.lastReceipt = undefined;
+    return runOnPage(this.broker, name, tabId, run);
+  }
+
+  async spaceOfTab(tabId: number) {
+    const { spaces } = await this.broker.request<{ spaces: SpaceSummary[] }>('spaces.list', {});
+    return spaces.find((space) => space.tabs.some((tab) => tab.tabId === tabId));
+  }
+
+  watchControl(tabId: number, options: { spaceId?: number; allowPause: boolean }) {
+    return watchControl(this.broker, tabId, options);
+  }
+
+  time(state: TabState) { return agentTime(state as FirefoxTab); }
+  goOn(state: TabState) { goOn(this.broker, state); }
+  resumed(state: TabState) { return resumed(this.broker, state); }
+
+  /** Runs one function in browser-pact's sandbox of a frame. */
+  private async script<T>(tabId: number, script: PageScript, frameId?: string): Promise<T> {
+    const reply = await this.broker.request<{ value?: string; handle?: string }>('page.script',
+      { tabId, script, ...(frameId ? { frameId } : {}) }, Math.max(70_000, (script.deadlineMs ?? 0) + 8_000));
+    if (script.byHandle) return { handle: reply.handle, ...(frameId ? { frameId } : {}) } as T;
+    return (reply.value === undefined ? undefined : JSON.parse(reply.value)) as T;
+  }
+
+  evaluate<T = unknown>(tabId: number, code: string, { frameId, deadlineMs }: EvaluateOptions = {}) {
+    return this.script<T>(tabId, { function: `function() { return (${code}\n); }`, deadlineMs }, frameId);
+  }
+
+  /** One sandbox serves them all, so the name of one is not needed. */
+  async evaluateHandle(tabId: number, code: string): Promise<RemoteHandle> {
+    return this.script<FirefoxHandle>(tabId, { function: `function() { return (${code}\n); }`, byHandle: true });
+  }
+
+  callFunction<T = unknown>(tabId: number, handle: RemoteHandle, fn: string, args: unknown[] = [], { deadlineMs, outsideRun }: CallOptions = {}) {
+    const { handle: id, frameId } = handle as FirefoxHandle;
+    const call = () => this.script<T>(tabId, { function: fn, this: id, args: args.map((value) => ({ value })), deadlineMs }, frameId);
+    return outsideRun ? this.broker.outsideRun(call) : call();
+  }
+
+  async callFunctionHandle(tabId: number, handle: RemoteHandle, fn: string, args: unknown[]): Promise<RemoteHandle> {
+    const { handle: id, frameId } = handle as FirefoxHandle;
+    return this.script<FirefoxHandle>(tabId, { function: fn, this: id, args: args.map((value) => ({ value })), byHandle: true }, frameId);
+  }
+
+  releaseHandle(tabId: number, handle: RemoteHandle) {
+    const { handle: id, frameId } = handle as FirefoxHandle;
+    return this.script(tabId, { function: '', disown: [id] }, frameId);
+  }
+
+  isDocumentGone(error: unknown) {
+    return error instanceof ProtocolFailure && error.code === 'PAGE_NAVIGATED';
+  }
 
   navigate(options: NavigateOptions) {
     return this.broker.request<JsonObject>('tabs.navigate', options, Math.max(60_000, options.timeoutMs + 5_000));
@@ -222,30 +330,181 @@ export class FirefoxDriver implements BrowserDriver {
       })),
     });
   }
-  spaceOfTab = unsupported;
-  watchControl = unsupported;
-  time = unsupported;
-  goOn = unsupported;
-  resumed = unsupported;
-  evaluate = unsupported;
-  evaluateForTool = unsupported;
-  evaluateHandle = unsupported;
-  callFunction = unsupported;
-  callFunctionHandle = unsupported;
-  releaseHandle = unsupported;
-  isDocumentGone = unsupported;
+  /** Finds the elements of a target in one frame. */
+  private find(tabId: number, spec: TargetSpec, frameId: string) {
+    return this.script<FirefoxHandle>(tabId, { function: `function() { return ${expression(findElements, [spec], fieldDeps)}; }`, byHandle: true }, frameId);
+  }
+
+  /** The element that a Snapshot or a frame list gave an ID in the document `token`, if that is still there. */
+  private element(tabId: number, frameId: string, token: string, id: number) {
+    return this.script<Partial<FirefoxHandle>>(tabId, {
+      function: `function(token, id) {
+        const state = globalThis[Symbol.for('browser-pact')];
+        const element = state?.token === token ? state.targets.get(id)?.deref() : undefined;
+        return element?.isConnected ? element : null;
+      }`,
+      args: [{ value: token }, { value: id }], byHandle: true,
+    }, frameId);
+  }
+
+  /** Maps points of a frame's viewport into the top viewport, through the content box of each iframe around it. */
+  private async toTopPoints(tabId: number, frame: FirefoxFrame, all: FirefoxFrame[], points: Point[]): Promise<Point[]> {
+    const parent = all.find((item) => item.frameId === frame.parentFrameId);
+    if (!parent || !frame.owner) return points;
+    const owner = await this.element(tabId, parent.frameId, frame.owner.token, frame.owner.id);
+    if (!owner.handle) fromTargetError(removedTarget());
+    const [{ quad }, [width, height]] = await Promise.all([
+      this.callFunction<{ quad: Point[] }>(tabId, owner as FirefoxHandle,
+        declaration(function (this: HTMLIFrameElement) { return frameContentBox(this); }, { frameContentBox, transformOf })),
+      this.evaluate<[number, number]>(tabId, '[innerWidth, innerHeight]', { frameId: frame.frameId }),
+    ]);
+    const [p0, p1, , p3] = quad;
+    return this.toTopPoints(tabId, parent, all, points.map(({ x, y }) => ({
+      x: p0.x + (p1.x - p0.x) * x / width + (p3.x - p0.x) * y / height,
+      y: p0.y + (p1.y - p0.y) * x / width + (p3.y - p0.y) * y / height,
+    })));
+  }
+
+  async resolve(tabId: number, targetText: string, options: { force?: boolean; dropTarget?: boolean } = {}): Promise<Resolved> {
+    const parsed = parseTarget(targetText);
+    if (parsed.kind === 'point') {
+      return { point: { x: parsed.x, y: parsed.y }, desc: `point ${parsed.x},${parsed.y}`, disabled: false, tag: 'point', inFrame: false };
+    }
+    const read = await this.read('tabs.frames', { tabId });
+    if (!read) fail('ELEMENT_NOT_ACTIONABLE', 'The tab is blank. Navigate to a web page first.');
+    const { frames: all, refs } = read;
+    const checkArgs: [boolean, boolean] = [options.force ?? false, options.dropTarget ?? false];
+    let handle: FirefoxHandle;
+    let frame: FirefoxFrame;
+    let check: Actionable | undefined;
+    if (parsed.kind === 'ref') {
+      const entry = refs.get(parsed.ref);
+      const found = entry && all.find((item) => item.frameId === entry.frameId && item.document.token === entry.sessionId);
+      if (!found) fromTargetError(staleRef(parsed.text));
+      frame = found;
+      const element = await this.element(tabId, frame.frameId, frame.document.token, entry!.backendNodeId);
+      if (!element.handle) fromTargetError(staleRef(parsed.text));
+      handle = element as FirefoxHandle;
+    } else {
+      type Matches = { total: number; visibleCount: number; info: MatchInfo[]; check?: Actionable };
+      const found: { frame: FirefoxFrame; list: FirefoxHandle; matches: Matches }[] = [];
+      for (const [index, candidate] of all.slice(0, SEARCHED_FRAMES + 1).entries()) {
+        try {
+          const list = await this.find(tabId, parsed.spec, candidate.frameId);
+          const matches = await this.callFunction<Matches>(tabId, list,
+            declaration(checkMatches, { actionability, elementState, ...fieldDeps }), [all.length === 1, ...checkArgs]);
+          if (matches.total) found.push({ frame: candidate, list, matches });
+        } catch (error) {
+          if (index === 0 && error instanceof ProtocolFailure && error.code === 'BAD_REQUEST') {
+            fail('BAD_REQUEST', `${targetText} is not a valid target: ${error.message}`);
+          }
+          // What was in a frame that is gone is not there any more. The page around it is.
+          if (index === 0 || !this.isDocumentGone(error)) throw error;
+        }
+      }
+      const withVisible = found.filter(({ matches }) => matches.visibleCount > 0);
+      const pool = withVisible.length ? withVisible : found;
+      const total = pool.reduce((sum, { matches }) => sum + (withVisible.length ? matches.visibleCount : matches.total), 0);
+      if (!total) fromTargetError(notFoundTarget(targetText));
+      if (total > 1) {
+        const candidates = pool.flatMap(({ matches }) => matches.info.filter((info) => !withVisible.length || info.visible));
+        fromTargetError(ambiguousTarget(targetText, [...candidates, ...Array.from({ length: Math.max(0, total - candidates.length) },
+          () => ({ role: 'element', field: false, password: false, containsField: false, visible: true }))]));
+      }
+      const [hit] = pool;
+      frame = hit.frame;
+      handle = await this.callFunctionHandle(tabId, hit.list, 'function() { return this[0]; }', []) as FirefoxHandle;
+      if (!handle.handle) fromTargetError(removedTarget());
+      check = hit.matches.check;
+    }
+    check ??= await this.callFunction<Actionable>(tabId, handle, declaration(actionability, { elementState, ...fieldDeps }), checkArgs);
+    if (!check || check.removed) fromTargetError(removedTarget());
+    if (check.coveredBy) fromTargetError(coveredTarget(check.coveredBy));
+    const { x, y, width, height } = check.box;
+    const [point, ...corners] = await this.toTopPoints(tabId, frame, all,
+      [{ x: check.x, y: check.y }, { x, y }, { x: x + width, y }, { x: x + width, y: y + height }, { x, y: y + height }]);
+    const left = Math.min(...corners.map((corner) => corner.x));
+    const top = Math.min(...corners.map((corner) => corner.y));
+    return {
+      point, desc: check.desc, document: { frameId: frame.frameId, loaderId: frame.document.token } as FirefoxDocument,
+      handle, disabled: check.disabled, tag: check.tag, inFrame: check.inFrame || !!frame.parentFrameId,
+      toggles: check.toggles, aria: check.aria, hidden: check.hidden, password: check.password,
+      box: {
+        x: left, y: top,
+        width: Math.max(...corners.map((corner) => corner.x)) - left, height: Math.max(...corners.map((corner) => corner.y)) - top,
+      },
+    };
+  }
+
+  private async send(tabId: number, steps: InputStep[], { documents, ...options }: InputOptions & { deadlineMs?: number }) {
+    const state = this.tab(tabId);
+    state.actedAt = performance.now();
+    try {
+      return await sendInput(this.broker, tabId, steps, { ...options, documents: documents as (FirefoxDocument | undefined)[] | undefined });
+    } finally {
+      state.actedAt = performance.now();
+    }
+  }
+
+  click(tabId: number, at: Point, { button, clickCount, humanlike, from, ...options }: ClickOptions) {
+    const steps = clickSteps(at, button, clickCount, humanlike, from);
+    if (options.typing) steps[steps.length - 1].focus = { mark: true };
+    return this.send(tabId, steps, options);
+  }
+
+  movePointer(tabId: number, at: Point, options: InputOptions) {
+    return this.send(tabId, [moveStep(at)], options);
+  }
+
+  wheel(tabId: number, at: Point, dx: number, dy: number, options: InputOptions) {
+    return this.send(tabId, [wheelStep(at, dx, dy)], options);
+  }
+
+  prepareTyping(typing: TypeOptions) {
+    refuseSpecialKeys(typing.text);
+    // BiDi has no key for a tab character: its Tab key moves the focus.
+    if (typing.text.includes('\t')) fail('UNSUPPORTED', 'Typing a tab character is unavailable in Firefox. Press Tab with browser_press to move the focus.');
+    const steps = typingSteps(typing, process.platform, true);
+    return (tabId: number, options: InputOptions) => {
+      if (!steps.length) return Promise.resolve();
+      return this.send(tabId, steps, { ...options, deadlineMs: inputDeadlineMs(steps.length, typing.text.length) });
+    };
+  }
+
+  prepareKeyPress(keys: string, repeat: number) {
+    refuseSpecialKeys(keys);
+    let steps: InputStep[];
+    try { steps = pressSteps(keys, repeat, process.platform); } catch (error) { fail('BAD_REQUEST', (error as Error).message); }
+    return (tabId: number, options: InputOptions) =>
+      this.send(tabId, steps, { ...options, deadlineMs: inputDeadlineMs(steps.length) });
+  }
+
+  viewportCenter(tabId: number) {
+    return this.evaluate<Point>(tabId, '({ x: innerWidth / 2, y: innerHeight / 2 })');
+  }
+
+  leaving(state: TabState) {
+    if (state.navigating && performance.now() - state.navigating.at >= NAVIGATION_LIMIT_MS) state.navigating = undefined;
+    return state.navigating !== undefined;
+  }
+
+  async leftPage(state: TabState) {
+    while (this.leaving(state)) await sleep(25);
+  }
+
+  // Requests are not observed in Firefox.
+  inFlight() { return 0; }
+  async requestsDone() {}
+  requestedSince() { return false; }
+  lastActivity(state: TabState) { return (state as FirefoxTab).actedAt; }
+  requestSummary() { return { requests: [], telemetry: 0 }; }
+
   frames = unsupported;
-  resolve = unsupported;
+  evaluateForTool = unsupported;
   pointerRef = unsupported;
   pageState = unsupported;
-  click = unsupported;
-  movePointer = unsupported;
-  wheel = unsupported;
-  prepareTyping = unsupported;
-  prepareKeyPress = unsupported;
   checkDragTargets = unsupported;
   drag = unsupported;
-  viewportCenter = unsupported;
   screenshot = unsupported;
   answerDialog = unsupported;
   setFiles = unsupported;
@@ -257,12 +516,5 @@ export class FirefoxDriver implements BrowserDriver {
   responseBody = unsupported;
   requestBody = unsupported;
   changeSettings = unsupported;
-  leaving = unsupported;
-  leftPage = unsupported;
-  inFlight = unsupported;
-  requestsDone = unsupported;
-  requestedSince = unsupported;
-  lastActivity = unsupported;
-  requestSummary = unsupported;
   mask<T>(value: T) { return maskCredentials(value) as T; }
 }

@@ -1,6 +1,6 @@
 # Firefox development build
 
-The Firefox development build runs on Linux with Firefox 162 or later. An Agent can create, list, rename, switch to and close Spaces. It can list, open, select, adopt and close tabs in those Spaces and navigate or reload a managed tab. It can take a Snapshot of a managed tab and list its frames. A tab opened by the Person stays protected from Agent closure after adoption. Navigation can return at commit or load, start without waiting, or wait for a visible CSS selector. A reload can bypass the cache. The Person's controls work as described below, with `space_claim`, `space_release`, `space_handoff`, `space_resume`, `space_wait_for_control`, `space_status` and `space_mark_error`.
+The Firefox development build runs on Linux with Firefox 162 or later. An Agent can create, list, rename, switch to and close Spaces. It can list, open, select, adopt and close tabs in those Spaces and navigate or reload a managed tab. It can take a Snapshot of a managed tab and list its frames, and click, type, press keys, hover, scroll and select in it. A tab opened by the Person stays protected from Agent closure after adoption. Navigation can return at commit or load, start without waiting, or wait for a visible CSS selector. A reload can bypass the cache. The Person's controls work as described below, with `space_claim`, `space_release`, `space_handoff`, `space_resume`, `space_wait_for_control`, `space_status` and `space_mark_error`.
 
 The MCP server selects Firefox when the state folder's `settings.json` contains `"browser": "firefox"`. The first supported tool starts the Session holder and the browser-pact profile. Set `BROWSER_PACT_FIREFOX` or `firefoxPath` in `settings.json` to choose the executable. The environment variable takes precedence. A matching native host must be registered for the Firefox extension. The development build is in `dist/extension-firefox`.
 
@@ -51,6 +51,27 @@ Where the Snapshot differs from Chrome's, measured with Firefox 162.0.2 and Chro
 - Content in a block with `content-visibility: auto` that is off screen is reported. Chromium leaves it out of its accessibility tree, which on react.dev is 89 elements of the example apps.
 
 A very large page takes a few seconds: about 4 s for a long reference page with 8,000 lines.
+
+## Input
+
+`browser_click`, `browser_type`, `browser_press`, `browser_hover`, `browser_scroll` and `browser_select` work, with targets and receipts as in Chrome, except as listed here. The input is Firefox's own BiDi input, so the page sees it as real. `browser_select` sets the option by script, as in Chrome.
+
+One command is one step under one permit of the Shield: a whole click, with its move and its double or triple presses, one move, one turn of the wheel, or one key with its modifiers. Take over, Stop and Pause take effect between two steps. During an action the Shield stays up with a small hole at the Agent's pointer, and the Person's input is kept out of the page as at other times. A permit that a busy page has not answered is asked for again until the deadline of the input.
+
+A click without a press at the target, or a left click whose press got no click event, is `INPUT_INTERRUPTED`. Input that no document of the tab saw, such as under an HTTP sign-in prompt, is `INPUT_BLOCKED`.
+
+The keys of browser-pact's shortcuts go to the page when the Agent presses them, and Firefox's own shortcuts such as `Control+W` are not run by the Agent's keys.
+
+Where it differs from Chrome:
+
+- Text is typed key by key, one step for each character, also without `slowly`, so a long text takes longer.
+- A line break in typed text is `Shift+Enter`. In a single-line `input` it is left out.
+- Text with a tab character is refused. Press `Tab` with `browser_press` to move the focus.
+- A JavaScript dialog is not reported and cannot be answered. In testing Firefox closed an `alert` by itself.
+- Receipts list no network requests, and nothing waits for them.
+- Text and keys with a private use character (U+E000 to U+F8FF) are refused, because Firefox takes these for special keys.
+- The tools' own scripts run with the page's origin. A timer or a request that one has started can still run after Take over or Stop.
+- `browser_drag`, captures and recordings are unavailable.
 
 ## Run the Firefox suite
 

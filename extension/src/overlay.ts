@@ -193,9 +193,11 @@ function filterInput(event: Event) {
     if (event.repeat && event.key !== 'Tab') event.preventDefault();
   }
   // On a Space page the overlay runs the shortcuts, so an access key of the page on the same keys cannot take them.
-  if (state && alive() && event instanceof KeyboardEvent && !gate.isAgentInput(event)) {
+  if (state && alive() && event instanceof KeyboardEvent) {
     const found = shortcuts.find(({ shortcut }) => matchesShortcut(event, [shortcut]));
-    if (found) {
+    // The Agent's key is for the page, and Firefox must not take it for its command.
+    if (found && gate.isAgentInput(event)) event.preventDefault();
+    else if (found) {
       event.stopImmediatePropagation();
       event.preventDefault();
       if (event.type === 'keydown' && !event.repeat) send({ type: 'shortcut', command: found.command });
@@ -242,11 +244,15 @@ if (!topFrame) listen(window, 'focus', (event) => { if (event.target === window)
 for (const type of inputEvents) listen(window, type, filterInput, { capture: true, passive: false });
 // A key that the Shield cancels can still start composed text, which nothing can cancel. Taking the focus away ends it.
 if (overlayOutlivesExtension) listen(window, 'compositionstart', (event) => {
-  if (!event.isTrusted || !shield || gate.armed) return;
+  if (!event.isTrusted || !shield) return;
   event.stopImmediatePropagation();
   const field = event.composedPath()[0] as HTMLElement;
+  const refocus = () => field.focus?.({ preventScroll: true });
   field.blur?.();
-  setTimeout(() => field.focus?.({ preventScroll: true }));
+  // The Agent's keys compose nothing, so this is the Person's also during an action, when the next key of the Agent
+  // must find the field with the focus.
+  if (gate.armed) refocus();
+  else setTimeout(refocus);
 }, { capture: true });
 
 function raiseInto(parent: Element) {

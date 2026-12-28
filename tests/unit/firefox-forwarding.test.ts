@@ -91,3 +91,18 @@ for (const reason of ['Agent disconnect', 'control revoked'] as const) {
     assert.partialDeepStrictEqual(await trusted.receive('result'), { id: 24, ok: true });
   });
 }
+
+test('keys and buttons are released after input that failed, also when control was taken away meanwhile', linux, async (t) => {
+  const { agent, extension, holder } = await forwarding(t);
+  holder.send({ t: 'welcome' });
+  agent.send({ t: 'req', id: 23, op: 'input.batch', args: { tabId: 1, steps: [] } });
+  const request = await extension.receive('req');
+  const input = { type: 'key', events: [{ down: true, key: 'a' }, { down: false, key: 'a' }] };
+  extension.send({ t: 'firefox.step', requestId: request.id, id: 1, step: { kind: 'input', context: 'tab', input } });
+  const perform = await holder.receive('command');
+  assert.equal(perform.method, 'input.performActions');
+  extension.send({ t: 'res', id: request.id, ok: false, error: { code: 'USER_IN_CONTROL', message: 'Control was revoked.' } });
+  assert.partialDeepStrictEqual(await agent.receive('res'), { id: 23, ok: false });
+  holder.send({ t: 'result', id: perform.id, ok: false, error: 'The input failed.' });
+  assert.partialDeepStrictEqual(await holder.receive('command'), { method: 'input.releaseActions', params: { context: 'tab' } });
+});

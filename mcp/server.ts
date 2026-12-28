@@ -150,7 +150,7 @@ async function callTool(params: CallToolRequest['params'], setNoteScope: SetNote
   if (!definition) return toolError({ code: 'BAD_REQUEST', message: `Tool ${params.name} not found.` });
 
   const tabId = params.arguments?.tabId;
-  const state = typeof tabId === 'number' ? chrome?.knownTab(tabId) : undefined;
+  const state = typeof tabId === 'number' ? engine.knownTab(tabId) : undefined;
   // An action looks for itself, right before its input.
   const looked = state && !looksItself(params.name) ? lookForMore(engine, state).catch(() => undefined) : undefined;
   const result = await runTool(definition, params, setNoteScope);

@@ -12,6 +12,8 @@ interface SandboxState {
   next: number;
   ids: WeakMap<object, Map<string, number>>;
   chunks: string[];
+  /** The elements behind the IDs, for the tools that act on a ref. */
+  targets: Map<number, WeakRef<object>>;
 }
 
 /** Longest piece of one reply. Escaped, it stays within what the Session holder passes on. */
@@ -20,12 +22,13 @@ export const CHUNK_LENGTH = 500_000;
 export function walkDocument(withNodes: boolean, chunkLength: number) {
   // A symbol, because no name or ID in the page can stand for one.
   const sandbox = globalThis as typeof globalThis & { [key: symbol]: SandboxState | undefined };
-  const state = sandbox[Symbol.for('browser-pact')] ??= { token: crypto.randomUUID(), next: 1, ids: new WeakMap(), chunks: [] };
+  const state = sandbox[Symbol.for('browser-pact')] ??= { token: crypto.randomUUID(), next: 1, ids: new WeakMap(), chunks: [], targets: new Map<number, WeakRef<object>>() };
   const idOf = (target: object, part = '') => {
     let parts = state.ids.get(target);
     if (!parts) state.ids.set(target, parts = new Map());
     let id = parts.get(part);
     if (id === undefined) parts.set(part, id = state.next++);
+    if (target instanceof Element && !part && !state.targets.has(id)) state.targets.set(id, new WeakRef(target));
     return id;
   };
 
@@ -449,6 +452,7 @@ export function matchRoot(
     let parts = first && state.ids.get(first);
     if (first && !parts) state.ids.set(first, parts = new Map());
     if (parts && !parts.has('')) parts.set('', state.next++);
+    if (parts) state.targets.set(parts.get('')!, new WeakRef(first));
     return JSON.stringify({ total: found.total, visibleCount: found.visibleCount, info: found.info, id: parts?.get('') });
   } catch (error) {
     return JSON.stringify({ invalid: (error as Error).message });

@@ -204,6 +204,8 @@ export interface OperationArgs {
   'tabs.snapshot': TabIdArgs & { root?: import('./target.ts').TargetSpec };
   /** Firefox only. */
   'tabs.frames': TabIdArgs;
+  /** Firefox only: runs a tool's script in a sandbox of one frame. */
+  'page.script': TabIdArgs & { frameId?: string; script: import('./firefox-commands.ts').PageScript };
   'tabs.navigate': TabIdArgs & {
     url?: string;
     reload?: boolean;
@@ -247,7 +249,11 @@ export type Response<Result = unknown> = { t: 'res'; id: number } & (
   | { ok: false; error: ProtocolError }
 );
 
+/** Firefox only: what a managed tab's top document does, which the Agent has no other way to hear of. */
+export type NavigationEvent = { type: 'navigation'; tabId: number; phase: 'start' | 'commit' | 'done' | 'same-document' | 'popup'; url: string };
+
 export type AgentEvent =
+  | NavigationEvent
   | { type: 'cdp'; tabId: number; sessionId?: string; method: string; params: JsonObject }
   | { type: 'control'; space: SpaceSummary }
   | { type: 'space-closed'; spaceId: number; reason?: string }

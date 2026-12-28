@@ -11,6 +11,9 @@ export const cancelledKeysStopShortcuts = true;
  */
 export const overlayOutlivesExtension = true;
 
+/** A content script sees nothing that the script of another frame has put on its window, also of the same origin. */
+export const reachesFrameOverlay = false;
+
 /**
  * Puts the overlay, with the Shield and the Dock, in every page and frame, those that are open already too. It fails
  * unless it could, and the extension takes no Agent request before it has.

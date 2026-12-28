@@ -123,6 +123,25 @@ export class FirefoxNavigation {
     return { blank: false };
   }
 
+  /** The context of a tab that shows a web page. A tab that has shown none has no input to take and nothing to run. */
+  async context(
+    tab: SpaceTab, current: chrome.tabs.Tab, approve: SendFirefoxStep,
+    mutate: <T>(run: () => T | Promise<T>) => Promise<T>, signal: AbortSignal,
+  ) {
+    const url = current.url ?? '';
+    if (isLocalUrl(url)) throw failure('LOCAL_FILE', LOCAL_URL_MESSAGE);
+    let context = this.contexts.get(tab);
+    if (url.startsWith(chrome.runtime.getURL('firefox-tab.html') + '#') || !context && url === 'about:blank') {
+      throw failure('ELEMENT_NOT_ACTIONABLE', 'The tab is blank. Navigate to a web page first.');
+    }
+    if (!firefoxNavigationUrl(url)) throw failure('PROTECTED_PAGE', 'Firefox protects this page. Open a web page in a new tab.');
+    if (!context) {
+      context = await this.fromFrames(tab, approve, mutate, signal);
+      this.contexts.set(tab, context);
+    }
+    return context;
+  }
+
   private async fromBlank(
     tab: SpaceTab, current: string, seedPage: string, approve: SendFirefoxStep, inspect: () => Promise<chrome.tabs.Tab>,
     mutate: <T>(run: () => T | Promise<T>) => Promise<T>, signal: AbortSignal,

@@ -15,7 +15,11 @@ export interface Permit {
   /** Lifetime in milliseconds from the moment the permit is installed. */
   lifetimeMs: number;
   /** What the step does to a button or a key. The permit admits only the events that follow from it. Without it, a whole click. */
-  press?: 'down' | 'up' | 'move';
+  press?: 'down' | 'up' | 'move' | 'click';
+  /** With `press: 'click'`, a step that makes whole clicks: how many. */
+  count?: number;
+  /** The key events of a step that presses and releases keys, such as a chord. Each is admitted once. */
+  keys?: { type: 'keydown' | 'keyup'; key: string; modifiers: number }[];
   /** The `button` of the step's own button events. */
   button?: number;
   /** Where the fingers of a touch step are. */
@@ -38,6 +42,9 @@ export interface PermitReport {
   seenSinceArm: number;
   /** The document got the press of this step. */
   pressed: boolean;
+  /** How many presses of the step it got, and how many clicks of them. */
+  presses: number;
+  clicks: number;
   /** The page got the step's own input only after the permit ended, so the overlay kept it from the page. */
   refusedLate: boolean;
   clicked: boolean;

@@ -16,6 +16,8 @@ import { TabOperations } from './tab-ops.ts';
 import { registerPersonControls } from './person-controls.ts';
 import { registerDockPrefs } from './dock-prefs.ts';
 import { InputGate } from './input-gate.ts';
+import { FirefoxInputGate } from './firefox-input.ts';
+import { reportNavigations } from './firefox-events.ts';
 import { Capture } from './capture.ts';
 import { Downloads } from './downloads.ts';
 import { OverlayChannel } from './overlay-channel.ts';
@@ -62,7 +64,9 @@ const picker = new ElementPicker(channel, debuggerSessions, giveBackNotes, () =>
 const downloads = new Downloads(registry);
 debuggerSessions.downloadListener = (tab, params) => downloads.begin(tab, params as { url?: string });
 const capture = new Capture(debuggerSessions, channel);
-const tabs = new TabOperations(registry, debuggerSessions, new InputGate(registry, debuggerSessions, channel), capture);
+const tabs = new TabOperations(registry, debuggerSessions, new InputGate(registry, debuggerSessions, channel), capture,
+  debuggerAvailable ? undefined : new FirefoxInputGate(registry, channel));
+if (!debuggerAvailable) reportNavigations(registry);
 let port: chrome.runtime.Port | undefined;
 let inFlight = 0;
 const updatePreparation = createUpdatePreparation({
@@ -122,7 +126,7 @@ const firefoxApprovals = new FirefoxApprovals();
 const firefoxOperations = new Set([
   'hello', 'spaces.list', 'spaces.create', 'spaces.close', 'spaces.switch', 'spaces.rename',
   'tabs.list', 'tabs.create', 'tabs.close', 'tabs.activate', 'tabs.adopt', 'tabs.navigate',
-  'tabs.snapshot', 'tabs.frames', 'space.giveBackNote', 'space.authorizeGiveBackNotes', 'space.readGiveBackNote',
+  'tabs.snapshot', 'tabs.frames', 'page.script', 'input.batch', 'space.giveBackNote', 'space.authorizeGiveBackNotes', 'space.readGiveBackNote',
   'space.claim', 'space.release', 'space.resume', 'space.handoff', 'space.setStatus', 'space.markError',
 ]);
 
@@ -153,7 +157,8 @@ async function operate(agent: Agent, request: BrokerRequest, queuedSignal?: Abor
     case 'tabs.snapshot':
     case 'tabs.frames': return tabs.read(agent, op, args, queuedSignal, approve);
     case 'cdp': return recording.screencastCommand(agent, args) ?? tabs.cdp(agent, args, queuedSignal);
-    case 'input.batch': return tabs.inputBatch(agent, args, queuedSignal);
+    case 'input.batch': return tabs.inputBatch(agent, args, queuedSignal, approve);
+    case 'page.script': return tabs.pageScript(agent, args, queuedSignal, approve);
     case 'screenshot': return tabs.screenshot(agent, args, queuedSignal);
     case 'record.state': return recording.set(agent, args, queuedSignal);
     case 'panel.report': return panel.publish(agent, args);

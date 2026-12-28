@@ -23,7 +23,7 @@ test('Firefox startup failure reaches the Agent as the tool error', { timeout: 2
   const harness = await firefoxHarness(t, { brokenStart: true });
   const agent = await harness.agent('Startup');
   assert.ok((await agent.tools()).tools.some(({ name }) => name === 'browser_click'));
-  await refuses(agent, 'browser_click', { tabId: 1, target: '@1', button: 'left', clickCount: 1 }, /^UNSUPPORTED: .*unavailable in Firefox/i);
+  await refuses(agent, 'browser_drag', { tabId: 1, from: '@1', to: '@2' }, /^UNSUPPORTED: .*unavailable in Firefox/i);
   await refuses(agent, 'browser_cdp', { tabId: 1, method: 'Page.getFrameTree' }, /^UNSUPPORTED: .*unavailable in Firefox/i);
   await refuses(agent, 'spaces_list', {}, /^EXTENSION_NOT_CONNECTED: .*Could not start Firefox.*Check the Firefox executable/i);
 });

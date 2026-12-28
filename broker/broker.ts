@@ -53,6 +53,7 @@ const operations = {
   'tabs.navigate': true,
   'tabs.snapshot': true,
   'tabs.frames': true,
+  'page.script': true,
   'downloads.list': true,
   cdp: true,
   'input.batch': true,
@@ -281,8 +282,9 @@ export async function startBroker(options: BrokerOptions = {}) {
         (method, params) => holder.command(method, params,
           () => !shutdown.signal.aborted && !request.agent.socket.destroyed && pending.get(requestId) === request),
         step,
+        (method, params) => holder.command(method, params),
       );
-      const read = step.kind === 'snapshot' || step.kind === 'frames';
+      const read = step.kind === 'snapshot' || step.kind === 'frames' || step.kind === 'script';
       // A page's content does not fit a native message to the extension, and the extension does not need it.
       if (read) request.firefoxRead = result;
       if (pending.get(requestId) === request &&

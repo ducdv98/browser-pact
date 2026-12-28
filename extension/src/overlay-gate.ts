@@ -1,4 +1,4 @@
-import { openOrClosedShadowRoot } from '#extension-platform';
+import { openOrClosedShadowRoot, reachesFrameOverlay } from '#extension-platform';
 import { checkTypingFocus, describeElement, findFocusedElement } from '../../shared/focus.ts';
 import { CLAIM_KEY } from './overlay-messages.ts';
 import type { AgentPoint, GateRequest, HitResult, Permit, PermitReport } from './overlay-messages.ts';
@@ -124,13 +124,16 @@ export function createGate(options: {
   // A script injected after the document began loading may have missed input that came before it.
   const lateOverlay = document.readyState !== 'loading';
   let permit: (Permit & { from: number; until: number }) | undefined;
-  const taken = new Set<string>();
+  const taken = new Map<string, number>();
+  /** The key events of the permit that have arrived. */
+  const used = new Set<number>();
   let armed = false;
   let saw = 0;
   let admitted = false;
   let refusedLate = false;
   let seenSinceArm = 0;
   let clicked = false;
+  let clicks = 0;
   let pressTarget: string | undefined;
   let releaseTarget: string | undefined;
   let humanButtons = 0;
@@ -181,6 +184,14 @@ export function createGate(options: {
     return press.followed;
   }
 
+  /** Which of the step's key events this is. A `keypress` goes with any press of its key. */
+  function keyIndex(event: KeyboardEvent, modifiers: number, keys: NonNullable<Permit['keys']>) {
+    const type = event.type === 'keyup' ? 'keyup' : 'keydown';
+    return keys.findIndex((key, index) => key.type === type && (event.type === 'keypress' || !used.has(index))
+      // With Shift a letter comes as its capital.
+      && (event.key === key.key || !!(key.modifiers & 8) && event.key === key.key.toUpperCase()) && modifiers === key.modifiers);
+  }
+
   function matches(event: Event, active: Permit) {
     if (MOUSE_TYPES.has(event.type) && event instanceof MouseEvent) {
       // A tap also makes pointer, mouse and click events.
@@ -188,7 +199,7 @@ export function createGate(options: {
       if ((active.kind !== 'mouse' && active.kind !== 'drag') || !near(event.clientX, active.x) || !near(event.clientY, active.y)) return false;
       if (!BUTTON_TYPES.down.has(event.type) && !BUTTON_TYPES.up.has(event.type)) return true;
       if (active.kind === 'mouse' && active.press === undefined) return true;
-      return (active.press === 'down' || active.press === 'up') && BUTTON_TYPES[active.press].has(event.type)
+      return (active.press === 'click' || (active.press === 'down' || active.press === 'up') && BUTTON_TYPES[active.press].has(event.type))
         && (active.button === undefined || event.button === active.button);
     }
     if (event.type === 'wheel' && event instanceof MouseEvent) {
@@ -197,6 +208,7 @@ export function createGate(options: {
     if (event instanceof KeyboardEvent) {
       // The same key means something else with Control.
       const modifiers = (event.altKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.metaKey ? 4 : 0) | (event.shiftKey ? 8 : 0);
+      if (active.keys) return keyIndex(event, modifiers, active.keys) >= 0;
       return active.kind === 'key' && KEY_TYPES[active.press === 'up' ? 'up' : 'down'].has(event.type)
         && (active.key === undefined || event.key === active.key) && (active.modifiers === undefined || modifiers === active.modifiers);
     }
@@ -292,8 +304,13 @@ export function createGate(options: {
       return refuse(event);
     }
     if (permit.press && SINGLE_TYPES.has(event.type)) {
-      if (taken.has(event.type)) return refuse(event);
-      taken.add(event.type);
+      const count = taken.get(event.type) ?? 0;
+      if (count >= (permit.count ?? 1)) return refuse(event);
+      taken.set(event.type, count + 1);
+    }
+    if (permit.keys && event instanceof KeyboardEvent && event.type !== 'keypress') {
+      const modifiers = (event.altKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.metaKey ? 4 : 0) | (event.shiftKey ? 8 : 0);
+      used.add(keyIndex(event, modifiers, permit.keys));
     }
     admitted = true;
     // The text of the key comes right after it.
@@ -314,7 +331,7 @@ export function createGate(options: {
       pressOrigin = { x: (event as MouseEvent).clientX, y: (event as MouseEvent).clientY };
     }
     if (event.type === 'mouseup') { agentButtonDown = false; releaseTarget = describe(event.target); }
-    if (event.type === 'click' && (event as MouseEvent).detail > 0) { clicked = true; lastClickTarget = event.target; }
+    if (event.type === 'click' && (event as MouseEvent).detail > 0) { clicked = true; clicks += 1; lastClickTarget = event.target; }
     return true;
   }
 
@@ -323,7 +340,7 @@ export function createGate(options: {
     const sameOrigin = !!element.contentDocument;
     const frame = element.contentWindow;
     try {
-      if (sameOrigin) {
+      if (sameOrigin && reachesFrameOverlay) {
         // The overlay's own function in that frame. Scripts of the page have another world and cannot see it.
         const claim = (frame as unknown as Record<string, unknown> | null)?.[CLAIM_KEY];
         if (typeof claim === 'function') claim(nonce);
@@ -370,7 +387,9 @@ export function createGate(options: {
     const canDrag = !!dragPress && !dragPress.defaultPrevented;
     const judged = !!current && (current.kind === 'mouse' && current.press === 'down' ? true : current.kind === 'key');
     return {
-      saw, seenSinceArm, pressed: taken.has('pointerdown') || taken.has('mousedown'), refusedLate: refusedLate && !admitted, clicked: clicked || !!press?.ended.has('click'), pressTarget, releaseTarget, humanButtons, lateOverlay,
+      saw, seenSinceArm, pressed: taken.has('pointerdown') || taken.has('mousedown'), refusedLate: refusedLate && !admitted,
+      presses: Math.max(taken.get('pointerdown') ?? 0, taken.get('mousedown') ?? 0), clicks,
+      clicked: clicked || !!press?.ended.has('click'), pressTarget, releaseTarget, humanButtons, lateOverlay,
       canDrag, followed: followed(), dropMissing: !!dragAt && (!dragAt.agent || dragAt.event.type === 'dragenter' || accepted(dragAt.event)),
       judged: judged && !!current,
     };
@@ -441,8 +460,9 @@ export function createGate(options: {
         if (message.permit.kind === 'drag') dragPoint = { x: message.permit.x, y: message.permit.y };
         if (message.permit.kind === 'mouse' && message.permit.x !== undefined && message.permit.y !== undefined) places = [{ x: message.permit.x, y: message.permit.y }, ...places.slice(0, 4)];
         taken.clear();
-        saw = 0; seenSinceArm = 0; admitted = false; refusedLate = false; clicked = false;
-        if (message.permit.press === 'down') { humanButtons = 0; press = undefined; dragPress = undefined; pressTarget = undefined; releaseTarget = undefined; }
+        used.clear();
+        saw = 0; seenSinceArm = 0; admitted = false; refusedLate = false; clicked = false; clicks = 0;
+        if (message.permit.press === 'down' || message.permit.press === 'click') { humanButtons = 0; press = undefined; dragPress = undefined; pressTarget = undefined; releaseTarget = undefined; }
         if (message.permit.secret) dragSecret = message.permit.secret;
         else if (message.permit.kind !== 'drag' && !agentButtonDown) pressOrigin = undefined;
         options.reply(message.id);
