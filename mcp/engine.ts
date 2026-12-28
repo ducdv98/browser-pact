@@ -186,6 +186,10 @@ export interface Resolved {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+// A Give-back note can still be in the conversation after its tab state is dropped, so a ref given to a pointer
+// is never given out again. These refs have their own range, which keeps the refs of Snapshots short.
+let nextPointerRef = 1_000_001;
+
 interface ConnectionLossHooks {
   finalizeRecording?: () => void | Promise<void>;
   cancelPendingRecordingStart?: () => void | Promise<void>;
@@ -219,7 +223,7 @@ export class Engine {
     let state = this.tabs.get(tabId);
     if (!state) {
       state = {
-        tabId, refs: createSnapshotRefs(), net: new Map(), console: [], events: [], frameSessions: new Map(),
+        tabId, refs: createSnapshotRefs(() => nextPointerRef++), net: new Map(), console: [], events: [], frameSessions: new Map(),
         navigations: 0, sameDocument: 0, popups: [], controlChanged: 0, pauses: 0, pausedMs: 0, extra: new Map(), rules: [], ruleCounter: 0, windowOpens: 0,
         actedAt: 0, byTool: { navigations: 0, sameDocument: 0 },
       };

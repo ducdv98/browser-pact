@@ -80,7 +80,7 @@ export class GiveBackNotes {
   }
 
   authorize(spaceId: number, throughNoteId: string, agent: Agent) {
-    if (this.deliveries.has(spaceId) || this.spaces[spaceId]?.unread.at(-1)?.id !== throughNoteId) return null;
+    if (this.deliveries.has(spaceId) || !this.spaces[spaceId]?.unread.some(({ id }) => id === throughNoteId)) return null;
     // A transfer waits only for the final write. The deadline also releases a disconnected Agent's delivery.
     const id = crypto.randomUUID();
     const expiresAt = Date.now() + deliveryTimeoutMs;

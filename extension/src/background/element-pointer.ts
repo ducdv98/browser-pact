@@ -32,13 +32,28 @@ function semanticTarget(this: Element) {
 }
 
 function labelFor(this: Element) {
-  // Read labels and static text. A control can occur inside its own label, or be named by another control.
-  function staticText(node: Node): string {
-    if (node instanceof Element && (node.matches('input, textarea, select, option, [contenteditable]:not([contenteditable="false" i])')
-      || (node as HTMLElement).isContentEditable || node.matches('script, style, template'))) return '';
+  function holdsValue(element: Element) {
+    return (element as HTMLElement).isContentEditable || element.matches(
+      'input, textarea, select, datalist, option, output, meter, progress, [value], [aria-valuenow], [aria-valuetext]',
+    ) || /(?:^|\s)(?:textbox|searchbox|spinbutton|combobox|listbox|option|slider|scrollbar|meter|progressbar)(?:\s|$)/i
+      .test(element.getAttribute('role') ?? '');
+  }
+
+  function readText(node: Node): string {
+    if (node instanceof Element && (holdsValue(node) || node.matches('script, style, template'))) return '';
     if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
     const children = node instanceof HTMLSlotElement ? node.assignedNodes({ flatten: true }) : [];
-    return Array.from(children.length ? children : node.childNodes, staticText).join(' ');
+    return Array.from(children.length ? children : node.childNodes, readText).join(' ');
+  }
+
+  // A label reference or the picked element itself can start inside a field.
+  function staticText(element: Element): string {
+    for (let ancestor: Element | null = element; ancestor; ) {
+      if (holdsValue(ancestor)) return '';
+      const root = ancestor.getRootNode();
+      ancestor = ancestor.assignedSlot ?? ancestor.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+    }
+    return readText(element);
   }
 
   const root = this.getRootNode() as Document | ShadowRoot;

@@ -42,14 +42,13 @@ export interface SnapshotRefs {
   readonly size: number;
 }
 
-export function createSnapshotRefs(): SnapshotRefs {
+export function createSnapshotRefs(pointerRef?: () => number): SnapshotRefs {
   const byKey = new Map<string, RefEntry>();
   const byRef = new Map<number, RefEntry>();
   let next = 1;
-  let hasPointers = false;
   const key = (sessionId: string | undefined, backendNodeId: number) => `${sessionId ?? ''}:${backendNodeId}`;
-  function add(key: string, details: Omit<RefEntry, 'ref'>) {
-    const entry = { ...details, ref: next++ };
+  function add(key: string, ref: number, details: Omit<RefEntry, 'ref'>) {
+    const entry = { ...details, ref };
     byKey.set(key, entry);
     byRef.set(entry.ref, entry);
     return entry.ref;
@@ -58,20 +57,18 @@ export function createSnapshotRefs(): SnapshotRefs {
     allocate(sessionId, backendNodeId, role, name, frameId) {
       const existing = byKey.get(key(sessionId, backendNodeId));
       if (existing) { existing.role = role; existing.name = name; existing.frameId = frameId ?? existing.frameId; return existing.ref; }
-      return add(key(sessionId, backendNodeId), { sessionId: sessionId ?? '', backendNodeId, role, name, frameId });
+      return add(key(sessionId, backendNodeId), next++, { sessionId: sessionId ?? '', backendNodeId, role, name, frameId });
     },
     allocatePointer({ frameId, loaderId, backendNodeId }) {
       const pointerKey = `pointer:${frameId}:${loaderId}:${backendNodeId}`;
-      hasPointers = true;
-      return byKey.get(pointerKey)?.ref ?? add(pointerKey, { frameId, loaderId, backendNodeId, sessionId: '', role: '', name: '' });
+      return byKey.get(pointerKey)?.ref ?? add(pointerKey, pointerRef ? pointerRef() : next++, { frameId, loaderId, backendNodeId, sessionId: '', role: '', name: '' });
     },
     get: (ref) => byRef.get(ref),
     find: (sessionId, backendNodeId) => byKey.get(key(sessionId, backendNodeId)),
     clear() {
       byKey.clear();
       byRef.clear();
-      // A ref delivered in a Give-back note can outlive this page in the conversation.
-      if (!hasPointers) next = 1;
+      next = 1;
     },
     get size() { return byRef.size; },
   };

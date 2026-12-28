@@ -32,17 +32,19 @@ const server = new Server(
 server.onclose = () => broker.close();
 
 const definitions = new Map<string, (typeof tools)[number]>(tools.map((tool) => [tool.name, tool]));
-const handlers = new Map<string, (input: unknown) => Promise<unknown>>();
+type SetNoteScope = (scope: GiveBackNoteScope) => void;
+const handlers = new Map<string, (input: unknown, setNoteScope?: SetNoteScope) => Promise<unknown>>();
 
 function handle<Schema extends z.ZodType>(
   tool: { name: string; inputSchema: Schema },
-  run: (args: z.output<Schema>) => Promise<unknown>,
+  run: (args: z.output<Schema>, setNoteScope?: SetNoteScope) => Promise<unknown>,
 ) {
-  handlers.set(tool.name, async (input) => {
+  handlers.set(tool.name, async (input, setNoteScope) => {
     const args = parseInput(tool.inputSchema, input);
     const observe = reports.observeAction(tool.name, args);
     const { tabId } = args as { tabId?: number };
-    const result = await (tabId === undefined ? run(args) : engine.onPage(tool.name, tabId, () => run(args)));
+    const execute = () => run(args, setNoteScope);
+    const result = await (tabId === undefined ? execute() : engine.onPage(tool.name, tabId, execute));
     observe?.(result);
     return result;
   });
@@ -135,7 +137,7 @@ function noteScope({ name, arguments: args }: CallToolRequest['params']): GiveBa
   if ('spaceId' in shape && typeof args.spaceId === 'number') return { spaceId: args.spaceId };
 }
 
-async function callTool(params: CallToolRequest['params']): Promise<{ reply: CallToolResult; code?: string }> {
+async function callTool(params: CallToolRequest['params'], setNoteScope: SetNoteScope) {
   const definition = definitions.get(params.name);
   if (!definition) return toolError({ code: 'BAD_REQUEST', message: `Tool ${params.name} not found.` });
 
@@ -143,14 +145,15 @@ async function callTool(params: CallToolRequest['params']): Promise<{ reply: Cal
   const state = typeof tabId === 'number' ? engine.knownTab(tabId) : undefined;
   // An action looks for itself, right before its input.
   const looked = state && !looksItself(params.name) ? lookForMore(engine, state).catch(() => undefined) : undefined;
-  const result = await runTool(definition, params);
+  const result = await runTool(definition, params, setNoteScope);
   // A paused or busy page must not hold back the result; the next one looks again.
   if (looked && state?.lastReceipt) await Promise.race([looked, new Promise((resolve) => { setTimeout(resolve, 250).unref(); })]);
   for (const text of state ? await takeLate(engine, state) : []) result.reply.content.push({ type: 'text', text });
   return result;
 }
 
-async function runTool(definition: (typeof tools)[number], params: CallToolRequest['params']): Promise<{ reply: CallToolResult; code?: string }> {
+async function runTool(definition: (typeof tools)[number], params: CallToolRequest['params'],
+  setNoteScope: SetNoteScope): Promise<{ reply: CallToolResult; code?: string }> {
   try {
     const input = params.arguments ?? {};
     const run = handlers.get(params.name);
@@ -158,7 +161,7 @@ async function runTool(definition: (typeof tools)[number], params: CallToolReque
       parseInput(definition.inputSchema, input);
       return toolError({ code: 'INTERNAL', message: 'Not implemented in this build.' });
     }
-    const result = await run(input);
+    const result = await run(input, setNoteScope);
     const notice = broker.updateNotice();
     const extra: CallToolResult['content'] = notice ? [{ type: 'text', text: notice }] : [];
     if (result instanceof Blocks) {
@@ -173,10 +176,11 @@ async function runTool(definition: (typeof tools)[number], params: CallToolReque
 
 server.setRequestHandler(CallToolRequestSchema, async ({ params }, { requestId, signal }) => {
   const started = performance.now();
-  const { reply, code } = await callTool(params);
+  let resolvedScope: GiveBackNoteScope | undefined;
+  const { reply, code } = await callTool(params, (scope) => { resolvedScope = scope; });
   const shape = definitions.get(params.name)?.inputSchema.shape;
   const limit = shape && 'maxChars' in shape ? shape.maxChars.safeParse(params.arguments?.maxChars).data : undefined;
-  const scope = !code && !reply.isError && noteScope(params);
+  const scope = !code && !reply.isError && (resolvedScope ?? noteScope(params));
   if (scope && !signal.aborted) {
     const discard = () => { noteScopes.delete(requestId); };
     signal.addEventListener('abort', discard, { once: true });

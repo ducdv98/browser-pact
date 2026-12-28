@@ -2,13 +2,14 @@ import type { z } from 'zod';
 import { maskCredentials } from '../shared/credential-mask.ts';
 import { isLocalUrl, LOCAL_URL_MESSAGE } from '../shared/local-url.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
-import type { AgentEvent, JsonObject, Operation, OperationArgs, SpaceSummary } from '../shared/protocol.ts';
+import type { AgentEvent, GiveBackNoteScope, JsonObject, Operation, OperationArgs, SpaceSummary } from '../shared/protocol.ts';
 import type { BrokerClient } from './broker-client.ts';
 import { readEvaluationFile } from './evaluation-file.ts';
 import { tools } from './tool-schemas.ts';
 
 type Register = <Schema extends z.ZodType>(
-  tool: { name: string; inputSchema: Schema }, run: (args: z.output<Schema>) => Promise<unknown>,
+  tool: { name: string; inputSchema: Schema },
+  run: (args: z.output<Schema>, setNoteScope?: (scope: GiveBackNoteScope) => void) => Promise<unknown>,
 ) => void;
 
 function definition<Name extends (typeof tools)[number]['name']>(name: Name) {
@@ -86,7 +87,7 @@ export function registerPhaseOne(handle: Register, broker: BrokerClient, onTab: 
   handle(definition('space_status'), request('space.setStatus'));
   handle(definition('space_mark_error'), request('space.markError'));
 
-  handle(definition('browser_tabs'), async ({ action, spaceId, tabId, url }) => {
+  handle(definition('browser_tabs'), async ({ action, spaceId, tabId, url }, setNoteScope) => {
     if (action === 'list' || action === 'new') {
       if (spaceId === undefined) badRequest(`spaceId is required for action ${action}.`);
       if (action === 'list') return broker.request('tabs.list', { spaceId });
@@ -96,7 +97,12 @@ export function registerPhaseOne(handle: Register, broker: BrokerClient, onTab: 
       return tab;
     }
     if (tabId === undefined) badRequest(`tabId is required for action ${action}.`);
-    const operation = { close: 'tabs.close', select: 'tabs.activate', adopt: 'tabs.adopt' } as const;
+    if (action === 'close') {
+      const { spaceId, ...result } = await broker.request<{ closed: boolean; spaceId: number }>('tabs.close', { tabId });
+      if (spaceId !== undefined) setNoteScope?.({ spaceId });
+      return result;
+    }
+    const operation = { select: 'tabs.activate', adopt: 'tabs.adopt' } as const;
     return broker.request(operation[action], { tabId });
   });
 

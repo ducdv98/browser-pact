@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { GiveBackNotes } from '../../extension/src/background/give-back-notes.ts';
 import type { Agent, Space } from '../../extension/src/background/spaces.ts';
 import { text } from '../../mcp/blocks.ts';
+import type { BrokerClient } from '../../mcp/broker-client.ts';
+import { Engine } from '../../mcp/engine.ts';
 import { GiveBackNoteReplies } from '../../mcp/give-back-note.ts';
 
 const scope = { spaceId: 1 };
@@ -70,6 +73,26 @@ test('acknowledging an authorized batch leaves any later Give-back note unread',
   assert.equal(notes.hasUnread(1), true);
 });
 
+test('a note queued between lookup and authorization stays unread while the looked-up batch is delivered', async (t) => {
+  sessionStorage(t);
+  const notes = new GiveBackNotes();
+  const space = liveSpace(1, 2, 3);
+  const agent: Agent = { t: 'agent', agentKey: 'owner', agentName: 'Owner', connected: true };
+  notes.edit(space, note.text);
+  notes.sendDraft(1);
+  const replies = new GiveBackNoteReplies('', async () => ({ spaceId: 1, notes: await notes.peek(1) }),
+    async (spaceId, throughNoteId) => {
+      notes.edit(space, 'Queued during reply preparation');
+      notes.sendDraft(1);
+      return notes.authorize(spaceId, throughNoteId, agent);
+    }, async (spaceId, deliveryId, delivered) => notes.finish(spaceId, deliveryId, agent, delivered));
+
+  const responses: CallToolResult[] = [];
+  await replies.send(scope, page, undefined, new AbortController().signal, async (reply) => { responses.push(reply); });
+  assert.deepEqual(responses, [expected]);
+  assert.deepEqual((await notes.peek(1)).map(({ text }) => text), ['Queued during reply preparation']);
+});
+
 test('one successful result delivers the entire unread batch in order', async () => {
   const second = { id: 'note-2', text: 'A follow-up from the Person' };
   let notes = [note, second];
@@ -86,6 +109,32 @@ test('one successful result delivers the entire unread batch in order', async ()
       _meta: { 'browser-pact/give-back-note': true },
     }],
   }, page]);
+});
+
+test('a ref delivered in a Give-back note stays stale after the browser reconnects', async () => {
+  const broker = new EventEmitter();
+  const engine = new Engine(broker as unknown as BrokerClient);
+  const target = { tabId: 3, frameId: 'frame', loaderId: 'document', backendNodeId: 8 };
+  const pointed = { ...note, pointers: [{ id: 'pointer', target,
+    description: { kind: 'button', label: 'Before disconnect', address: 'https://shop.test/' },
+  }] };
+  const replies = new GiveBackNoteReplies('', async () => ({ spaceId: 1, notes: [pointed] }), authorize,
+    async () => {}, (pointer) => `@${engine.tab(pointer.tabId).refs.allocatePointer(pointer)}`);
+  let deliveredRef: number | undefined;
+  await replies.send(scope, page, undefined, new AbortController().signal, async ({ content: [, block] }) => {
+    assert.equal(block?.type, 'text');
+    deliveredRef = Number(/@(\d+) \(tab 3\)/.exec(block.text)?.[1]);
+    assert.equal(engine.tab(3).refs.get(deliveredRef)?.backendNodeId, 8);
+  });
+  assert.ok(deliveredRef);
+
+  broker.emit('event', { type: 'extension', connected: false });
+  broker.emit('event', { type: 'extension', connected: true });
+  const refs = engine.tab(3).refs;
+  assert.notEqual(refs.allocate(undefined, 9, 'button', 'After reconnect'), deliveredRef);
+  assert.notEqual(refs.allocatePointer({ ...target, backendNodeId: 10 }), deliveredRef);
+  assert.notEqual(engine.tab(4).refs.allocate(undefined, 11, 'button', 'Another tab'), deliveredRef);
+  assert.equal(refs.get(deliveredRef), undefined);
 });
 
 test('a result being prepared drops the unread batch if Assign changes the Owner', async () => {

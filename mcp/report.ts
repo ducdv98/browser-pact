@@ -1,5 +1,5 @@
 import { STATUS_CODES } from 'node:http';
-import { contentType, maskBody, maskCredentials, maskUrl } from '../shared/credential-mask.ts';
+import { contentType, maskBody, maskCredentials, maskHeadersInProse, maskUrl } from '../shared/credential-mask.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 import type { GiveBackNote, ReportGiveBackNote } from '../shared/protocol.ts';
 
@@ -88,10 +88,10 @@ function maskGiveBackText(text: string) {
   const startsWithUrl = /^(?:https?|wss?):\/\//i;
   // The credential masker treats a string beginning with a URL as one address.
   const safe = startsWithUrl.test(text) ? text : masked(text);
-  return safe.replace(/(?:https?|wss?):\/\/[^\s<>"'`]+/gi, (url) => masked(url))
+  return maskHeadersInProse(safe).replace(/(?:https?|wss?):\/\/[^\s<>"'`]+/gi, (url) => masked(url))
     .replace(/^([ \t]*)([^\r\n]+)/gm, (line, indent: string, content: string) => {
       if (startsWithUrl.test(content)) return line;
-      return indent + masked({ headersText: masked(content) }).headersText;
+      return indent + masked(content);
     });
 }
 

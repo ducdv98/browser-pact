@@ -185,10 +185,13 @@ The client times out a request after 60 s by default (per-call override), failin
 | `control` | `space` (SpaceSummary) | A Space's state changed |
 | `space-closed` | `spaceId`, `reason?` | The Space is gone |
 | `tab-closed` | `tabId`, `spaceId`, `code?`, `reason?` | A tab is gone |
+| `tab-removed` | `tabId`, `spaceId`, `reason` | A tab left its Space |
 | `debugger-detached` | `tabId`, `reason` | CDP session ended |
 | `debugger-attached` | `tabId` | A fresh CDP session: the engine must rebuild domain state |
 | `extension` | `connected` | Extension link up or down |
+| `give-back-note-sent` | `spaceId`, `note` (`id`, `text`, `sentAt`, `pointers?`) | Give back or Assign queued a note. The receiving Owner's server uses the event to update a running report |
 | `panel` | `tabId`, `action`: `save-report` or `stop-recording` | The person pressed a side panel button the agent's server carries out |
+| `panel-report-copy` | `tabId`, `requestId` | The Person requested the full report Markdown |
 
 **Operations** (30), served by the extension; the broker rejects any other `op` with `BAD_REQUEST`:
 
@@ -205,11 +208,12 @@ The client times out a request after 60 s by default (per-call override), failin
 | `space.setStatus` | `spaceId`, `text` | `space_status` |
 | `space.markError` | `spaceId`, `message` | `space_mark_error` |
 | `space.giveBackNote` | `spaceId` or `tabId` | Look up the current Owner's unread batch as `{spaceId, notes: [{id, text, pointers?}]}`, or `null` |
-| `space.authorizeGiveBackNotes` | `spaceId`, `throughNoteId` | Check the current Owner, control state and batch just before sending. Returns a short-lived `{id, expiresAt}` or `null` |
-| `space.readGiveBackNote` | `spaceId`, `deliveryId`, `delivered` | Finish the authorized delivery, clearing the batch on a successful MCP write |
+| `space.authorizeGiveBackNotes` | `spaceId`, `throughNoteId` | Check the current Owner and control state just before sending, and authorize the unread prefix through `throughNoteId`. Returns `{id, expiresAt}` with a two-second window, or `null` |
+| `space.readGiveBackNote` | `spaceId`, `deliveryId`, `delivered` | Finish the authorized delivery, clearing the notes through `throughNoteId` on a successful MCP write |
 | `tabs.list` | `spaceId` | `browser_tabs` list |
 | `tabs.create` | `spaceId`, `url?` | `browser_tabs` new |
-| `tabs.close`, `tabs.activate`, `tabs.adopt` | `tabId` | `browser_tabs` |
+| `tabs.close` | `tabId` | `browser_tabs` close. Returns `{closed, spaceId}` so the MCP server can look up notes after the tab is gone |
+| `tabs.activate`, `tabs.adopt` | `tabId` | `browser_tabs` |
 | `tabs.navigate` | `tabId`, `url` | navigation |
 | `downloads.list` | `spaceId` | `browser_downloads` |
 | `cdp` | `tabId`, `method`, `params`, `sessionId?`, `frameId?` (only for `Runtime.evaluate`; the answer has `frameSession`, the session that the frame is in, or null for the page’s own), `deadlineMs?` | every CDP command (`deadlineMs` clamped to 1–300 s) |
@@ -297,7 +301,8 @@ A Space created by an agent starts `AGENT_CONTROL` owned by it. A Space created 
 | `HUMAN_PAUSE` | PAUSED: unchanged; not AGENT: `BAD_REQUEST`; else | `AGENT_PAUSED` |
 | `HUMAN_RESUME` | AGENT: unchanged; not PAUSED: `BAD_REQUEST`; else | `AGENT_CONTROL` |
 | `HUMAN_STOP` | always | `STOPPED`, owner cleared |
-| `HUMAN_ASSIGN` agent B (overview) | always | agent state for B |
+| `HUMAN_ASSIGN` agent B (overview) | USER or STOPPED, B connected | agent state for B |
+|  | AGENT or PAUSED | `BAD_REQUEST` “Take over the Space before assigning it.” |
 
 Only the Person ends a Take over. Give back returns the Space to its Owner. Assign hands control to the selected connected Agent when the Person holds control or the Space is stopped.
 
@@ -428,7 +433,7 @@ Each tool reply has a default budget of 20,000 characters (UTF-16 code units) ac
 
 When a reply exceeds the budget, the Agent gets the beginning of its text and a notice with the omitted character count. The preview ends at a line break unless that loses more than half the available space. A receipt preceding a long snapshot stays whole if it fits in the available budget. When the captures folder is writable and the path fits in the notice, the server saves the ordinary text blocks with the same credential masking as the reply, indents JSON in the saved file and includes the path in the notice. These files have mode 0600 and are named `reply-<time>-<random>` in `~/.browser-pact/captures` (under `BROWSER_PACT_HOME` when set). The server deletes reply files older than 7 days from a real captures folder at startup or on the next save. Screenshots and traces are kept.
 
-Each Give-back note has its own text block with `"browser-pact/give-back-note": true` in `_meta`. The server reserves room for the complete batch and keeps the Person's text in the reply when the ordinary result goes to a file. A small `maxChars` can be exceeded to fit the batch and truncation notice.
+Each Give-back note has its own text block with `"browser-pact/give-back-note": true` in `_meta`. The complete unread batch stays inline even when it exceeds the default 20,000-character reply limit or the requested `maxChars`. The ordinary result may go to a file, with its truncation notice still inline.
 
 In the parameter tables, an untyped parameter is a string unless a common type applies. A parameter is optional when marked with `?` or given a default. String length limits count Unicode code points. Conditions depending on another parameter or on browser state are checked when the tool runs.
 
@@ -926,11 +931,11 @@ While the Person holds control, including in a Space with no Owner, Controls sho
 
 The service worker stores drafts and unread notes in `chrome.storage.session`, tied to the live Space's ID, creation time and window. Worker recovery keeps records for the live Spaces it reconciles. Stop and Space closure erase them. A browser restart clears session storage, so a Saved Space starts with an empty draft and queue even when it reuses its ID. The worker accepts `give-back-draft`, `give-back-pick`, `give-back-cancel-pick` and `give-back-remove-pointer` on the trusted, top-level side panel port and returns the draft and pointer descriptions in the panel's state. Page scripts and content scripts have no access to either the draft messages or session storage. The overlay accepts a pick command from the worker and reports trusted input over its extension port.
 
-A stored pointer keeps the tab, document and backend node identity alongside a structured description with `kind`, `label` and `address`. The description masks credentials in the label and address and excludes field values, including passwords and editable text. The receiving MCP server registers each ref for the indicated tab. `browser_click` resolves it against the original document and node. If the node disappears or the document changes, the description remains in the note.
+A stored pointer keeps the tab, document and backend node identity alongside a structured description with `kind`, `label` and `address`. The description masks credentials in the label and address and excludes field values, including passwords, editable text and text from custom fields. The receiving MCP server registers each ref for the indicated tab. `browser_click` resolves it against the original document and node. If the node disappears, the document changes or the server drops its tab state, the description remains in the note. The server allocates ref numbers for the lifetime of the MCP process, so a stale ref cannot point at another element.
 
-Unread notes survive Release and Owner disconnect. The next Owner receives the full batch, oldest first, with a successful result for that Space once the Agent has control. This can be the `space_claim` result, the `space_wait_for_control` result or the next successful call. The side panel shows an unread status even while the Space has no Owner, clearing it when the last unread note is delivered or discarded.
+Unread notes survive Release and Owner disconnect. The next Owner receives the full batch, oldest first, with a successful result for that Space once the Agent has control. This includes `space_claim`, `space_wait_for_control`, `browser_tabs` close when the Space stays open, and `browser_record` status when it resolves its tab itself. The side panel shows **Unread Give-back note** even while the Space has no Owner, clearing it when the last unread note is delivered or discarded.
 
-The server looks up the batch at the outer reply boundary and rechecks authorization after formatting. Once authorized, the short delivery window lets a final write settle before ownership transfers. Acknowledgement after a successful write clears only the delivered notes, so notes queued during the write remain unread. A failed or cancelled call leaves the batch unread, and a `browser_run` inner call cannot take it. The MCP and Broker logs contain no note text.
+The server looks up the batch at the outer reply boundary and rechecks authorization after formatting. Ownership transfers wait up to two seconds for the authorized final write. Acknowledgement after a successful write clears only the notes in the batch that was looked up. Newer notes stay unread. A call that fails or is cancelled before the final write leaves the batch unread. If the final write stays blocked longer than the two-second window, or the call is cancelled after the write has started, a note can be repeated or lost. A `browser_run` inner call leaves the batch for the outer reply. The MCP and Broker logs omit note text.
 
 ## Security
 

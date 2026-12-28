@@ -49,6 +49,9 @@ async function interactivePanel(harness: Harness, tab: PanelTab) {
   await harness.person.extension.evaluate(`chrome.tabs.update(${tab.tabId}, { active: true })`);
   await waitFor(() => panel.evaluate(`Boolean(document.querySelector('${hook('panel-controls')}'))`),
     Boolean, 'The panel should follow the active Space tab');
+  // The address arrives after the first render and pushes the buttons down.
+  await waitFor(() => panel.evaluate(`document.querySelector('#tab-address')?.checkVisibility()`),
+    Boolean, 'The panel should show the address of the tab');
   return panel;
 }
 
@@ -63,6 +66,15 @@ async function focusDraft(panel: Awaited<ReturnType<typeof interactivePanel>>) {
   await waitFor(() => panel.evaluate(`Boolean(document.querySelector('${draft}')?.checkVisibility())`),
     Boolean, 'Show the Give-back note draft');
   await panel.evaluate(`document.querySelector('${draft}').focus()`);
+}
+
+async function queueNote(panel: Awaited<ReturnType<typeof interactivePanel>>, tab: G4Page, note: string) {
+  await dockOn(tab.page).click('Take over');
+  await waitFor(tab.readSpace, (space) => space?.control === 'USER_CONTROL', 'The Person takes over');
+  await focusDraft(panel);
+  await panel.command('Input.insertText', { text: note });
+  await clickAt(panel, hook('panel-give-back'));
+  await waitFor(tab.readSpace, (space) => space?.control === 'AGENT_CONTROL', 'Give back with a note');
 }
 
 test('the Repro preview, copy and saved bundle include only Give-back notes sent during the report', { timeout: 60_000 }, async () => {
@@ -152,6 +164,7 @@ test('a claim after Release or disconnect gets all unread notes in order and cle
     const first = 'Start with the unpaid order.';
     const second = 'The order number is 142.';
     await writeAndGiveBack(first);
+    assert.equal(await textAt(panel, hook('give-back-unread')), 'Unread Give-back note');
     await writeAndGiveBack(second);
 
     toolResult(await harness.callTool(0, 'space_release', { spaceId: tab.spaceId }));
@@ -228,6 +241,71 @@ test('Assign sends the draft and unread notes only to the new Owner, with the ea
     assert.deepEqual(content(reassigned).slice(1), [giveBackNote('The Space was unowned when I wrote this.')]);
     const current = toolResult<{ markdown: string }>(await harness.callTool(1, 'browser_report', { ...reportArgs, action: 'get' }));
     assert.match(current.markdown, /Give-back notes from the Person[\s\S]*The Space was unowned when I wrote this\./);
+  });
+});
+
+test('tab close delivers the unread note for the Space that stays open', { timeout: 60_000 }, async () => {
+  await withHarness({}, async (harness) => {
+    const tab = await openG4Page(harness, 'Close with a note', `${harness.urls.main}/small-viewport.html`);
+    const { tabId } = toolResult<{ tabId: number }>(await harness.callTool(0, 'browser_tabs', {
+      action: 'new', spaceId: tab.spaceId, url: `${harness.urls.main}/small-viewport.html`,
+    }));
+    await harness.person.extension.evaluate(`chrome.tabs.update(${tab.tabId}, { active: true })`);
+    const panel = await interactivePanel(harness, tab);
+    const note = 'Keep the original tab open.';
+    await queueNote(panel, tab, note);
+
+    const closed = await harness.callToolReply(0, 'browser_tabs', { action: 'close', tabId });
+    assert.deepEqual(JSON.parse(textBlock(closed)), { closed: true });
+    assert.deepEqual(content(closed).slice(1), [giveBackNote(note)]);
+    const remaining = await tab.readSpace();
+    assert.ok(remaining);
+    assert.ok(remaining.tabs.some((item) => item.tabId === tab.tabId));
+    assert.ok(!remaining.tabs.some((item) => item.tabId === tabId));
+    assert.equal(content(await tab.reply('evaluate', { expression: '42' })).length, 1);
+  });
+});
+
+test('record status delivers the unread note when it resolves the tab', { timeout: 60_000 }, async () => {
+  await withHarness({}, async (harness) => {
+    const tab = await openG4Page(harness, 'Recording status with a note', `${harness.urls.main}/small-viewport.html`);
+    const panel = await interactivePanel(harness, tab);
+    const note = 'Check the recording status.';
+    await queueNote(panel, tab, note);
+
+    const status = await harness.callToolReply(0, 'browser_record', { action: 'status' });
+    assert.equal(JSON.parse(textBlock(status)).active, false);
+    assert.deepEqual(content(status).slice(1), [giveBackNote(note)]);
+    assert.equal(content(await tab.reply('evaluate', { expression: '42' })).length, 1);
+  });
+});
+
+test('Assign restarts a stopped Space without delivering any earlier note', { timeout: 60_000 }, async () => {
+  await withHarness({ agents: 2 }, async (harness) => {
+    const tab = await openG4Page(harness, 'Assign after Stop', `${harness.urls.main}/small-viewport.html`);
+    const panel = await interactivePanel(harness, tab);
+    const overview = await openOverview(harness);
+    const { you } = toolResult<{ you: string }>(await harness.callTool(1, 'spaces_list'));
+    const unread = () => panel.evaluate<boolean>(`Boolean(document.querySelector('${hook('give-back-unread')}')?.checkVisibility())`);
+    await queueNote(panel, tab, 'An unread note from before Stop.');
+    await waitFor(unread, Boolean, 'Show the queued Give-back note');
+    await clickAt(panel, hook('panel-take-over'));
+    await focusDraft(panel);
+    await panel.command('Input.insertText', { text: 'A draft from before Stop.' });
+    await clickAt(panel, hook('panel-stop'));
+    await waitFor(tab.readSpace, (space) => space?.control === 'STOPPED', 'Stop the Space');
+    await waitFor(unread, (visible) => !visible, 'Clear the unread status on Stop');
+
+    await clickAt(overview, `${hook('space-card')}[data-space-id="${tab.spaceId}"] ${hook('space-menu')}`);
+    await clickAt(overview, hook('space-assign'));
+    await clickAt(overview, `${hook('agent-option')}[data-agent-key="${you}"]`);
+    await waitFor(tab.readSpace, (space) => space?.owner === you && space.control === 'AGENT_CONTROL', 'Assign the stopped Space');
+    const ready = await harness.callToolReply(1, 'space_wait_for_control', { spaceId: tab.spaceId, timeoutMs: 500 });
+    assert.equal(JSON.parse(textBlock(ready)).inControl, true);
+    assert.equal(content(ready).length, 1);
+    const reply = await harness.callToolReply(1, 'browser_evaluate', { tabId: tab.tabId, expression: '42' });
+    assert.equal(textBlock(reply), '42');
+    assert.equal(content(reply).length, 1);
   });
 });
 

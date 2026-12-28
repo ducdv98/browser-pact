@@ -160,6 +160,20 @@ test('only the Person can supply Give-back notes and their text and pointers sta
   assert.deepEqual(report.giveBackNotes.map(({ author }) => author), ['Person']);
 });
 
+test('a Give-back note masks every line of a folded Authorization header in the report', async () => {
+  const { handle, noteSent } = fixture();
+  await handle({ action: 'start', title: 'Checkout' });
+  noteSent(5, {
+    id: 'folded', sentAt: performance.timeOrigin + performance.now(),
+    text: 'https://shop.test/?token=address-secret\r\nAuthorization: Bearer first-secret\r\n\tcontinued-secret\r\n'
+      + 'Example:\r\n  Details: {"password":"details-secret"}\r\n    Proxy-Authorization: Basic second-secret\r\n'
+      + '      indented-secret\r\nThe cart was empty.',
+  });
+  const { markdown, report } = await handle({ action: 'get' }) as ReturnType<ReturnType<typeof createReport>['render']>;
+  assert.doesNotMatch(markdown + JSON.stringify(report), /-secret/);
+  assert.match(report.giveBackNotes[0].text, /The cart was empty\./);
+});
+
 test('a request body that Chrome gives as base64 is left out of the report', async () => {
   const { handle, cdp } = fixture();
   await handle({ action: 'start', title: 'Save address' });

@@ -52,9 +52,9 @@ Read the diagram top down for an agent command and bottom up for an action by th
 | Broker ↔ extension | Chrome native messaging (stdin/stdout) | 32-bit length-prefixed JSON | `req` with agentKey stamped, `agent` connect/disconnect with proof, `ping`/`pong`, `ready`, `features`, `quiet`/`quietDone`, `update`, `idle?`/`idle`, `prepare`/`prepared`, `unreserve`, `reload`/`reloadDeclined` |
 | Service worker ↔ content script | `chrome.tabs.sendMessage` | Acknowledged messages | Control state, cursor moves, permits, input-seen queries |
 
-The 26 broker operations: `hello`, `capabilities`, `spaces.list/create/close/switch/rename`, `space.claim/release/handoff/resume/setStatus/markError`, `tabs.list/create/close/activate/navigate/adopt`, `downloads.list`, `cdp`, `input.batch`, `screenshot`, `record.state`, `panel.report`, `run.cancel`.
+The 30 broker operations are `hello`, `capabilities`, `spaces.list/create/close/switch/rename`, `space.claim/release/handoff/resume/setStatus/markError`, `space.giveBackNote`, `space.authorizeGiveBackNotes`, `space.readGiveBackNote`, `tabs.list/create/close/activate/navigate/adopt`, `downloads.list`, `cdp`, `input.batch`, `screenshot`, `record.state`, `panel.report`, `panel.report-copy`, and `run.cancel`.
 
-Agent events: `cdp`, `control`, `space-closed`, `tab-closed`, `debugger-detached`, `debugger-attached` (engine rebuilds domain state), `extension`, `panel`.
+Agent events are `cdp`, `control`, `space-closed`, `tab-closed`, `tab-removed`, `debugger-detached`, `debugger-attached` (engine rebuilds domain state), `extension`, `give-back-note-sent`, `panel`, and `panel-report-copy`.
 
 ### Flow 1: an agent click
 

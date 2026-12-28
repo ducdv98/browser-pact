@@ -17,6 +17,9 @@ async function setup(harness: Harness, url: string) {
   await harness.person.extension.evaluate(`chrome.tabs.update(${tab.tabId}, { active: true })`);
   await waitFor(() => panel.evaluate(`document.querySelector('${hook('panel-take-over')}')?.checkVisibility()`),
     Boolean, 'Show Take over in the side panel');
+  // The address arrives after the first render and pushes the buttons down.
+  await waitFor(() => panel.evaluate(`document.querySelector('#tab-address')?.checkVisibility()`),
+    Boolean, 'Show the address of the tab in the side panel');
   await clickAt(panel, hook('panel-take-over'));
   await waitFor(tab.readSpace, (space) => space?.control === 'USER_CONTROL', 'The Person takes over');
   return { ...tab, panel };
@@ -133,6 +136,45 @@ test('picks in nested frames and retains field descriptions after removal', asyn
     const [snapshot] = content(await tab.reply('snapshot', { root: confirm }));
     assert.ok(snapshot?.type === 'text');
     assert.match(snapshot.text, /button "Confirm"/);
+  });
+});
+
+test('pointer labels keep names and omit text held by native and custom fields', async () => {
+  await withHarness({}, async (harness) => {
+    const tab = await setup(harness, `${harness.urls.main}/small-viewport.html`);
+    const { panel, page } = tab;
+    await page.evaluate(`{
+      document.body.innerHTML = \`<main style="position:fixed;left:40px;top:70px">
+        <div id="textbox" role="textbox">textbox-value</div>
+        <div id="searchbox" role="searchbox" aria-label="Search orders">searchbox-value</div>
+        <div contenteditable><span id="editable" role="group">editable-value</span></div>
+        <div style="position:absolute;left:500px" role="slider"><span id="slider-value">slider-value</span></div>
+        <button id="slider-name" aria-labelledby="slider-value">Adjust quantity</button><br>
+        <button id="summary" aria-labelledby="label spin combo list native output custom">Details</button>
+        <span id="label">Order details</span>
+        <div id="spin" role="spinbutton">spin-value</div>
+        <div id="combo" role="combobox">combo-value</div>
+        <div id="list" role="listbox"><div role="option">list-value</div></div>
+        <textarea id="native">native-value</textarea>
+        <output id="output">output-value</output>
+        <div id="custom" aria-valuetext="value">custom-value</div>
+      </main>\`;
+    }`);
+    for (const [index, id] of ['textbox', 'searchbox', 'editable', 'slider-name', 'summary'].entries()) {
+      await clickAt(panel, button);
+      await picking(panel, true);
+      await clickAt(page, `#${id}`);
+      await pointerCount(panel, index + 1);
+    }
+    await clickAt(panel, hook('panel-give-back'));
+    await waitFor(tab.readSpace, (space) => space?.control === 'AGENT_CONTROL', 'Give back');
+    const [, note] = content(await tab.reply('evaluate', { expression: '42' }));
+    assert.ok(note?.type === 'text');
+    assert.doesNotMatch(note.text, /-value/);
+    assert.match(note.text, /textbox at /);
+    assert.match(note.text, /searchbox "Search orders"/);
+    assert.match(note.text, /button "Adjust quantity"/);
+    assert.match(note.text, /button "Order details"/);
   });
 });
 
