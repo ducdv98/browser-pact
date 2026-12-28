@@ -93,7 +93,10 @@ const looksItself = (name: string) => actionTools.has(name) || name === 'browser
 
 const noteReplies = new GiveBackNoteReplies(broker.home,
   (scope, signal) => broker.request('space.giveBackNote', scope, 1_000, signal),
-  (spaceId, noteId) => broker.request('space.readGiveBackNote', { spaceId, noteId }, 1_000));
+  (spaceId, throughNoteId, signal) =>
+    broker.request('space.authorizeGiveBackNotes', { spaceId, throughNoteId }, 1_000, signal),
+  (spaceId, deliveryId, delivered) =>
+    broker.request('space.readGiveBackNote', { spaceId, deliveryId, delivered }, 1_000));
 const noteScopes = new Map<RequestId, {
   scope: GiveBackNoteScope;
   limit?: number;

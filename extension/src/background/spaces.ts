@@ -9,6 +9,7 @@ import { interruptible, SpaceQueue } from './space-queue.ts';
 import { expireDormant, restoreSavedTabs } from './dormant.ts';
 import type { SavedSpace, SavedTab } from './checkpoint-model.ts';
 import { focusClient } from './focus-client.ts';
+import type { GiveBackNotes } from './give-back-notes.ts';
 
 export type Agent = Extract<BrokerToExtension, { t: 'agent' }>;
 type AgentControl = Extract<ControlEvent, { agent: string }>;
@@ -105,7 +106,7 @@ interface SpaceEffects {
   detach: (tabId: number, reason: ProtocolFailure) => Promise<void>;
   changed: () => void;
   activityChanged?: () => void;
-  sendGiveBackNote?: (spaceId: number) => void;
+  giveBackNotes?: Pick<GiveBackNotes, 'sendDraft' | 'discard' | 'settling'>;
   overlayChanged: (tabId: number) => void;
 }
 
@@ -332,7 +333,11 @@ export class SpaceRegistry {
       throw failure('NOT_OWNER', 'Only the original Agent can reclaim this Space.');
     }
     const space = saved ? await this.restoreSaved(id, false) : this.getSpace(id, agent);
-    return space.queue.executor.exclusive(() => this.apply(space, { type: 'AGENT_CLAIM', agent: agent.agentKey }, agent));
+    return space.queue.executor.exclusive(async () => {
+      const delivery = this.effects.giveBackNotes?.settling(id);
+      if (delivery) await delivery;
+      return this.apply(space, { type: 'AGENT_CLAIM', agent: agent.agentKey }, agent);
+    });
   }
 
   async assign(id: number, agentKey: string) {
@@ -341,15 +346,19 @@ export class SpaceRegistry {
     const agent = this.requireAgent(agentKey);
     const reclaim = assignReclaim(this.spaces.get(id)?.reclaim ?? this.dormant.get(id)?.reclaim, agent);
     const space = this.dormant.has(id) ? await this.restoreSaved(id, true) : this.getSpace(id, agent);
-    return space.queue.executor.exclusive(() => {
+    return space.queue.executor.exclusive(async () => {
+      const delivery = this.effects.giveBackNotes?.settling(id);
+      if (delivery) await delivery;
       if (space.closed) throw space.closed;
       if (this.agents.get(agentKey) !== agent) throw failure('UNAUTHORIZED', 'This Agent is disconnected.');
+      if (shieldActive(space.summary)) throw failure('BAD_REQUEST', 'Take over the Space before assigning it.');
       const previousOwner = this.owner(space);
       const next = transition(space.summary, { type: 'HUMAN_ASSIGN', agent: agentKey });
       space.reclaim = reclaim;
       space.recovered = false;
       space.ownerProof = reclaim.proof;
       const replacing = previousOwner !== undefined && previousOwner !== agent;
+      this.effects.giveBackNotes?.sendDraft(id);
       return this.commitControl(space, next, previousOwner, agent.agentName, previousOwner?.agentKey ?? agentKey, replacing);
     });
   }
@@ -627,7 +636,8 @@ export class SpaceRegistry {
     const { summary } = space;
     const next = transition(summary, event);
     if (next === summary) return;
-    if (event.type === 'HUMAN_GIVE_BACK') this.effects.sendGiveBackNote?.(summary.spaceId);
+    if (event.type === 'HUMAN_GIVE_BACK') this.effects.giveBackNotes?.sendDraft(summary.spaceId);
+    if (event.type === 'HUMAN_STOP') this.effects.giveBackNotes?.discard(summary.spaceId);
     focusClient.personStays(space.windowId);
     if (event.type === 'HUMAN_STOP' || event.type === 'HUMAN_TAKEOVER' || event.type === 'HUMAN_PAUSE') {
       space.reclaim = undefined;
@@ -754,6 +764,7 @@ export class SpaceRegistry {
     if (space.closed) return;
     const reason = failure('SPACE_CLOSED', `The Space was closed by ${by}.`);
     space.closed = reason;
+    this.effects.giveBackNotes?.discard(space.summary.spaceId);
     space.commands.abort(reason);
     this.closedSpaces.set(space.summary.spaceId, { error: reason, owner: this.owner(space) });
     this.emit(space, { type: 'space-closed', spaceId: space.summary.spaceId, reason: reason.message });

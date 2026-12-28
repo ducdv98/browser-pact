@@ -127,7 +127,8 @@ export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknow
             address: tab.local ? '' : hostAndPath(tab.info.url),
             status: dockView(tab.space.summary).line1,
             actions,
-            giveBackDraft: actions.includes('give-back') ? notes.draft(tab.space.summary.spaceId) : undefined,
+            giveBackDraft: tab.space.summary.control === 'USER_CONTROL' ? notes.draft(tab.space.summary.spaceId) : undefined,
+            giveBackUnread: notes.hasUnread(tab.space.summary.spaceId),
             ...evidence.get(tab)?.data,
           } : null,
           traffic: traffic?.snapshot(detailId),
@@ -148,8 +149,8 @@ export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknow
       if (request?.type === 'give-back-draft') {
         const tab = watchedTab;
         if (tab && tab.tabId === request.tabId && !tab.lifetime.signal.aborted &&
-            availableActions(tab).includes('give-back') && typeof request.text === 'string') {
-          notes.edit(tab.space.summary.spaceId, request.text.slice(0, MAX_GIVE_BACK_NOTE_CHARS).toWellFormed());
+            tab.space.summary.control === 'USER_CONTROL' && typeof request.text === 'string') {
+          notes.edit(tab.space, request.text.slice(0, MAX_GIVE_BACK_NOTE_CHARS).toWellFormed());
           for (const update of panels) update();
         }
         return;

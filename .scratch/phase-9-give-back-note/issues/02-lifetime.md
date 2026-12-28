@@ -1,6 +1,6 @@
 # Keep, hand over and discard unread notes
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 01
 
 ## What

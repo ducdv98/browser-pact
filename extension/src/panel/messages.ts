@@ -43,6 +43,7 @@ export type PanelState = {
   status: string;
   actions: PanelControl[];
   giveBackDraft?: string;
+  giveBackUnread: boolean;
   report?: PanelReport;
   recording?: PanelRecording | null;
 };

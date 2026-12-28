@@ -1,8 +1,6 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { GiveBackNote, GiveBackNoteScope } from '../shared/protocol.ts';
+import type { GiveBackNoteBatch, GiveBackNoteDelivery, GiveBackNoteScope } from '../shared/protocol.ts';
 import { limitReply } from './reply-limit.ts';
-
-type Delivery = { spaceId: number; note: GiveBackNote };
 
 /** A single Agent serializes delivery at the reply boundary, independently of its tool execution. */
 export class GiveBackNoteReplies {
@@ -10,15 +8,18 @@ export class GiveBackNoteReplies {
   // Keep receipts whose acknowledgement was interrupted, for example by worker recovery.
   private readonly sent = new Set<string>();
   private readonly home: string;
-  private readonly peek: (scope: GiveBackNoteScope, signal: AbortSignal) => Promise<Delivery | null>;
-  private readonly markRead: (spaceId: number, noteId: string) => Promise<unknown>;
+  private readonly peek: (scope: GiveBackNoteScope, signal: AbortSignal) => Promise<GiveBackNoteBatch | null>;
+  private readonly authorize: (spaceId: number, throughNoteId: string, signal: AbortSignal) => Promise<GiveBackNoteDelivery | null>;
+  private readonly finish: (spaceId: number, deliveryId: string, delivered: boolean) => Promise<unknown>;
 
   constructor(
-    home: string, peek: GiveBackNoteReplies['peek'], markRead: GiveBackNoteReplies['markRead'],
+    home: string, peek: GiveBackNoteReplies['peek'], authorize: GiveBackNoteReplies['authorize'],
+    finish: GiveBackNoteReplies['finish'],
   ) {
     this.home = home;
     this.peek = peek;
-    this.markRead = markRead;
+    this.authorize = authorize;
+    this.finish = finish;
   }
 
   send(
@@ -27,23 +28,37 @@ export class GiveBackNoteReplies {
   ) {
     const done = this.sending.then(async () => {
       if (signal.aborted) return;
-      const delivery = await this.peek(scope, signal).catch(() => null);
+      const batch = await this.peek(scope, signal).catch(() => null);
       if (signal.aborted) return;
-      const note = delivery?.note;
-      const inline = note && !this.sent.has(note.id) ? [{
+      const notes = batch?.notes ?? [];
+      const inline = notes.filter(({ id }) => !this.sent.has(id)).map((note) => ({
         type: 'text' as const,
         text: `Give-back note from the Person:\n${note.text}`,
         _meta: { 'browser-pact/give-back-note': true },
-      }] : [];
+      }));
       const limited = await limitReply(reply, this.home, limit, inline);
       if (signal.aborted) return;
-      await send(limited);
-      if (delivery) {
-        this.sent.add(delivery.note.id);
+      const last = notes.at(-1);
+      if (!batch || !last) return send(limited);
+      const sendOrdinary = async () => {
+        if (signal.aborted) return;
+        const ordinary = inline.length ? await limitReply(reply, this.home, limit) : limited;
+        if (!signal.aborted) await send(ordinary);
+      };
+      const delivery = await this.authorize(batch.spaceId, last.id, signal).catch(() => null);
+      if (!delivery) return sendOrdinary();
+      let delivered = false;
+      try {
+        if (signal.aborted) return;
+        if (Date.now() >= delivery.expiresAt) return await sendOrdinary();
+        await send(limited);
+        delivered = true;
+        for (const { id } of notes) this.sent.add(id);
+      } finally {
         try {
-          await this.markRead(delivery.spaceId, delivery.note.id);
-          this.sent.delete(delivery.note.id);
-        } catch { /* Retry when this note next comes back from the extension. */ }
+          await this.finish(batch.spaceId, delivery.id, delivered);
+          if (delivered) for (const { id } of notes) this.sent.delete(id);
+        } catch { /* Retry when these notes next come back from the extension. */ }
       }
     });
     this.sending = done.catch(() => undefined);

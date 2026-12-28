@@ -10,6 +10,7 @@ const empty = document.getElementById('empty')!;
 const space = document.getElementById('space')!;
 const name = document.getElementById('space-name')!;
 const address = document.getElementById('tab-address')!;
+const unread = document.getElementById('give-back-unread')!;
 const content = document.createElement('div');
 content.dataset.testid = 'panel-content';
 
@@ -146,6 +147,7 @@ function render(state: PanelState | null, traffic?: PanelTraffic) {
   name.textContent = state?.spaceName ?? '';
   address.textContent = state?.address ?? '';
   address.hidden = !state?.address;
+  unread.hidden = !state?.giveBackUnread;
   status.textContent = state?.status ?? '';
   note.hidden = state?.giveBackDraft === undefined;
   if (changedTab || note.hidden || draft !== document.activeElement) draft.value = state?.giveBackDraft ?? '';

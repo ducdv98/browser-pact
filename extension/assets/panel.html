@@ -13,7 +13,10 @@
     <p id="empty" data-testid="panel-empty" role="status" hidden>No active Space tab.</p>
     <div id="space" hidden>
       <header class="panel-header">
-        <h1 id="space-name"></h1>
+        <div class="panel-title">
+          <h1 id="space-name"></h1>
+          <p id="give-back-unread" data-testid="give-back-unread" role="status" hidden>Unread note</p>
+        </div>
         <p id="tab-address"></p>
         <nav aria-label="Panel views">
           <button type="button" data-testid="panel-repro" aria-pressed="false">Repro</button>

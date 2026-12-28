@@ -67,6 +67,8 @@ export type PanelAction = 'save-report' | 'stop-recording';
 export const MAX_GIVE_BACK_NOTE_CHARS = 2_000;
 export type GiveBackNote = { id: string; text: string };
 export type GiveBackNoteScope = { spaceId: number } | { tabId: number };
+export type GiveBackNoteBatch = { spaceId: number; notes: GiveBackNote[] };
+export type GiveBackNoteDelivery = { id: string; expiresAt: number };
 
 export interface ProtocolError {
   code: ErrorCode;
@@ -181,7 +183,8 @@ export interface OperationArgs {
   'space.setStatus': SpaceIdArgs & { text: string };
   'space.markError': SpaceIdArgs & { message: string };
   'space.giveBackNote': GiveBackNoteScope;
-  'space.readGiveBackNote': SpaceIdArgs & { noteId: string };
+  'space.authorizeGiveBackNotes': SpaceIdArgs & { throughNoteId: string };
+  'space.readGiveBackNote': SpaceIdArgs & { deliveryId: string; delivered: boolean };
   'tabs.list': SpaceIdArgs;
   'tabs.create': SpaceIdArgs & { url?: string; active?: boolean };
   'tabs.close': TabIdArgs;

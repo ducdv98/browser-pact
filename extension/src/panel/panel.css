@@ -43,6 +43,8 @@ h1 { font-size: 1.25rem; letter-spacing: -.02em; }
   box-shadow: inset 0 1px var(--highlight), var(--shadow);
 }
 .panel-header { margin-bottom: .7rem; }
+.panel-title { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; }
+#give-back-unread { font-size: .86rem; font-weight: 650; white-space: nowrap; }
 .data-view { background: var(--solid); }
 
 nav, .actions { display: flex; flex-wrap: wrap; gap: .4rem; }
