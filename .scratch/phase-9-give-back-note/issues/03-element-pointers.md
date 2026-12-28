@@ -1,6 +1,6 @@
 # Point at elements in a note
 
-Status: ready-for-agent
+Status: resolved
 Blocked by: 01
 
 ## What

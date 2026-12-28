@@ -6,6 +6,7 @@ import { PANEL_PAGE, PANEL_PORT } from '../panel/messages.ts';
 import type { PanelControl, PanelRequest, PanelState, PanelUpdate } from '../panel/messages.ts';
 import type { PanelCapture } from './panel-capture.ts';
 import type { GiveBackNotes } from './give-back-notes.ts';
+import type { ElementPicker } from './element-picker.ts';
 import type { Agent, SpaceRegistry, SpaceTab } from './spaces.ts';
 
 const controlEvents = {
@@ -25,7 +26,7 @@ function availableActions({ space: { summary } }: SpaceTab): PanelControl[] {
   }
 }
 
-export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknown>, capture: PanelCapture, notes: GiveBackNotes) {
+export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknown>, capture: PanelCapture, notes: GiveBackNotes, picker: ElementPicker) {
   const panels = new Set<() => void>();
   const evidence = new Map<SpaceTab, { owner: Agent; data: Pick<PanelState, 'report' | 'recording'> }>();
   const copies = new Map<string, { tab: SpaceTab; owner: Agent; send: (chunk: string, done: boolean) => void }>();
@@ -94,6 +95,7 @@ export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknow
 
     function disconnect() {
       panels.delete(refresh);
+      picker.disconnectPanel(port);
       traffic?.close();
       cancelCopy();
     }
@@ -128,6 +130,10 @@ export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknow
             status: dockView(tab.space.summary).line1,
             actions,
             giveBackDraft: actions.includes('give-back') ? notes.draft(tab.space.summary.spaceId) : undefined,
+            ...(actions.includes('give-back') ? {
+              giveBackPointers: notes.pointers(tab.space.summary.spaceId).map(({ id, description }) => ({ id, description })),
+              ...picker.view(tab),
+            } : {}),
             ...evidence.get(tab)?.data,
           } : null,
           traffic: traffic?.snapshot(detailId),
@@ -159,11 +165,24 @@ export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknow
         detailId = request.id;
         refresh();
       }
-      if (request?.type !== 'control' && request?.type !== 'evidence' && request?.type !== 'copy-report') return;
+      if (request?.type !== 'control' && request?.type !== 'evidence' && request?.type !== 'copy-report' &&
+          request?.type !== 'give-back-pick' && request?.type !== 'give-back-cancel-pick' &&
+          request?.type !== 'give-back-remove-pointer') return;
       void activeTab().then((tab) => {
         if (!panels.has(refresh) || !tab || tab.tabId !== request.tabId) return;
         if (request.type === 'control') {
           if (availableActions(tab).includes(request.action)) registry.personControl(tab.space, controlEvents[request.action]);
+          return;
+        }
+        if (request.type === 'give-back-pick' || request.type === 'give-back-cancel-pick' ||
+            request.type === 'give-back-remove-pointer') {
+          if (tab.lifetime.signal.aborted || !availableActions(tab).includes('give-back')) return;
+          if (request.type === 'give-back-pick') picker.toggle(tab, port);
+          else if (request.type === 'give-back-cancel-pick') picker.cancel(tab);
+          else {
+            notes.removePointer(tab.space.summary.spaceId, request.id);
+            changed();
+          }
           return;
         }
         const saved = evidence.get(tab);

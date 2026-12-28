@@ -1,4 +1,4 @@
-import type { PanelAction, PanelRecording, PanelReport } from '../../../shared/protocol.ts';
+import type { ElementPointer, PanelAction, PanelRecording, PanelReport } from '../../../shared/protocol.ts';
 
 export const PANEL_PAGE = 'panel.html';
 export const PANEL_PORT = 'space-panel';
@@ -43,6 +43,9 @@ export type PanelState = {
   status: string;
   actions: PanelControl[];
   giveBackDraft?: string;
+  giveBackPointers?: Pick<ElementPointer, 'id' | 'description'>[];
+  picking?: boolean;
+  pickFeedback?: string;
   report?: PanelReport;
   recording?: PanelRecording | null;
 };
@@ -55,4 +58,7 @@ export type PanelRequest =
   | { type: 'copy-report'; tabId: number; id: number }
   | { type: 'evidence'; tabId: number; action: PanelAction }
   | { type: 'give-back-draft'; tabId: number; text: string }
+  | { type: 'give-back-pick'; tabId: number }
+  | { type: 'give-back-cancel-pick'; tabId: number }
+  | { type: 'give-back-remove-pointer'; tabId: number; id: string }
   | { type: 'control'; tabId: number; action: PanelControl };

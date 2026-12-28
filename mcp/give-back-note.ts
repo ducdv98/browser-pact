@@ -1,5 +1,5 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { GiveBackNote, GiveBackNoteScope } from '../shared/protocol.ts';
+import type { ElementPointerTarget, GiveBackNote, GiveBackNoteScope } from '../shared/protocol.ts';
 import { limitReply } from './reply-limit.ts';
 
 type Delivery = { spaceId: number; note: GiveBackNote };
@@ -12,13 +12,16 @@ export class GiveBackNoteReplies {
   private readonly home: string;
   private readonly peek: (scope: GiveBackNoteScope, signal: AbortSignal) => Promise<Delivery | null>;
   private readonly markRead: (spaceId: number, noteId: string) => Promise<unknown>;
+  private readonly pointerRef?: (target: ElementPointerTarget) => string;
 
   constructor(
     home: string, peek: GiveBackNoteReplies['peek'], markRead: GiveBackNoteReplies['markRead'],
+    pointerRef?: GiveBackNoteReplies['pointerRef'],
   ) {
     this.home = home;
     this.peek = peek;
     this.markRead = markRead;
+    this.pointerRef = pointerRef;
   }
 
   send(
@@ -32,7 +35,7 @@ export class GiveBackNoteReplies {
       const note = delivery?.note;
       const inline = note && !this.sent.has(note.id) ? [{
         type: 'text' as const,
-        text: `Give-back note from the Person:\n${note.text}`,
+        text: this.noteText(note),
         _meta: { 'browser-pact/give-back-note': true },
       }] : [];
       const limited = await limitReply(reply, this.home, limit, inline);
@@ -48,5 +51,15 @@ export class GiveBackNoteReplies {
     });
     this.sending = done.catch(() => undefined);
     return done;
+  }
+
+  private noteText(note: GiveBackNote) {
+    const pointers = note.pointers?.map(({ target, description: { kind, label, address } }) => {
+      const ref = this.pointerRef?.(target);
+      return `- ${ref ? `${ref} (tab ${target.tabId}): ` : ''}${kind}${label ? ` ${JSON.stringify(label)}` : ''} at ${JSON.stringify(address)}`;
+    });
+    if (!pointers?.length) return `Give-back note from the Person:\n${note.text}`;
+    const words = note.text.trim() ? `${note.text}\n\n` : '';
+    return `Give-back note from the Person:\n${words}Element pointers:\n${pointers.join('\n')}`;
   }
 }

@@ -65,7 +65,11 @@ export type PanelReport = {
 export type PanelRecording = { startedAt: number };
 export type PanelAction = 'save-report' | 'stop-recording';
 export const MAX_GIVE_BACK_NOTE_CHARS = 2_000;
-export type GiveBackNote = { id: string; text: string };
+export const MAX_GIVE_BACK_POINTERS = 5;
+export type ElementPointerDescription = { kind: string; label: string; address: string };
+export type ElementPointerTarget = { tabId: number; frameId: string; loaderId: string; backendNodeId: number };
+export type ElementPointer = { id: string; description: ElementPointerDescription; target: ElementPointerTarget };
+export type GiveBackNote = { id: string; text: string; pointers?: ElementPointer[] };
 export type GiveBackNoteScope = { spaceId: number } | { tabId: number };
 
 export interface ProtocolError {

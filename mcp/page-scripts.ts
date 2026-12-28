@@ -163,8 +163,13 @@ export function actionability(this: Element, force: boolean, dropTarget = false)
   const y = rect.top + rect.height / 2;
   // The extension's own overlay is not part of the page.
   let top: Element | null = document.elementsFromPoint(x, y).find((node) => node.localName !== 'browser-pact-overlay') ?? null;
-  for (let depth = 0; top?.shadowRoot && depth < 50; depth += 1) {
-    const inner = top.shadowRoot.elementsFromPoint(x, y).find((node) => node.localName !== 'browser-pact-overlay');
+  const targetRoots = new Map<Element, ShadowRoot>();
+  for (let root = element.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) {
+    targetRoots.set(root.host, root);
+  }
+  for (let depth = 0; top && depth < 50; depth += 1) {
+    const root = top.shadowRoot ?? targetRoots.get(top);
+    const inner = root?.elementsFromPoint(x, y).find((node) => node.localName !== 'browser-pact-overlay');
     if (!inner || inner === top) break;
     top = inner;
   }

@@ -4,6 +4,7 @@ import { PANEL_PORT } from './messages.ts';
 import type { PanelControl, PanelRequest, PanelState, PanelTraffic, PanelUpdate } from './messages.ts';
 import { consoleView } from './console.ts';
 import { networkView } from './network.ts';
+import { pointerDraft } from './pointer-draft.ts';
 import { renderRepro } from './repro.ts';
 
 const empty = document.getElementById('empty')!;
@@ -40,6 +41,7 @@ let selected: PanelTab = 'controls';
 let current: PanelState | null = null;
 let connection: chrome.runtime.Port;
 let recordingTimer: ReturnType<typeof setInterval> | undefined;
+const renderPointers = pointerDraft(controls.querySelector('#give-back-pointers')!, (request) => connection.postMessage(request));
 draft.addEventListener('input', (event) => {
   if (!event.isTrusted || current?.giveBackDraft === undefined) return;
   const request: PanelRequest = { type: 'give-back-draft', tabId: current.tabId, text: draft.value };
@@ -148,6 +150,7 @@ function render(state: PanelState | null, traffic?: PanelTraffic) {
   address.hidden = !state?.address;
   status.textContent = state?.status ?? '';
   note.hidden = state?.giveBackDraft === undefined;
+  renderPointers(state);
   if (changedTab || note.hidden || draft !== document.activeElement) draft.value = state?.giveBackDraft ?? '';
   for (const { action, button } of buttons) button.hidden = !state?.actions.includes(action);
 

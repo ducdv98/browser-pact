@@ -838,12 +838,16 @@ export class Engine {
     if (parsed.kind === 'ref') {
       const entry = state.refs.get(parsed.ref);
       if (!entry) fromTargetError(staleRef(parsed.text));
-      sessionId = entry.sessionId || undefined;
+      if (entry.loaderId !== undefined) {
+        frame = all.find((item) => item.frameId === entry.frameId && item.loaderId === entry.loaderId);
+        if (!frame) fromTargetError(staleRef(parsed.text));
+        sessionId = frame.sessionId;
+      } else sessionId = entry.sessionId || undefined;
       try {
         const node = await this.cdp<any>(tabId, 'DOM.resolveNode', { backendNodeId: entry.backendNodeId, objectGroup: 'bp' }, sessionId);
         objectId = node.object?.objectId;
         const described = await this.cdp<any>(tabId, 'DOM.describeNode', { backendNodeId: entry.backendNodeId }, sessionId);
-        frame = all.find((item) => item.frameId === entry.frameId) ?? all.find((item) => item.frameId === described.node?.frameId)
+        frame ??= all.find((item) => item.frameId === entry.frameId) ?? all.find((item) => item.frameId === described.node?.frameId)
           ?? (sessionId ? all.find((item) => item.sessionId === sessionId && item.sessionRoot) : all[0]);
       } catch {
         fromTargetError(staleRef(parsed.text));
@@ -987,7 +991,7 @@ export class Engine {
       const owner = ownerOf.get(frame.frameId);
       const parentDoc = owner ? { ...owner } : undefined;
       documents.push({
-        sessionId: sessionId ?? '', frameId: frame.frameId,
+        sessionId: sessionId ?? '', frameId: frame.frameId, loaderId: frame.loaderId,
         nodes: ax.nodes ?? [],
         dom,
         ...(parentDoc ? { ownerBackendNodeId: parentDoc.backendNodeId, ownerSessionId: parentDoc.sessionId } : {}),

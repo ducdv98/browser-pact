@@ -1,6 +1,7 @@
 import { checkTypingFocus, describeElement, findFocusedElement } from '../../shared/focus.ts';
 import { CLAIM_KEY } from './overlay-messages.ts';
-import type { AgentPoint, Box, GateRequest, HitResult, Permit, PermitReport } from './overlay-messages.ts';
+import type { AgentPoint, GateRequest, HitResult, Permit, PermitReport } from './overlay-messages.ts';
+import { frameContentBox, transformOf } from './frame-box.ts';
 import { listen } from './kept-listeners.ts';
 import { nextPaint } from './next-paint.ts';
 
@@ -52,34 +53,12 @@ function deepElementAt(x: number, y: number, skip: Element): Element | null {
   const at = (root: DocumentOrShadowRoot) => root.elementsFromPoint(x, y).find((candidate) => candidate !== skip) ?? null;
   let element = at(document);
   for (let depth = 0; element && depth < 50; depth += 1) {
-    const root = element.shadowRoot;
+    const root = element instanceof HTMLElement ? chrome.dom.openOrClosedShadowRoot(element) : element.shadowRoot;
     const inner = root && at(root);
     if (!inner || inner === element) break;
     element = inner;
   }
   return element;
-}
-
-/** The linear part of the 2D transform from an element's own box to the viewport. */
-function transformOf(element: Element) {
-  let matrix = new DOMMatrix();
-  for (let node: Element | null = element; node;) {
-    const style = getComputedStyle(node);
-    if (node === element || (style.display !== 'inline' && style.display !== 'contents')) {
-      const parts = [
-        style.rotate !== 'none' && `rotate(${style.rotate})`,
-        style.scale !== 'none' && `scale(${style.scale.split(' ').slice(0, 2).join()})`,
-        style.transform !== 'none' && style.transform,
-      ].filter(Boolean).join(' ');
-      // A rotation about another axis than z is not supported.
-      try { if (parts) matrix = new DOMMatrix(parts).multiply(matrix); } catch { /* left as it is */ }
-    }
-    // The transform of an ancestor does not reach the top layer.
-    if (node.matches(':modal, :popover-open, :fullscreen')) break;
-    const root: Node = node.getRootNode();
-    node = node.assignedSlot ?? node.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
-  }
-  return matrix;
 }
 
 /** Whether a point of the viewport is on a scrollbar or the border of an element, and not on what is inside. */
@@ -338,30 +317,6 @@ export function createGate(options: {
     return true;
   }
 
-  function content(element: HTMLIFrameElement | HTMLFrameElement): Box {
-    const rect = element.getBoundingClientRect();
-    const style = getComputedStyle(element);
-    const { offsetWidth, offsetHeight } = element;
-    const left = element.clientLeft + parseFloat(style.paddingLeft || '0');
-    const top = element.clientTop + parseFloat(style.paddingTop || '0');
-    const width = element.clientWidth - parseFloat(style.paddingLeft || '0') - parseFloat(style.paddingRight || '0');
-    const height = element.clientHeight - parseFloat(style.paddingTop || '0') - parseFloat(style.paddingBottom || '0');
-    // The middle of the bounding box is the middle of the element, however it is turned.
-    const { a, b, c, d } = transformOf(element);
-    // Whatever else scales the element, such as CSS zoom, shows in the size of the bounding box.
-    const scaleX = rect.width / (Math.abs(a) * offsetWidth + Math.abs(c) * offsetHeight) || 1;
-    const scaleY = rect.height / (Math.abs(b) * offsetWidth + Math.abs(d) * offsetHeight) || 1;
-    const at = (x: number, y: number) => {
-      const dx = x - offsetWidth / 2;
-      const dy = y - offsetHeight / 2;
-      return {
-        x: rect.left + rect.width / 2 + scaleX * (a * dx + c * dy),
-        y: rect.top + rect.height / 2 + scaleY * (b * dx + d * dy),
-      };
-    };
-    return { width, height, quad: [at(left, top), at(left + width, top), at(left + width, top + height), at(left, top + height)] };
-  }
-
   function frameResult(element: HTMLIFrameElement | HTMLFrameElement): HitResult {
     let nonce: string = crypto.randomUUID();
     const sameOrigin = !!element.contentDocument;
@@ -377,7 +332,7 @@ export function createGate(options: {
         nonce += `:${placeOf(frame)}`;
       }
     } catch { /* the frame may be gone */ }
-    return { kind: 'frame', nonce, box: content(element), sameOrigin };
+    return { kind: 'frame', nonce, box: frameContentBox(element), sameOrigin };
   }
 
   function hit(x: number, y: number): HitResult {
