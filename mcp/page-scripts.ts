@@ -343,13 +343,13 @@ export function focusedField(): { password: boolean; value?: string } {
 
 type Fn = (...args: never[]) => unknown;
 
-/** A function declaration string for Runtime.callFunctionOn, with helper functions defined inside it. */
+/** A function declaration string for a remote function call, with helper functions defined inside it. */
 export function declaration(fn: Fn, deps: Record<string, Fn> = {}) {
   const helpers = Object.entries(deps).map(([name, dep]) => `const ${name} = ${dep.toString()};`).join('\n');
   return `function(...args) { ${helpers}\n return (${fn.toString()}).apply(this, args); }`;
 }
 
-/** An expression string that calls `fn` with JSON arguments, for Runtime.evaluate. */
+/** An expression string that calls `fn` with JSON arguments, for evaluation in the page. */
 export function expression(fn: Fn, args: unknown[] = [], deps: Record<string, Fn> = {}) {
   const helpers = Object.entries(deps).map(([name, dep]) => `const ${name} = ${dep.toString()};`).join('\n');
   return `(() => { ${helpers}\n return (${fn.toString()})(${args.map((arg) => JSON.stringify(arg)).join(',')}); })()`;

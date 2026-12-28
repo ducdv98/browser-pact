@@ -1,9 +1,9 @@
 import type { z } from 'zod';
-import { maskCredentials } from '../shared/credential-mask.ts';
 import { isLocalUrl, LOCAL_URL_MESSAGE } from '../shared/local-url.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
-import type { AgentEvent, GiveBackNoteScope, JsonObject, Operation, OperationArgs, SpaceSummary } from '../shared/protocol.ts';
+import type { AgentEvent, GiveBackNoteScope, Operation, OperationArgs, SpaceSummary } from '../shared/protocol.ts';
 import type { BrokerClient } from './broker-client.ts';
+import type { BrowserDriver } from './browser-driver.ts';
 import { readEvaluationFile } from './evaluation-file.ts';
 import { tools } from './tool-schemas.ts';
 
@@ -62,14 +62,14 @@ async function waitForControl(broker: BrokerClient, spaceId: number, timeoutMs: 
   }
 }
 
-export function registerPhaseOne(handle: Register, broker: BrokerClient, onTab: (tabId: number) => Promise<void> | void = () => undefined,
-  onOwnTab: (tabId: number) => void = () => undefined) {
+export function registerPhaseOne(handle: Register, broker: BrokerClient, driver: BrowserDriver) {
   const request = <Op extends Operation>(op: Op) => (args: OperationArgs[Op]) => broker.request(op, args);
 
   handle(definition('spaces_create'), async (args) => {
     rejectLocal(args.url);
     const space = await broker.request<SpaceSummary>('spaces.create', args);
-    await onTab(space.tabs[0].tabId);
+    // Watch the tab from its first moment, including requests before the first tool call.
+    await driver.ensureTab(space.tabs[0].tabId).catch(() => undefined);
     return { ...space, tabId: space.tabs[0].tabId };
   });
   handle(definition('spaces_list'), async () => {
@@ -93,7 +93,7 @@ export function registerPhaseOne(handle: Register, broker: BrokerClient, onTab: 
       if (action === 'list') return broker.request('tabs.list', { spaceId });
       rejectLocal(url);
       const tab = await broker.request<{ tabId: number }>('tabs.create', { spaceId, url });
-      onOwnTab(tab.tabId);
+      driver.ownTabs.add(tab.tabId);
       return tab;
     }
     if (tabId === undefined) badRequest(`tabId is required for action ${action}.`);
@@ -106,35 +106,12 @@ export function registerPhaseOne(handle: Register, broker: BrokerClient, onTab: 
     return broker.request(operation[action], { tabId });
   });
 
-  handle(definition('browser_navigate'), async ({ snapshot, snapshotScope: _snapshotScope, ...args }) => {
-    if ((args.url !== undefined) === (args.reload === true)) badRequest('Pass exactly one of url or reload.');
-    rejectLocal(args.url);
-    if (snapshot) throw new ProtocolFailure({ code: 'UNSUPPORTED', message: 'Navigation snapshots are unavailable in this build.' });
-    return broker.request('tabs.navigate', args, Math.max(60_000, args.timeoutMs + 5_000));
-  });
-
   handle(definition('browser_evaluate'), async ({ tabId, expression, file, frameId, awaitPromise, timeoutMs }) => {
     if ((expression === undefined) === (file === undefined)) badRequest('Pass exactly one of expression or file.');
     if (timeoutMs !== undefined && timeoutMs < 1) badRequest('timeoutMs must be positive.');
     const code = file === undefined ? expression! : await readEvaluationFile(file);
-    const result = await broker.request<{
-      result?: { value?: unknown; unserializableValue?: string };
-      exceptionDetails?: unknown;
-    }>('cdp', {
-      tabId, method: 'Runtime.evaluate', frameId, deadlineMs: timeoutMs, evaluate: true,
-      params: {
-        expression: code, awaitPromise,
-        ...(timeoutMs === undefined ? {} : { timeout: timeoutMs }),
-      },
-    }, Math.max(60_000, (timeoutMs ?? 45_000) + 5_000));
-    return result.exceptionDetails === undefined
-      ? result.result?.value ?? result.result?.unserializableValue ?? null
-      : { exceptionDetails: result.exceptionDetails };
+    return driver.evaluateForTool(tabId, code, { frameId, awaitPromise, deadlineMs: timeoutMs });
   });
 
-  handle(definition('browser_cdp'), async ({ tabId, method, params, sessionId }) => {
-    if (method === 'Page.navigate') rejectLocal(params.url);
-    return maskCredentials(await broker.request('cdp', { tabId, sessionId, method, params: params as JsonObject }));
-  });
-  handle(definition('browser_capabilities'), request('capabilities'));
+  handle(definition('browser_capabilities'), ({ tabId }) => driver.capabilities(tabId));
 }

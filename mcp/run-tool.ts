@@ -3,7 +3,9 @@ import { z } from 'zod';
 import { gate } from '../shared/control.ts';
 import type { SpaceSummary } from '../shared/protocol.ts';
 import { Blocks, json, text } from './blocks.ts';
-import { Engine, fail } from './engine.ts';
+import type { BrokerClient } from './broker-client.ts';
+import { fail } from './browser-driver.ts';
+import type { BrowserDriver } from './browser-driver.ts';
 import { isRunStop, runScript } from './run-sandbox.ts';
 import { DEFAULT_SNAPSHOT_MAX_LINES } from './snapshot.ts';
 import { tools } from './tool-schemas.ts';
@@ -24,7 +26,7 @@ function options(value: unknown) {
   return value;
 }
 
-function scriptCall(engine: Engine, invoke: Invoke, { onStep }: RunToolOptions, tabId: number, op: string, values: unknown[]) {
+function scriptCall(engine: BrowserDriver, invoke: Invoke, { onStep }: RunToolOptions, tabId: number, op: string, values: unknown[]) {
   const [first, second, third] = values;
   const tool = (name: string, args: object) => invoke(`browser_${name}`, { ...args, tabId });
   switch (op) {
@@ -77,8 +79,7 @@ function scriptValue(result: unknown) {
   return JSON.parse(texts[0]); // Action receipts precede their optional snapshot block.
 }
 
-export function createRunHandler(engine: Engine, invoke: Invoke, hooks: RunToolOptions = {}) {
-  const { broker } = engine;
+export function createRunHandler(engine: BrowserDriver, broker: BrokerClient, invoke: Invoke, hooks: RunToolOptions = {}) {
   const listSpaces = (timeoutMs?: number) => broker.request<{ you: string; spaces: SpaceSummary[] }>('spaces.list', {}, timeoutMs);
 
   async function pageSnapshot(tabId: number, spaceId: number, scope: RunInput['snapshotScope']) {

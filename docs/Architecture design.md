@@ -8,7 +8,7 @@ The system has three processes and one extension. The extension’s service work
 
 *Diagram: The extension is the single authority: every agent command passes through it (system components and links*
 
-Read the diagram top down for an agent command and bottom up for an action by the person. The MCP server turns tool calls into CDP commands. The broker only authenticates and forwards. The service worker decides whether a command may run.
+Read the diagram top down for an agent command and bottom up for an action by the person. MCP tools use the browser-driver interface. Its Chrome implementation issues CDP commands. The broker only authenticates and forwards. The service worker decides whether a command may run.
 
 **Why the extension owns CDP**: it works in the everyday Chrome without flags or a debugging port; one process owns tabs, UI and CDP, so ownership checks cannot be bypassed; and nothing listens on the network. The cost: Chrome’s “is debugging this browser” bar, and no `Profiler`, `HeapProfiler`, `Browser.*` or `Target.getTargets`. `browser_trace` covers performance work instead.
 
@@ -20,7 +20,8 @@ Read the diagram top down for an agent command and bottom up for an action by th
 | Component | Files | Responsibility |
 | --- | --- | --- |
 | MCP server | `mcp/server.ts` | Tool registry, zod schemas, instructions, `act()` wrapper (waitForText, requests, modal, snapshot), per-call log, update notice |
-| Engine | `mcp/engine.ts` | Tool calls to CDP: element resolution (`FIND_ELEMENT`), refs, snapshots, settle, waits, input bursts, screenshots, network/console capture, intercept, emulate, trace, debug, frames, uploads, downloads, dialogs; per-Space mutex |
+| Browser driver | `mcp/browser-driver.ts`, `mcp/chrome/driver.ts` | Element resolution, Snapshots and input, screenshots, page events, network and console, interception, emulation, frames, uploads, downloads and dialogs |
+| Chrome-only tools | `mcp/advanced-tools.ts`, `mcp/record-tool.ts` | Raw CDP, tracing, debugging, raw events and recording |
 | Script runner | `mcp/run.ts`, `mcp/run-worker.ts` | `browser_run`: child Node process under the permission model, JSON lines over stdout, hard-stop kill |
 | Reports | `mcp/report.ts` | Report steps, request grouping, notes, Markdown/JSON/PNG export, cURL |
 | Recordings | `mcp/recorder.ts`, `mcp/recording-player.html` | Screencast frames, retention, HTML player export, ffmpeg MP4/GIF via headless Chrome |
@@ -94,7 +95,7 @@ The service worker holds the authoritative state. The engine holds only per-proc
 | Run epoch | `chrome.storage.session` | One browser run | Random value that binds saved Chrome ids to this run |
 | Dock preferences | `chrome.storage.local` via a background handler | Permanent | Position, tucked edge |
 | Executor queue | Service worker, per Space | Until run or rejected | Commands with 45 s deadline, bypass list for Fetch, Debugger, dialog and terminate commands |
-| Refs, frames, network, console, events | Engine, per tab | Until navigation (refs) or reconnect | `@ref` → backendNodeId map, request log with bodies, console ring, CDP event ring with sequence numbers |
+| Refs, frames, network, console, events | Chrome driver, per tab | Until navigation (refs) or reconnect | `@ref` → backendNodeId map, request log with bodies, console ring, CDP event ring with sequence numbers |
 | Emulation and intercept rules | Engine, per tab | Until reset or reconnect | Re-applied when control returns or a new debugger session starts |
 | Reports, recordings | MCP process | Until export or process exit | In memory; frozen on connection loss |
 | Token, update state, settings | Broker on disk | Permanent | `token` (0600), `update.json` (fsync), `settings.json` |
@@ -145,7 +146,7 @@ Create tests first, then build until they pass. A test is never loosened to get 
 | Layer | What | How we use it |
 | --- | --- | --- |
 | Typecheck | `tsc -p tsconfig.json` (TypeScript 7) | Required on every PR |
-| Unit | 67 files, `node --test tests/unit/*.test.ts`, under a minute | Written first from the spec; every PR |
+| Unit | 68 files, `node --test tests/unit/*.test.ts`, under a minute | Written first from the spec; every PR |
 | End to end | 53 files, real Chrome with a temporary profile, the extension loaded, the real broker and MCP server; human input simulated as trusted events | Written first from the spec; run per area locally, full suite in CI |
 | Manual | 7 `*.manual.ts` scripts (demo video, visual, Claude Code session, site), and one for a GNOME Wayland session | Run before releases on macOS; the GNOME one on Linux |
 | Benchmark | `bench/agent.ts`, `bench/run.ts` against the quiz site | Check the bench |

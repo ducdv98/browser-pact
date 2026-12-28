@@ -1,0 +1,5 @@
+# Browser tools use a browser driver
+
+The MCP tools use one browser-driver interface. Chrome implements it with the existing Broker and extension calls. Firefox will implement the same interface over WebDriver BiDi. The operations follow what the tools do, such as navigating a tab, evaluating in a frame, calling a function on an element, taking a Snapshot, and sending input. Each driver owns its remote references and document identity. In Firefox a frame can be a BiDi browsing context, a DOM node can be addressed by its `sharedId`, and a page watcher can run in a named sandbox. Translating Chrome's protocol would make Firefox reproduce Chrome's session routing and identifier lifetimes. [WebDriver BiDi, Script module](https://w3c.github.io/webdriver-bidi/#module-script)
+
+`browser_cdp`, `browser_trace`, `browser_debug`, `browser_events` and `browser_record` use Chrome-specific entry points outside the interface. Chrome still includes session IDs in its `browser_frames` reply for callers of `browser_cdp`.

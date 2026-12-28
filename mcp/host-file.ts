@@ -9,7 +9,7 @@ import { basename, dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { resolveStateFolder } from '../shared/identity.ts';
-import { fail } from './engine.ts';
+import { fail } from './browser-driver.ts';
 import { checkHostPath } from './evaluation-file.ts';
 
 async function optionalFile(path: string) {

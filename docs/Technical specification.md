@@ -117,7 +117,7 @@ Performance work uses `Tracing` instead of `Profiler`. `browser_capabilities` re
 
 | Folder | Contents |
 | --- | --- |
-| `mcp/` | `server.ts` (tool registry), `engine.ts` (automation), `page-watch.ts` (when a page has reacted or settled), `broker-client.ts`, `run.ts` + `run-worker.ts` (scripts), `report.ts`, `recorder.ts` + `recording-player.html`, `path-guard.ts`, `redact.ts`, `snapshot.ts`, `keys.ts`, error helpers |
+| `mcp/` | `server.ts` (tool registry), `browser-driver.ts` (automation interface), `chrome/` (Chrome driver and protocol helpers), `page-watch.ts` (when a page has reacted or settled), `broker-client.ts`, `run-tool.ts`, `run-sandbox.ts` and `run-child.ts` (scripts), `report-tool.ts` and `report.ts`, `record-tool.ts`, `recorder.ts` and `recording-player.html`, `evaluation-file.ts`, `host-file.ts`, `snapshot.ts` |
 | `broker/` | `broker.ts`, `native-io.ts`, `paths.ts`, `browser.ts`, `focus-guard.ts`, `updater.ts`, `update-verify.ts`, `tar.ts`, `layout.ts`, `release.ts`, `prepare.ts`, `recover.mjs`, pinned Sigstore trust root |
 | `shared/` | `protocol.ts` (wire types, error codes), `control.ts` (state machine), `executor.ts` (queue), `focus.ts`, `input-blocked.ts`, `local-url.ts`, `version.ts` |
 | `extension/` | `manifest.json`; `src/background/` (service worker and its modules: debugger, CDP policy, known methods, input permits and deadlines, frame input, panel hub, hand-off notice, recovery); `src/content/` (overlay, effects, frame input); `src/overview/`, `src/panel/` |
@@ -554,9 +554,20 @@ Each tool’s `description` string must say the same things as the Behaviour col
 
 ## Automation engine
 
-The engine (`mcp/engine.ts`) lives in the MCP server. It keeps a state object per tab and talks to the page only through the broker’s `cdp`, `input.batch` and `screenshot` operations. Page-side logic is written as plain JavaScript functions that are stringified and run with `Runtime.evaluate` or `Runtime.callFunctionOn`.
+The MCP server's page tools use `mcp/browser-driver.ts` for browser operations. They work with tab and frame identities, opaque element and document handles, and page observations such as navigation, pending requests and dialogs. Page-side logic is written as JavaScript functions that the driver evaluates in the requested frame or sandbox. Space management still goes through the Broker.
 
-### Per-tab state
+`mcp/chrome/driver.ts` implements the interface through the Broker and extension. It keeps per-tab state and owns Chrome's session routing, element references, input batches, and protocol event handling. The Chrome driver supplies the legacy session IDs in the `browser_frames` reply. `browser_cdp`, `browser_trace`, `browser_debug`, `browser_events` and `browser_record` are Chrome-only and use their own entry points. See [ADR 0002](adr/0002-browser-tools-use-a-browser-driver.md).
+
+Run the check below from the checkout to look for Chrome protocol names outside the driver and Chrome-only tools.
+
+```sh
+domains=$(rg -o "'[A-Z][A-Za-z0-9]+\." extension/src/background/cdp-known-methods.ts |
+  tr -d "'. " | sort -u | paste -sd '|' -)
+rg -n -g '!mcp/chrome/**' -g '!advanced-tools.ts' -g '!record-tool.ts' -g '!recording-renderer.ts' \
+  "\b($domains)\.[a-z][A-Za-z0-9]*\b" mcp
+```
+
+### Per-tab state in Chrome
 
 | State | Limit | Notes |
 | --- | --- | --- |
@@ -568,7 +579,7 @@ The engine (`mcp/engine.ts`) lives in the MCP server. It keeps a state object pe
 | Emulation, interception rules | until reset or reconnect | Re-applied after control returns and after a new debugger session |
 | Last seen URL and title | – | Used to report them only when changed |
 
-The engine enables `Page`, `Runtime`, `Network`, `Log` and the DOM domains lazily on first use of a tab (`ensureTab`). On `debugger-attached` it rebuilds this domain state; on navigation refs are dropped.
+The Chrome driver enables `Page`, `Runtime`, `Network`, `Log` and the DOM domains lazily on first use of a tab (`ensureTab`). On `debugger-attached` it rebuilds this domain state; on navigation refs are dropped.
 
 ### Targets and element resolution
 
@@ -1264,6 +1275,7 @@ One file per module, pure where possible. `tests/areas.ts` names the test files 
 - **Executor:** Order, pause wait and timeout, deadlines that stand still during a pause, cancel, exclusive.
 - **Broker:** Auth, protocol, agentKey rules, size limits, events routing; runs the real broker against a fake extension over stdio.
 - **Broker client:** Connection to the broker, matching replies, reconnect.
+- **Browser driver:** Chrome protocol commands and events stay in the Chrome driver and Chrome-only tools.
 - **CDP policy:** Deny-list, site scope per method, trace config, known methods snapshot.
 - **Path guard:** Every rule, including symlinks and file identity; saves while links are swapped.
 - **Redaction:** Credentials in bodies, forms, headers, cookies and URLs; other text stays as it is.

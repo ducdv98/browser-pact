@@ -1,9 +1,10 @@
 import { lstat } from 'node:fs/promises';
 import { isAbsolute, resolve as resolvePath } from 'node:path';
 import type { z } from 'zod';
-import type { JsonObject } from '../shared/protocol.ts';
-import { fail } from './engine.ts';
-import type { Engine } from './engine.ts';
+import type { InputStep, JsonObject } from '../shared/protocol.ts';
+import { isLocalUrl, LOCAL_URL_MESSAGE } from '../shared/local-url.ts';
+import { fail } from './browser-driver.ts';
+import type { ChromeDriver } from './chrome/driver.ts';
 import { checkHostPath } from './evaluation-file.ts';
 import { saveCapture, saveHostFile } from './host-file.ts';
 import { tools } from './tool-schemas.ts';
@@ -19,7 +20,32 @@ function definition<Name extends (typeof tools)[number]['name']>(name: Name) {
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const DEFAULT_CATEGORIES = 'devtools.timeline,v8.execute,blink.user_timing,loading';
 
-export function registerAdvanced(handle: Register, engine: Engine) {
+export function registerAdvanced(handle: Register, engine: ChromeDriver) {
+  handle(definition('browser_events'), async ({ tabId, methodPrefix, sinceSeq, limit }) => {
+    const state = await engine.ensureTab(tabId);
+    const events = state.events.filter((event) => event.seq > (sinceSeq ?? 0) && (!methodPrefix || event.method.startsWith(methodPrefix))).slice(-limit);
+    return engine.mask({ events: events as unknown as JsonObject[], latestSeq: state.events.at(-1)?.seq ?? 0 });
+  });
+
+  const GATED = new Set([
+    'Input.dispatchMouseEvent', 'Input.dispatchKeyEvent', 'Input.insertText', 'Input.dispatchTouchEvent', 'Input.imeSetComposition',
+    'Input.emulateTouchFromMouseEvent', 'Input.synthesizeScrollGesture', 'Input.synthesizePinchGesture', 'Input.synthesizeTapGesture',
+  ]);
+  handle(definition('browser_cdp'), async ({ method, params, tabId, sessionId }) => {
+    if (method === 'Page.navigate' && isLocalUrl(params.url)) fail('BAD_REQUEST', LOCAL_URL_MESSAGE);
+    if (GATED.has(method)) {
+      await engine.inputBatch(tabId, [{ method: method as InputStep['method'], params: params as JsonObject, ...(sessionId ? { sessionId } : {}) }]);
+      return {};
+    }
+    if (method === 'DOM.setFileInputFiles') {
+      const files = (params as { files?: unknown }).files;
+      if (!Array.isArray(files)) fail('BAD_REQUEST', 'Pass files as an array of absolute paths.');
+      // The browser gets the places that were checked, not the links that led there.
+      params = { ...params, files: await Promise.all(files.map((file) => checkHostPath(String(file), 'read'))) };
+    }
+    return engine.mask(await engine.broker.request('cdp', { tabId, sessionId, method, params: params as JsonObject }));
+  });
+
   handle(definition('browser_trace'), async ({ tabId, action, categories, path, overwrite }) => {
     const state = await engine.ensureTab(tabId);
     if (action === 'start') {

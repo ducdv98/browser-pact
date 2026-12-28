@@ -10,6 +10,7 @@ export const unitAreas: Record<string, readonly string[]> = {
   Executor: ['executor'],
   Broker: ['broker'],
   'Broker client': ['broker-client'],
+  'Browser driver': ['browser-driver-boundary'],
   'CDP policy': [
     'cdp-protocol-diff',
     'cdp-scope',

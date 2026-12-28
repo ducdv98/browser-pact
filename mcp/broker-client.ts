@@ -11,8 +11,8 @@ import { PAUSE_TIMEOUT_MS } from '../shared/executor.ts';
 import { resolveStateFolder } from '../shared/identity.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 import { PROTOCOL_VERSION } from '../shared/protocol.ts';
-import { isControlError } from './tool-call.ts';
-import type { ToolCall } from './tool-call.ts';
+import { isControlError } from './tool-call-context.ts';
+import type { ToolCallContext } from './tool-call-context.ts';
 import type {
   AgentEvent, BrokerToClient, Hello, Operation, OperationArgs, SpaceSummary, Welcome,
 } from '../shared/protocol.ts';
@@ -49,7 +49,7 @@ interface RunContext {
 
 export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
   private readonly run = new AsyncLocalStorage<RunContext>();
-  private readonly call = new AsyncLocalStorage<ToolCall>();
+  private readonly call = new AsyncLocalStorage<ToolCallContext>();
   private readonly pausedSpaces = new Set<number>();
   readonly home = resolveStateFolder(homedir(), process.env);
   readonly agentName = process.env.BROWSER_PACT_AGENT_NAME ?? `claude-code-${process.pid}`;
@@ -84,7 +84,7 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
   }
 
   /** Ties all requests of a tool call to it: one that is refused ends the call, and an ended call sends nothing more. */
-  inCall<T>(call: ToolCall, run: () => T): T {
+  inCall<T>(call: ToolCallContext, run: () => T): T {
     return this.call.run(call, run);
   }
 

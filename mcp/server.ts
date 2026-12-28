@@ -11,7 +11,8 @@ import type { GiveBackNoteScope, ProtocolError } from '../shared/protocol.ts';
 import { BrokerClient } from './broker-client.ts';
 import { Blocks, json } from './blocks.ts';
 import { createCallLog } from './call-log.ts';
-import { Engine } from './engine.ts';
+import type { BrowserDriver } from './browser-driver.ts';
+import { ChromeDriver } from './chrome/driver.ts';
 import { GiveBackNoteReplies } from './give-back-note.ts';
 import { lookForMore, takeLate } from './page-watch.ts';
 import { registerPhaseOne } from './phase-one-tools.ts';
@@ -59,25 +60,24 @@ function parseInput<Schema extends z.ZodType>(schema: Schema, input: unknown): z
 }
 
 const recordings = createRecordingTools(broker, (tabId) => reports.recordingTimeline?.(tabId) ?? []);
-const engine = new Engine(broker, {
+const chrome = new ChromeDriver(broker, {
   freezeReport: () => reports.freezeReport(),
   cancelPendingRecordingStart: recordings.cancelPendingRecordingStart,
   finalizeRecording: recordings.finalizeRecording,
 }, recordings);
-const reports = createReportTool(engine, recordings.syncReport);
+const engine: BrowserDriver = chrome;
+const reports = createReportTool(chrome, recordings.syncReport);
 broker.on('event', (event) => {
   if (event.type === 'panel' && event.action === 'stop-recording') {
     void recordings.stopRecordingFromPanel(event.tabId).catch((error) => console.warn('Panel recording export failed', error));
   }
 });
-// Watching a tab from its first moment lets the engine see requests that start before the first tool call.
-registerPhaseOne(handle, broker, async (tabId) => { await engine.ensureTab(tabId).catch(() => undefined); },
-  (tabId) => { engine.ownTabs.add(tabId); });
+registerPhaseOne(handle, broker, engine);
 registerPhaseTwo(handle, broker, engine);
-registerAdvanced(handle, engine);
+registerAdvanced(handle, chrome);
 handle(browserReport, reports.handle);
 handle(browserRecord, recordings.handle);
-handle(browserRun, createRunHandler(engine, async (name, args) => handlers.get(name)!(args), { onStep: reports.stepFromScript }));
+handle(browserRun, createRunHandler(engine, broker, async (name, args) => handlers.get(name)!(args), { onStep: reports.stepFromScript }));
 
 function toolError({ code, message }: ProtocolError): { reply: CallToolResult; code: string } {
   return { reply: { isError: true, content: [{ type: 'text', text: `${code}: ${message}` }] }, code };
@@ -99,7 +99,7 @@ const noteReplies = new GiveBackNoteReplies(broker.home,
     broker.request('space.authorizeGiveBackNotes', { spaceId, throughNoteId }, 1_000, signal),
   (spaceId, deliveryId, delivered) =>
     broker.request('space.readGiveBackNote', { spaceId, deliveryId, delivered }, 1_000),
-  (target) => `@${engine.tab(target.tabId).refs.allocatePointer(target)}`);
+  (target) => engine.pointerRef(target));
 const noteScopes = new Map<RequestId, {
   scope: GiveBackNoteScope;
   limit?: number;

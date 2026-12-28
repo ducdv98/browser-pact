@@ -9,8 +9,9 @@ import { resolveStateFolder } from '../shared/identity.ts';
 import type { PanelReport, ReportGiveBackNote, SpaceSummary } from '../shared/protocol.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 import { Blocks } from './blocks.ts';
-import { fail } from './engine.ts';
-import type { Engine, NetRecord, TabState } from './engine.ts';
+import type { BrokerClient } from './broker-client.ts';
+import { fail } from './browser-driver.ts';
+import type { BrowserDriver, NetRecord, TabState } from './browser-driver.ts';
 import { checkHostPath } from './evaluation-file.ts';
 import { openFolder, openHostFolder } from './host-file.ts';
 import { classifyRequest, createReport, REPORT_ACTION_LIMIT, REPORT_STEP_LIMIT } from './report.ts';
@@ -204,7 +205,7 @@ function recordedAction([op, key]: typeof actions[keyof typeof actions], args: R
   return { op, detail: detail.slice(0, 300) };
 }
 
-export function createReportTool(engine: Engine, onTimelineChange?: (tabId: number) => void) {
+export function createReportTool(engine: BrowserDriver & { readonly broker: BrokerClient }, onTimelineChange?: (tabId: number) => void) {
   const { broker } = engine;
   const reports = new Map<number, TabReport>();
   const pending = new Map<number, Promise<unknown>>();
@@ -254,20 +255,13 @@ export function createReportTool(engine: Engine, onTimelineChange?: (tabId: numb
   async function start(tabId: number, fields: ReportFields) {
     const startedOn = connection;
     const state = await engine.ensureTab(tabId);
-    const [{ name: agent, spaces }, page, version] = await Promise.all([
+    const [{ name: agent, spaces }, environment] = await Promise.all([
       broker.request<{ name: string; spaces: SpaceSummary[] }>('spaces.list', {}),
-      engine.evaluate<{ url: string; width: number; height: number; userAgent: string }>(tabId,
-        '({url: location.href, width: innerWidth, height: innerHeight, userAgent: navigator.userAgent})'),
-      engine.cdp<{ product?: string }>(tabId, 'Browser.getVersion').catch(() => undefined),
+      engine.pageEnvironment(tabId),
     ]);
     if (startedOn !== connection) fail('EXTENSION_NOT_CONNECTED', 'The browser connection was lost.');
     broker.runContext?.signal.throwIfAborted();
-    const [product, release] = (version?.product ?? '').split('/');
-    const browserName = broker.browser.name ?? product;
-    const userAgentVersion = /\bEdg\/(\d+)/.exec(page.userAgent)?.[1]
-      ?? /\b(?:Headless)?Chrome\/(\d+)/.exec(page.userAgent)?.[1];
-    const major = release?.split('.')[0] || userAgentVersion;
-    const browser = `${browserName || 'Unknown browser'}${major ? ` ${major}` : ''}`;
+    const { browser, page } = environment;
     const startedAt = performance.timeOrigin + performance.now();
     const draft = createReport(fields, {
       browser, agent, date: new Date(startedAt).toISOString(), startPage: page.url, viewport: { width: page.width, height: page.height },
@@ -283,11 +277,9 @@ export function createReportTool(engine: Engine, onTimelineChange?: (tabId: numb
 
   async function requestBodies(tabId: number, id: string, record: NetRecord, waitForFinish = false): Promise<RequestBodies> {
     if (id !== record.id) return {};
-    const request = <T>(method: string) => broker.request<T>('cdp', {
-      tabId, method, params: { requestId: id }, sessionId: record.sessionId, deadlineMs: 2_000,
-    }, 3_000).catch(() => undefined);
+    const options = { deadlineMs: 2_000, timeoutMs: 3_000 };
     const post = record.hasPostData && record.postData === undefined
-      ? request<{ postData: string; base64Encoded?: boolean }>('Network.getRequestPostData') : undefined;
+      ? engine.requestBody(tabId, record, options).catch(() => undefined) : undefined;
     if (waitForFinish) {
       const deadline = performance.now() + 500;
       while (record.finishedAt === undefined && performance.now() < deadline) {
@@ -295,7 +287,7 @@ export function createReportTool(engine: Engine, onTimelineChange?: (tabId: numb
       }
     }
     const response = record.finishedAt !== undefined && !record.failure
-      ? request<{ body: string; base64Encoded: boolean }>('Network.getResponseBody') : undefined;
+      ? engine.responseBody(tabId, record, options).catch(() => undefined) : undefined;
     const [postData, body] = await Promise.all([post, response]);
     return {
       ...(postData && !postData.base64Encoded && { postData: postData.postData }),
@@ -311,7 +303,7 @@ export function createReportTool(engine: Engine, onTimelineChange?: (tabId: numb
       await delay(25, undefined, { signal: broker.runContext?.signal });
       requireLive(report);
     }
-    const shot = await broker.request<{ data: string }>('screenshot', { tabId, format: 'png', includeOverlay: false }, 35_000);
+    const shot = await engine.screenshot(tabId, { format: 'png', includeOverlay: false }, 35_000);
     requireLive(report);
     const bodies = new Map(report.current?.bodies);
     const listed = records.filter(([, record]) => classifyRequest(record) === 'list');
@@ -398,22 +390,22 @@ export function createReportTool(engine: Engine, onTimelineChange?: (tabId: numb
     if (event.type === 'panel-report-copy') {
       void copyReport(event.tabId, event.requestId).catch((error) => console.warn('Could not send the copied report', error));
     }
-    if (event.type === 'cdp' && (event.method === 'Network.loadingFinished' || event.method === 'Network.loadingFailed')) {
-      const report = reports.get(event.tabId);
-      const id = event.params.requestId;
-      if (!report?.current || typeof id !== 'string' || !report.state?.net.has(id)) return;
-      report.completed.add(id);
-      report.publishTimer ??= setTimeout(() => {
-        report.publishTimer = undefined;
-        const ids = [...report.completed];
-        report.completed.clear();
-        void serialize(event.tabId, async () => {
-          if (reports.get(event.tabId) !== report || report.draft.frozen) return;
-          const updated = await Promise.all(ids.map((id) => refreshRequest(event.tabId, report, id)));
-          if (!report.draft.frozen && updated.some(Boolean)) publish(event.tabId, report);
-        }).catch((error) => console.warn('Could not refresh report requests', error));
-      }, 100);
-    }
+  });
+
+  engine.onRequestFinished((tabId, id) => {
+    const report = reports.get(tabId);
+    if (!report?.current || !report.state?.net.has(id)) return;
+    report.completed.add(id);
+    report.publishTimer ??= setTimeout(() => {
+      report.publishTimer = undefined;
+      const ids = [...report.completed];
+      report.completed.clear();
+      void serialize(tabId, async () => {
+        if (reports.get(tabId) !== report || report.draft.frozen) return;
+        const updated = await Promise.all(ids.map((id) => refreshRequest(tabId, report, id)));
+        if (!report.draft.frozen && updated.some(Boolean)) publish(tabId, report);
+      }).catch((error) => console.warn('Could not refresh report requests', error));
+    }, 100);
   });
 
   async function refreshRequest(tabId: number, report: TabReport, id: string, waitForFinish = false) {

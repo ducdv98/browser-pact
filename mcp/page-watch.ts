@@ -1,7 +1,6 @@
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 import type { TabSummary } from '../shared/protocol.ts';
-import { CONTEXT_GONE } from './engine.ts';
-import type { Engine, NavigationCount, TabState } from './engine.ts';
+import type { BrowserDriver, NavigationCount, TabState } from './browser-driver.ts';
 import { countText, expression, openModal, stillHeld } from './page-scripts.ts';
 import type { Modal, TextHolders } from './page-scripts.ts';
 import { MAX_RECEIPT_REQUESTS } from './receipt.ts';
@@ -205,31 +204,21 @@ async function loadedPage(limitMs: number) {
 export const watcherSource = (helpers: Parameters<typeof expression>[2]) =>
   expression(watchPage, [QUIET_MS, SETTLE_LIMIT_MS, ANIMATION_LIMIT_MS, REACTION_MS, TEXT_REST, FOLLOW_TEXT_MS], helpers);
 
-function startWatcher(engine: Engine, state: TabState) {
-  state.watcher ??= (async () => {
-    const { tabId } = state;
-    const frameId = state.topFrameId ?? (await engine.frames(tabId))[0].frameId;
-    const { executionContextId } = await engine.cdp<{ executionContextId: number }>(tabId, 'Page.createIsolatedWorld', { frameId, worldName: 'browser-pact' });
-    const { result } = await engine.cdp<{ result: { objectId: string } }>(tabId, 'Runtime.evaluate', {
-      contextId: executionContextId,
-      expression: watcherSource({ openModal, countText, stillHeld }),
-    });
-    return result;
-  })();
+function startWatcher(engine: BrowserDriver, state: TabState) {
+  state.watcher ??= engine.evaluateHandle(state.tabId, watcherSource({ openModal, countText, stillHeld }), 'browser-pact');
   return state.watcher;
 }
 
 /** Asks the watcher of the tab's document, and starts one in a document that has none. */
-async function ask<T>(engine: Engine, state: TabState, method: string, args: unknown[], deadlineMs?: number): Promise<T> {
+async function ask<T>(engine: BrowserDriver, state: TabState, method: string, args: unknown[], deadlineMs?: number): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
     const watcher = startWatcher(engine, state);
     try {
-      return await engine.callOn<T>(state.tabId, (await watcher).objectId, `function(...args) { return this.${method}(...args); }`,
-        args, undefined, true, deadlineMs);
+      return await engine.callFunction<T>(state.tabId, await watcher, `function(...args) { return this.${method}(...args); }`, args, { deadlineMs });
     } catch (error) {
       // One that answers late is still there.
       if (state.watcher === watcher && !isTimeout(error)) state.watcher = undefined;
-      if (attempt || !(error instanceof ProtocolFailure) || !CONTEXT_GONE.test(error.message)) throw error;
+      if (attempt || !(error instanceof ProtocolFailure) || !engine.isDocumentGone(error)) throw error;
     }
   }
 }
@@ -261,7 +250,7 @@ export const countNavigations = ({ navigations, sameDocument, byTool }: TabState
 });
 
 /** Collects what the page did after the last receipt and before `askedAt`, so that the next tool result can tell it. */
-export function noteLate(engine: Engine, state: TabState, modal: Modal | null, tabs: TabSummary[] | undefined, askedAt: number) {
+export function noteLate(engine: BrowserDriver, state: TabState, modal: Modal | null, tabs: TabSummary[] | undefined, askedAt: number) {
   const { lastReceipt } = state;
   if (!lastReceipt) return;
   // A modal of a new document is news, whatever the old one showed.
@@ -284,7 +273,7 @@ export function noteLate(engine: Engine, state: TabState, modal: Modal | null, t
 }
 
 /** What came after the last receipt, to be told once. A navigation can also have come while the tool ran. */
-export async function takeLate(engine: Engine, state: TabState): Promise<string[]> {
+export async function takeLate(engine: BrowserDriver, state: TabState): Promise<string[]> {
   noteNavigation(state);
   const { late, unclear } = state;
   state.late = undefined;
@@ -309,24 +298,23 @@ export async function takeLate(engine: Engine, state: TabState): Promise<string[
   return news;
 }
 
-export const lookAtPage = (engine: Engine, state: TabState, text?: string) =>
+export const lookAtPage = (engine: BrowserDriver, state: TabState, text?: string) =>
   ask<PagePlace & { text?: TextSeen }>(engine, state, 'look', [text ?? null]);
 
 /** Whether the text of an action has appeared since the look `before` it. */
-export const textAppeared = (engine: Engine, state: TabState, text: string, before: TextSeen | undefined, deadlineMs: number) =>
+export const textAppeared = (engine: BrowserDriver, state: TabState, text: string, before: TextSeen | undefined, deadlineMs: number) =>
   ask<TextLook>(engine, state, 'appeared', [text, before], deadlineMs);
 
 /** Ends the wait for a text, also when the call around it has ended. A new document has none to end. */
-export async function forgetText(engine: Engine, state: TabState, text: string) {
+export async function forgetText(engine: BrowserDriver, state: TabState, text: string) {
   // A dialog would hold this back, and the tools after it too.
   if (!state.watcher || state.dialog) return;
-  const { objectId } = await state.watcher;
-  await engine.broker.outsideRun(() =>
-    engine.callOn(state.tabId, objectId, 'function(text) { this.forget(text); }', [text], undefined, true, 1_000));
+  const watcher = await state.watcher;
+  await engine.callFunction(state.tabId, watcher, 'function(text) { this.forget(text); }', [text], { outsideRun: true, deadlineMs: 1_000 });
 }
 
 /** For tools that are no actions: looks for what the page did after the last receipt, if none has looked late enough. */
-export async function lookForMore(engine: Engine, state: TabState) {
+export async function lookForMore(engine: BrowserDriver, state: TabState) {
   if (!state.lastReceipt || state.dialog) return;
   const askedAt = performance.now();
   const [modal, space] = await Promise.all([
@@ -338,14 +326,14 @@ export async function lookForMore(engine: Engine, state: TabState) {
 }
 
 /** Answers once the page has shown what the action did: at once if nothing suggests that more follows. */
-export const pageReaction = (engine: Engine, state: TabState, how: Reaction, modalBefore: boolean) =>
+export const pageReaction = (engine: BrowserDriver, state: TabState, how: Reaction, modalBefore: boolean) =>
   ask<PageReaction>(engine, state, 'react', [how, modalBefore], ANSWER_MS);
 
-const loaded = (engine: Engine, state: TabState, deadlineMs: number) =>
+const loaded = (engine: BrowserDriver, state: TabState, deadlineMs: number) =>
   engine.evaluate<PagePlace>(state.tabId, expression(loadedPage, [REACTION_MS], { openModal }), { awaitPromise: true, deadlineMs });
 
 /** The page that the action went to. Its own changes say nothing about the action, so they need no wait. */
-export async function newPage(engine: Engine, state: TabState): Promise<PageReaction> {
+export async function newPage(engine: BrowserDriver, state: TabState): Promise<PageReaction> {
   const page = await loaded(engine, state, ANSWER_MS);
   // Ready for the next action.
   void startWatcher(engine, state).catch(() => { state.watcher = undefined; });
@@ -353,7 +341,7 @@ export async function newPage(engine: Engine, state: TabState): Promise<PageReac
 }
 
 /** Waits until no request is in flight, the DOM has been quiet since the last change, input and request, and short animations are over. */
-export async function settlePage(engine: Engine, state: TabState) {
+export async function settlePage(engine: BrowserDriver, state: TabState) {
   await engine.requestsDone(state, SETTLE_LIMIT_MS);
   await ask(engine, state, 'settle', [Math.max(0, performance.now() - engine.lastActivity(state))], SETTLE_LIMIT_MS + ANSWER_MS).catch(() => undefined);
 }
