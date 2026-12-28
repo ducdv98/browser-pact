@@ -15,7 +15,10 @@ The extension approves every command before the holder carries it out.
 
 - The end-to-end tests for these tools pass against Firefox locally and in CI on Linux.
 - A command for a Space the Agent does not own is refused and never reaches the holder.
+- On GNOME, it is written down whether the existing focus guard keeps a new Space window in the background. Elsewhere the window takes the focus, which is accepted and documented.
 
 ## Comments
 
 **2026-12-28, from ticket 02.** Every new Firefox window takes focus, from `windows.create` and from BiDi `browsingContext.create` alike. Creating a Space needs the owner's decision on this first. Firefox also refuses BiDi calls on its own first tab without system access.
+
+**2026-12-28, owner.** Accept that a new Space window takes the focus. No longer blocked on this.

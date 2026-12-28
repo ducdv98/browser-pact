@@ -23,7 +23,9 @@ browser-pact drives only Chromium browsers, because it works through `chrome.deb
 - **Engine:** the tools use one browser-driver interface, with a Chrome and a Firefox implementation. Chrome's protocol is not translated.
 - **Sign-in:** the Person signs in with the browser-pact profile opened without remote control, then closes it. After that, the first Agent tool that needs Firefox starts it.
 - **Tools:** all but `browser_cdp`, `browser_trace`, `browser_debug` and `browser_record`. Emulation only as far as Firefox supports it. Agent clicks use a mouse pointer; a click lost to the Person's mouse is reported as interrupted.
-- **Labels:** the Snapshot takes accessible names from `dom-accessibility-api`, after it is checked against the prototype's pages.
+- **Labels:** the Snapshot computes accessible names with our own code, extended for the known gaps (such as text that only names an inner element). No full W3C naming implementation, and not `dom-accessibility-api`, which did not help (ticket 03).
+- **Focus:** a new Firefox window takes the focus, by every route tried. Accepted for the first release and documented; the GNOME focus guard is to be tested with Firefox.
+- **Clicks:** a click is sent as one step under one permit (ticket 01).
 - **Platforms:** Linux only, Firefox 162 or later. macOS follows once checked on a real Mac.
 
 ## What the prototypes showed
@@ -98,6 +100,7 @@ A script in each frame, run in a BiDi sandbox so that page code cannot change it
 - **A hostile local process is not stopped.** One that can read another process's environment could talk to the holder directly, around Take over and Stop. One that connects to the port before the holder does gets the session; the holder then ends Firefox. Agents that use browser-pact's tools are fully held to the guarantee.
 - The Person signs in again in the browser-pact profile.
 - A lost session needs a Firefox restart.
+- Creating or restoring a Space brings its window to the front.
 
 ## To verify early
 
@@ -106,11 +109,11 @@ Each could change the design. Check them before building on it.
 - The Shield as an extension content script, with the overlay's closed shadow root and top layer.
 - Permits across the longer path: extension → broker → holder → Firefox.
 - A desktop with a window manager and Wayland, with a real mouse and keyboard.
-- Opening a Space window without taking focus.
+- Whether the GNOME focus guard keeps a new Firefox window in the background.
 - Opening the side panel with `sidebar_action`; previews and captures without offscreen documents.
 - Detecting input that Firefox drops while its own dialog covers a tab (`INPUT_BLOCKED` today).
 - Whether signing in without remote control keeps the session on sites that check for automation.
-- `dom-accessibility-api`: names, size and speed, also on the large pages where the prototype took 1.4 s and 3.7 s.
+- Snapshot speed on the large pages where the prototype took 1.4 s and 3.7 s.
 
 ## Acceptance
 

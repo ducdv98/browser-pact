@@ -7,7 +7,7 @@ Spec: [../spec.md](../spec.md)
 
 ## What to build
 
-`browser_click`, `browser_type`, `browser_press`, `browser_hover`, `browser_scroll`, `browser_select`, with the Shield admitting exactly the Agent's events, one input step per command, and a mouse pointer.
+`browser_click`, `browser_type`, `browser_press`, `browser_hover`, `browser_scroll`, `browser_select`, with the Shield admitting exactly the Agent's events, a mouse pointer, and one input step per command, where a whole click is one step.
 
 ## Acceptance
 
