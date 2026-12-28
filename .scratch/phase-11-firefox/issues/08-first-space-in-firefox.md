@@ -1,6 +1,6 @@
 # 08: First path end to end: a Space, a page, navigate
 
-Status: ready-for-agent
+Status: done
 Category: enhancement
 Blocked by: 05, 07
 Spec: [../spec.md](../spec.md)
@@ -24,3 +24,5 @@ The extension approves every command before the holder carries it out.
 **2026-12-28, owner.** Accept that a new Space window takes the focus. No longer blocked on this.
 
 **2026-12-28, from ticket 07.** Wire `ensureFirefox()` into the Firefox driver so a failed start reaches the Agent as the tool error. The broker forwards through `firefoxCommand()`, which only broker code can call.
+
+**2026-12-28.** Done locally: 285 unit tests, 8 real-Firefox tests (`npm run test:firefox`) and all 53 Chrome end-to-end files passed. **The CI job has not run**: that acceptance line is open until a push. Under headless GNOME (mutter 46.2) the focus guard did not keep the new window in the background; see `docs/Firefox development.md`. Codex implemented and reviewed it, then ran out of credits during the fixes, which Claude finished. ADR 0004 records how commands are approved.
