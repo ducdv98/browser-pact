@@ -27,6 +27,7 @@ export const unitAreas: Record<string, readonly string[]> = {
   'Give-back notes': [
     'element-pointer',
     'give-back-note',
+    'report-tool',
   ],
   Reports: [
     'report',
@@ -166,6 +167,7 @@ export const e2eAreas: Record<string, readonly string[]> = {
   ],
   'Reports and recordings': [
     'demo-video',
+    'panel',
     'phase-four-connection-loss',
     'record',
     'record-first-frame',

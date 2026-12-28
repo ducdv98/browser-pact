@@ -61,9 +61,12 @@ export class GiveBackNotes {
     const state = this.spaces[spaceId];
     if (!state || (!state.draft && !state.pointers?.length)) return;
     const { draft, pointers, unread, ...space } = state;
-    const notes = draft.trim() || pointers?.length
-      ? [...unread, { id: crypto.randomUUID(), text: draft, ...(pointers?.length ? { pointers } : {}) }] : unread;
-    this.save(spaceId, { ...space, draft: '', unread: notes });
+    const note = draft.trim() || pointers?.length ? {
+      id: crypto.randomUUID(), text: draft, sentAt: performance.timeOrigin + performance.now(),
+      ...(pointers?.length ? { pointers } : {}),
+    } : undefined;
+    this.save(spaceId, { ...space, draft: '', unread: note ? [...unread, note] : unread });
+    return note;
   }
 
   discard(spaceId: number) {

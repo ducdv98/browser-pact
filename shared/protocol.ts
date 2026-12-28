@@ -46,6 +46,7 @@ export type PanelReport = {
     title: string;
     hypothesis: string;
     attempts: { reproduced: number; total: number };
+    giveBackNotes?: ReportGiveBackNote[];
     steps: {
       title: string;
       how?: string;
@@ -69,7 +70,8 @@ export const MAX_GIVE_BACK_POINTERS = 5;
 export type ElementPointerDescription = { kind: string; label: string; address: string };
 export type ElementPointerTarget = { tabId: number; frameId: string; loaderId: string; backendNodeId: number };
 export type ElementPointer = { id: string; description: ElementPointerDescription; target: ElementPointerTarget };
-export type GiveBackNote = { id: string; text: string; pointers?: ElementPointer[] };
+export type GiveBackNote = { id: string; text: string; sentAt?: number; pointers?: ElementPointer[] };
+export type ReportGiveBackNote = { author: 'Person'; text: string; sentAt: number; pointers: ElementPointerDescription[] };
 export type GiveBackNoteScope = { spaceId: number } | { tabId: number };
 export type GiveBackNoteBatch = { spaceId: number; notes: GiveBackNote[] };
 export type GiveBackNoteDelivery = { id: string; expiresAt: number };
@@ -246,6 +248,7 @@ export type AgentEvent =
   | { type: 'debugger-detached'; tabId: number; reason: string }
   | { type: 'debugger-attached'; tabId: number }
   | { type: 'extension'; connected: boolean }
+  | { type: 'give-back-note-sent'; spaceId: number; note: GiveBackNote }
   | { type: 'panel'; tabId: number; action: PanelAction }
   | { type: 'panel-report-copy'; tabId: number; requestId: string };
 

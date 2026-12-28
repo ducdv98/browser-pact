@@ -56,7 +56,7 @@ export function renderRepro(container: Element, report?: PanelReport['report']) 
       table(section, ['Field', 'Expected', 'Actual', 'Agent note'],
         fields.map(({ name, expected, actual, note }) => [name, expected, actual, note]));
     }
-    for (const note of step.notes) append(section, 'p', note);
+    for (const note of step.notes) append(section, 'p', `Agent note: ${note}`);
     container.append(section);
   });
   if (report.hypothesis) {
@@ -64,5 +64,23 @@ export function renderRepro(container: Element, report?: PanelReport['report']) 
     append(container, 'p', report.hypothesis);
     const { reproduced, total } = report.attempts;
     append(container, 'p', `Unverified. Seen in ${reproduced} of ${total} attempts.`);
+  }
+  if (report.giveBackNotes?.length) {
+    const section = document.createElement('section');
+    append(section, 'h3', 'Give-back notes from the Person');
+    for (const { text, pointers } of report.giveBackNotes) {
+      const note = document.createElement('article');
+      if (text.trim()) append(note, 'pre', text).className = 'repro-give-back-text';
+      if (pointers.length) {
+        append(note, 'h4', 'Element pointers');
+        const list = document.createElement('ul');
+        for (const { kind, label, address } of pointers) {
+          append(list, 'li', `${kind}${label ? ` · ${label}` : ''} at ${address}`);
+        }
+        note.append(list);
+      }
+      section.append(note);
+    }
+    container.append(section);
   }
 }

@@ -358,8 +358,10 @@ export class SpaceRegistry {
       space.recovered = false;
       space.ownerProof = reclaim.proof;
       const replacing = previousOwner !== undefined && previousOwner !== agent;
-      this.effects.giveBackNotes?.sendDraft(id);
-      return this.commitControl(space, next, previousOwner, agent.agentName, previousOwner?.agentKey ?? agentKey, replacing);
+      const note = this.effects.giveBackNotes?.sendDraft(id);
+      const summary = this.commitControl(space, next, previousOwner, agent.agentName, previousOwner?.agentKey ?? agentKey, replacing);
+      if (note) this.emit(space, { type: 'give-back-note-sent', spaceId: id, note }, agent);
+      return summary;
     });
   }
 
@@ -636,13 +638,14 @@ export class SpaceRegistry {
     const { summary } = space;
     const next = transition(summary, event);
     if (next === summary) return;
-    if (event.type === 'HUMAN_GIVE_BACK') this.effects.giveBackNotes?.sendDraft(summary.spaceId);
+    const note = event.type === 'HUMAN_GIVE_BACK' ? this.effects.giveBackNotes?.sendDraft(summary.spaceId) : undefined;
     if (event.type === 'HUMAN_STOP') this.effects.giveBackNotes?.discard(summary.spaceId);
     focusClient.personStays(space.windowId);
     if (event.type === 'HUMAN_STOP' || event.type === 'HUMAN_TAKEOVER' || event.type === 'HUMAN_PAUSE') {
       space.reclaim = undefined;
     }
     this.commitControl(space, next, this.owner(space), summary.ownerName, summary.owner ?? '', event.type === 'HUMAN_STOP');
+    if (note) this.emit(space, { type: 'give-back-note-sent', spaceId: summary.spaceId, note });
   }
 
   private commitControl(space: Space, next: ControlSnapshot, previousOwner: Agent | undefined,

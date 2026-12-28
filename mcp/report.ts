@@ -1,6 +1,7 @@
 import { STATUS_CODES } from 'node:http';
 import { contentType, maskBody, maskCredentials, maskUrl } from '../shared/credential-mask.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
+import type { GiveBackNote, ReportGiveBackNote } from '../shared/protocol.ts';
 
 export const REPORT_STEP_LIMIT = 60;
 export const REPORT_ACTION_LIMIT = 200;
@@ -82,6 +83,17 @@ const curlHeaders = new Set(['content-type', 'accept', 'accept-language', 'origi
 const isRead = (method: string) => method === 'GET' || method === 'HEAD';
 const masked = <T>(value: T) => maskCredentials(value) as T;
 const badReport = (message: string): never => { throw new ProtocolFailure({ code: 'BAD_REQUEST', message }); };
+
+function maskGiveBackText(text: string) {
+  const startsWithUrl = /^(?:https?|wss?):\/\//i;
+  // The credential masker treats a string beginning with a URL as one address.
+  const safe = startsWithUrl.test(text) ? text : masked(text);
+  return safe.replace(/(?:https?|wss?):\/\/[^\s<>"'`]+/gi, (url) => masked(url))
+    .replace(/^([ \t]*)([^\r\n]+)/gm, (line, indent: string, content: string) => {
+      if (startsWithUrl.test(content)) return line;
+      return indent + masked({ headersText: masked(content) }).headersText;
+    });
+}
 
 export function classifyRequest(request: Pick<ReportRequest, 'type' | 'method' | 'status' | 'failure'>) {
   const type = request.type?.toLowerCase() ?? '';
@@ -179,7 +191,13 @@ function stepView(step: StepState, capture: ReportCapture = {}) {
 export type ReportDraft = ReturnType<ReturnType<typeof createReport>['toJson']>;
 
 const line = (value: string) => value.replace(/\r?\n|\r/g, ' ');
-const cell = (value: string | undefined) => line(value ?? '').replaceAll('|', '\\|');
+const literal = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+  .replace(/[\\`*_#\[\]|]/g, '\\$&');
+const literalLine = (value: string | undefined) => literal(line(value ?? ''));
+const prose = (value: string) => literal(value.replace(/\r\n?/g, '\n'))
+  .replace(/^[ \t]+/gm, '')
+  .replace(/^[-+=~]/gm, '\\$&')
+  .replace(/^(\d{1,9})([.)])/gm, '$1\\$2');
 const ticks = (value: string, minimum: number) => '`'.repeat(Math.max(minimum, ...(value.match(/`+/g) ?? []).map((run) => run.length + 1)));
 const inline = (value: string) => {
   const fence = ticks(value, 1);
@@ -200,35 +218,36 @@ function requestLabel({ url, method }: Pick<ReportRequest, 'url' | 'method'>) {
   return `${line(method)} ${line(path)}`;
 }
 
-function renderMarkdown({ title, bugId, environment, preconditions, expected, actual, attempts, hypothesis, captured, steps }: ReportDraft) {
+function renderMarkdown({ title, bugId, environment, preconditions, expected, actual, attempts, hypothesis, captured, steps, giveBackNotes }: ReportDraft) {
   const { browser, viewport, date, startPage, agent } = captured;
   const { reproduced, total } = attempts;
   const lines = [
-    `# ${bugId ? `${line(bugId)} · ` : ''}${line(title)}`,
-    [`**Reproduced ${reproduced}/${total}**`, environment && line(environment), line(browser),
+    `# ${bugId ? `${literalLine(bugId)} · ` : ''}${literalLine(title)}`,
+    [`**Reproduced ${reproduced}/${total}**`, literalLine(environment), literalLine(browser),
       `${viewport.width}×${viewport.height}`, date.replace('T', ' ').slice(0, 16)].filter(Boolean).join(' · '),
-    '', `Start page: ${line(startPage)}`, '', '## Before you start',
-    ...preconditions.map((condition) => `- ${line(condition)}`), '',
-    '## Expected', expected, '## Actual', actual, '## Steps to reproduce',
+    '', `Start page: ${literalLine(startPage)}`, '', '## Before you start',
+    ...preconditions.map((condition) => `- ${prose(line(condition))}`), '',
+    '## Expected', prose(expected), '## Actual', prose(actual), '## Steps to reproduce',
   ];
   steps.forEach((step, index) => {
     const n = index + 1;
-    lines.push(`### ${n}. ${line(step.title)}`);
-    if (step.how) lines.push(step.how);
-    else for (const { op, detail } of step.actions) lines.push(`- ${line(op)}${detail ? ` ${line(detail)}` : ''}`);
-    if (step.expect) lines.push(`Expect: ${step.expect}`);
+    lines.push(`### ${n}. ${literalLine(step.title)}`);
+    if (step.how) lines.push(prose(step.how));
+    else for (const { op, detail } of step.actions) lines.push(`- ${prose(line(op))}${detail ? ` ${literalLine(detail)}` : ''}`);
+    if (step.expect) lines.push(`Expect: ${prose(step.expect)}`);
     if (step.screenshot) lines.push(`![After step ${n}](${step.screenshot})`);
     if (step.requests.length) {
       lines.push('| Request | Status | Time | What it does |', '|---|---|---|---|');
       for (const row of step.requests) {
         const count = row.count > 1 ? ` ×${row.count}` : '';
-        lines.push(`| ${inline(cell(requestLabel(row)))}${count} | ${cell(String(row.status))} | ${row.ms === undefined ? '' : `${row.ms} ms`} | ${cell(row.purpose)} |`);
+        const label = inline(requestLabel(row).replaceAll('|', '\\|'));
+        lines.push(`| ${label}${count} | ${literalLine(String(row.status))} | ${row.ms === undefined ? '' : `${row.ms} ms`} | ${literalLine(row.purpose)} |`);
       }
     }
     const counts = Object.entries(step.resources).map(([key, count]) =>
       `${count} ${(assetNames[key] ?? ['other resource', 'other resources'])[count === 1 ? 0 : 1]}`);
     if (counts.length) lines.push(`_+ ${counts.join(', ')}_`);
-    for (const note of step.notes) lines.push(`Note: ${note}`);
+    for (const note of step.notes) lines.push(`Agent note: ${prose(note)}`);
     lines.push('');
   });
   if (lines.at(-1) !== '') lines.push('');
@@ -237,35 +256,47 @@ function renderMarkdown({ title, bugId, environment, preconditions, expected, ac
     for (const request of keyRequests) {
       const status = request.failure === undefined ? request.status ?? 'pending' : `failed: ${request.failure}`;
       const statusText = request.status === undefined ? '' : request.statusText || STATUS_CODES[request.status] || '';
-      lines.push(`### ${inline(requestLabel(request))} → ${line(String(status))} (step ${index + 1})`);
-      if (request.purpose) lines.push(`What it does: ${request.purpose}`);
+      lines.push(`### ${inline(requestLabel(request))} → ${literalLine(String(status))} (step ${index + 1})`);
+      if (request.purpose) lines.push(`What it does: ${prose(request.purpose)}`);
       if (request.fields?.length) {
         lines.push('| Field | Expected | Actual | Note |', '|---|---|---|---|');
         for (const { name, expected, actual, note } of request.fields) {
-          lines.push(`| ${cell(name)} | ${cell(expected)} | ${cell(actual)} | ${cell(note)} |`);
+          lines.push(`| ${literalLine(name)} | ${literalLine(expected)} | ${literalLine(actual)} | ${literalLine(note)} |`);
         }
       }
-      if (request.note) lines.push(`Note: ${request.note}`);
+      if (request.note) lines.push(`Agent note: ${prose(request.note)}`);
       if (request.postData !== undefined) lines.push('Request body:', fenced(request.postData));
-      lines.push(`Response: ${line([status, statusText].filter(Boolean).join(' '))}`);
+      lines.push(`Response: ${literalLine([status, statusText].filter(Boolean).join(' '))}`);
       if (request.responseBody !== undefined) lines.push(fenced(request.responseBody));
       lines.push('Replay (add your own session cookies):', fenced(request.curl, 'sh'), '');
     }
   });
   if (lines.at(-1) !== '') lines.push('');
-  lines.push('## Likely cause (hypothesis)', hypothesis,
-    `_Not verified; seen in ${reproduced} of ${total} attempts. For a developer to confirm._`,
-    '---', `Captured with browser-pact. Requests, statuses, timings and screenshots were recorded by browser-pact; the step descriptions, API notes, expected values and the likely cause were written by ${line(agent)}. Credentials in headers, cookies and token fields are masked.`, '');
+  lines.push('## Likely cause (hypothesis)', prose(hypothesis),
+    `_Not verified; seen in ${reproduced} of ${total} attempts. For a developer to confirm._`);
+  if (giveBackNotes.length) {
+    lines.push('', '## Give-back notes from the Person');
+    for (const { sentAt, text, pointers } of giveBackNotes) {
+      lines.push('', `### ${new Date(sentAt).toISOString()}`);
+      if (text.trim()) lines.push('', fenced(text));
+      if (pointers.length) {
+        lines.push('', 'Element pointers', '', fenced(pointers.map(({ kind, label, address }) =>
+          `${line(kind)}${label ? ` · ${line(label)}` : ''} at ${line(address)}`).join('\n')));
+      }
+    }
+  }
+  lines.push('', '---', `Captured with browser-pact. Requests, statuses, timings and screenshots were recorded by browser-pact; the step descriptions, API notes, expected values and the likely cause were written by ${literalLine(agent)}. Give-back notes were written by the Person. Credentials in headers, cookies and token fields are masked.`, '');
   return lines.join('\n');
 }
 
-export function createReport(fields: ReportFields, capturedEnvironment: ReportEnvironment) {
+export function createReport(fields: ReportFields, capturedEnvironment: ReportEnvironment, startedAt = Date.parse(capturedEnvironment.date)) {
   let metadata = {
     environment: '', preconditions: [] as string[], expected: '', actual: '', hypothesis: '',
     attempts: { reproduced: 0, total: 0 }, ...masked(fields),
   };
   const captured = { ...masked(capturedEnvironment), startPage: maskUrl(capturedEnvironment.startPage) };
   const steps: StepState[] = [];
+  const giveBackNotes = new Map<string, ReportGiveBackNote>();
   let actionsUsed = 0;
   let frozen = false;
 
@@ -276,6 +307,7 @@ export function createReport(fields: ReportFields, capturedEnvironment: ReportEn
   function toJson(current: ReportCapture = {}) {
     return structuredClone({
       ...metadata, captured, frozen,
+      giveBackNotes: [...giveBackNotes.values()].sort((a, b) => a.sentAt - b.sentAt),
       steps: steps.map((step, index) => stepView(step, step.capture ?? (index === steps.length - 1
         ? maskCapture(current, REPORT_ACTION_LIMIT - actionsUsed) : undefined))),
     });
@@ -284,6 +316,16 @@ export function createReport(fields: ReportFields, capturedEnvironment: ReportEn
   return {
     get stepCount() { return steps.length; },
     get frozen() { return frozen; },
+    recordGiveBackNote({ id, text, sentAt, pointers }: GiveBackNote) {
+      if (frozen || sentAt === undefined || sentAt < startedAt || giveBackNotes.has(id)) return false;
+      giveBackNotes.set(id, {
+        author: 'Person', sentAt, text: maskGiveBackText(text),
+        pointers: pointers?.map(({ description: { kind, label, address } }) => ({
+          kind, label: maskGiveBackText(label), address: maskUrl(address),
+        })) ?? [],
+      });
+      return true;
+    },
     addStep(step: ReportStep, previous: ReportCapture = {}) {
       requireMutable();
       if (steps.length >= REPORT_STEP_LIMIT) badReport(`A report can contain at most ${REPORT_STEP_LIMIT} steps.`);

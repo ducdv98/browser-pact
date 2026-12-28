@@ -105,6 +105,7 @@ button:disabled { border-color: var(--rim); color: var(--quiet); }
 #repro-report h2 { margin-top: 0; font-size: 1.1rem; }
 #repro-report h3 { font-size: 1rem; }
 #repro-report h4 { font-size: .9rem; }
+.repro-give-back-text { font: inherit; white-space: pre-wrap; }
 #repro-report table { width: 100%; margin-block: .65rem; border-collapse: collapse; }
 #repro-report th, #repro-report td {
   padding: .3rem;
