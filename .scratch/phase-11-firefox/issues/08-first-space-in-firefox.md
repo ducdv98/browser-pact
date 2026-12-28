@@ -22,3 +22,5 @@ The extension approves every command before the holder carries it out.
 **2026-12-28, from ticket 02.** Every new Firefox window takes focus, from `windows.create` and from BiDi `browsingContext.create` alike. Creating a Space needs the owner's decision on this first. Firefox also refuses BiDi calls on its own first tab without system access.
 
 **2026-12-28, owner.** Accept that a new Space window takes the focus. No longer blocked on this.
+
+**2026-12-28, from ticket 07.** Wire `ensureFirefox()` into the Firefox driver so a failed start reaches the Agent as the tool error. The broker forwards through `firefoxCommand()`, which only broker code can call.

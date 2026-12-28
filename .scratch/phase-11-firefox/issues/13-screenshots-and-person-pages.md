@@ -18,3 +18,5 @@ Spec: [../spec.md](../spec.md)
 ## Comments
 
 **2026-12-28, from ticket 02.** The sidebar opens only from the toolbar button or `Alt+Shift+R`, not from the Dock or overview. Captures work with `tabs.captureTab` in PNG or JPEG, not WebP.
+
+**2026-12-28, from ticket 07.** A reply from Firefox over 4 MiB fails that request; large screenshots need to stay under it or be sent in parts.

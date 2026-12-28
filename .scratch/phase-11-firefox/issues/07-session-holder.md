@@ -1,6 +1,6 @@
 # 07: Session holder: start Firefox, hold the session, connect the broker
 
-Status: ready-for-agent
+Status: done
 Category: enhancement
 Blocked by: 01, 06
 Spec: [../spec.md](../spec.md)
@@ -19,3 +19,7 @@ Record the decision as an ADR in `docs/adr/`: a separate holder, what protects i
 - Several MCP servers asking at once give one holder and one Firefox.
 - The holder exits when Firefox exits.
 - The ADR is written.
+
+## Comments
+
+**2026-12-28.** Done. The holder is in `firefox/`, the MCP start function is `mcp/start-firefox.ts`, ADR 0003 records the decision. 272 unit tests, both Firefox tests and all 53 Chrome end-to-end files passed locally; hosted CI not run. No tool calls `ensureFirefox()` yet (ticket 08). Two Codex reviews; their findings on broker restart, large replies, process cleanup, the secret under `NODE_DEBUG`, timeout codes and concurrent starts were fixed.
