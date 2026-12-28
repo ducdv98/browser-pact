@@ -275,7 +275,9 @@ export type BrokerToExtension = Liveness | (Request & { agentKey: string }) | Fi
   | { t: 'idle?'; id: number }
   | { t: 'prepare'; id: number }
   | { t: 'unreserve' }
-  | { t: 'reload'; reason: string };
+  | { t: 'reload'; reason: string }
+  /** The Session holder is gone, so nothing can be sent to Firefox any more. */
+  | { t: 'firefox.lost' };
 
 export type ExtensionToBroker = Liveness | Response | FirefoxApproval
   | { t: 'ready'; extensionVersion: string; protocol: number; layout: 'release' | 'dev' }

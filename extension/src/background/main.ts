@@ -1,4 +1,4 @@
-import { debuggerAvailable, spaceFeaturesUnavailable } from '#extension-platform';
+import { debuggerAvailable, registerOverlay, spaceFeaturesUnavailable } from '#extension-platform';
 import { NATIVE_HOST_NAME } from '../../../shared/identity.ts';
 import { shieldActive } from '../../../shared/control.ts';
 import { protocolError } from '../../../shared/protocol-error.ts';
@@ -20,6 +20,7 @@ import { Capture } from './capture.ts';
 import { Downloads } from './downloads.ts';
 import { OverlayChannel } from './overlay-channel.ts';
 import { registerOverviewFeed } from './overview-feed.ts';
+import { onceCovered } from './overlay-cover.ts';
 import { registerOverviewOpen } from './overview-open.ts';
 import { registerOverviewActions } from './overview-actions.ts';
 import { registerHandoffNotice } from './handoff-notice.ts';
@@ -121,7 +122,8 @@ const firefoxApprovals = new FirefoxApprovals();
 const firefoxOperations = new Set([
   'hello', 'spaces.list', 'spaces.create', 'spaces.close', 'spaces.switch', 'spaces.rename',
   'tabs.list', 'tabs.create', 'tabs.close', 'tabs.activate', 'tabs.adopt', 'tabs.navigate',
-  'tabs.snapshot', 'tabs.frames', 'space.giveBackNote',
+  'tabs.snapshot', 'tabs.frames', 'space.giveBackNote', 'space.authorizeGiveBackNotes', 'space.readGiveBackNote',
+  'space.claim', 'space.release', 'space.resume', 'space.handoff', 'space.setStatus', 'space.markError',
 ]);
 
 function canDeliverGiveBackNotes(space: Space, agent: Agent) {
@@ -334,6 +336,9 @@ function connect() {
       case 'firefox.done':
         if (!debuggerAvailable) firefoxApprovals.receive(message);
         break;
+      case 'firefox.lost':
+        if (!debuggerAvailable) registry.browserLost();
+        break;
       case 'ping':
         send(connection, { t: 'pong', n: message.n });
         break;
@@ -353,7 +358,7 @@ const overviewFeed = registerOverviewFeed(registry, recovered, capture);
 const panelCapture = new PanelCapture(debuggerSessions);
 const panel = registerPanel(registry, recovered, panelCapture, giveBackNotes, picker);
 registerPanelShortcut(registry);
-registerOverviewOpen(registry, recovered, () => registry.waitForRestoreWindowIds());
+const openOverview = registerOverviewOpen(registry, recovered, () => registry.waitForRestoreWindowIds());
 registerOverviewActions(registry, recovered);
 registerOverviewApi(registry, checkpoint, recovered);
 const notifyHandoff = registerHandoffNotice(registry, recovered);
@@ -365,9 +370,10 @@ if (!spaceFeaturesUnavailable) {
     if (!alarm) return chrome.alarms.create(savedSpaceExpiryAlarm, { periodInMinutes: 60 });
   }).catch(() => undefined);
 }
-const updateOverlays = registerPersonControls(registry, recovered, channel, picker);
+const updateOverlays = registerPersonControls(registry, recovered, channel, picker, openOverview);
 registerDockPrefs(registry, recovered);
-const connectAfterRecovery = () => { void recovered.then(connect); };
+const overlayRegistered = onceCovered(registerOverlay);
+const connectAfterRecovery = () => { void Promise.all([recovered, overlayRegistered]).then(connect); };
 chrome.runtime.onStartup.addListener(connectAfterRecovery);
 chrome.runtime.onInstalled.addListener(connectAfterRecovery);
 connectAfterRecovery();

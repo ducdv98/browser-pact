@@ -90,4 +90,5 @@ export function registerOverviewOpen(registry: Pick<SpaceRegistry, 'isSpaceWindo
   chrome.commands.onCommand.addListener((command) => {
     if (command === 'open-overview') openOverview();
   });
+  return openOverview;
 }

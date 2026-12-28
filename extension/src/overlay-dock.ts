@@ -1,3 +1,4 @@
+import { panelAvailable } from '#extension-platform';
 import { clampDockPosition, clampFraction, defaultDockPosition, dockRevealMs, dockView, dockVisibility, tuckFor } from './dock.ts';
 import type { DockPosition, DockState } from './dock.ts';
 import type { OverlayRequest } from './overlay-messages.ts';
@@ -247,7 +248,8 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
     },
     render(state: DockState) {
       setRecording(state.recording === true, state.userReason === 'handoff');
-      const next = dockView(state);
+      const full = dockView(state);
+      const next = panelAvailable ? full : { ...full, buttons: full.buttons.filter((action) => action !== 'Side panel') };
       // The Agent's own Tab must pass the Dock by. moveFocus() brings the Person here instead.
       const tabIndex = state.control === 'AGENT_CONTROL' || state.control === 'AGENT_PAUSED' ? -1 : 0;
       const swap = controlState !== state.control || view?.line1 !== next.line1;

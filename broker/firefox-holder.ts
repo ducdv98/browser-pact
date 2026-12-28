@@ -5,7 +5,8 @@ import { ProtocolFailure } from '../shared/protocol-error.ts';
 import { readClientLines } from './client-io.ts';
 import { parseMessage } from './native-io.ts';
 
-export function connectFirefoxHolder(home: string, secret: string) {
+/** `lost` is called once, when the holder cannot be reached or a session with it ends. */
+export function connectFirefoxHolder(home: string, secret: string, lost: () => void = () => {}) {
   const socket = createConnection(join(home, 'run', HOLDER_SOCKET));
   const welcome = Promise.withResolvers<void>();
   const pending = new Map<number, ReturnType<typeof Promise.withResolvers<unknown>>>();
@@ -19,6 +20,7 @@ export function connectFirefoxHolder(home: string, secret: string) {
   socket.on('error', () => socket.destroy());
   socket.once('close', () => {
     clearTimeout(handshake);
+    lost();
     welcome.reject(unavailable());
     for (const reply of pending.values()) reply.reject(unavailable());
     pending.clear();

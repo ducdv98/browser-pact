@@ -1,4 +1,4 @@
-import { isForeignExtensionFrame, openOrClosedShadowRoot } from '#extension-platform';
+import { isForeignExtensionFrame, openOrClosedShadowRoot, overlayOutlivesExtension } from '#extension-platform';
 import type { DockState } from './dock.ts';
 import { createAgentCursor, cursorStyles } from './agent-cursor.ts';
 import { createAgentField, fieldStyles } from './agent-field.ts';
@@ -7,18 +7,21 @@ import { elementPickInput } from './element-pick-input.ts';
 import { createDock } from './overlay-dock.ts';
 import { overlayStyles } from './dock-style.ts';
 import { HEARTBEAT_MS, OVERLAY_PORT } from './overlay-messages.ts';
-import type { OverlayRequest, OverlayUpdate, RecordingMode } from './overlay-messages.ts';
+import type { OverlayRequest, OverlayUpdate, RecordingMode, ShortcutList } from './overlay-messages.ts';
 import { createGate, fromTouch } from './overlay-gate.ts';
 import { listen } from './kept-listeners.ts';
 import { nextPaint } from './next-paint.ts';
 import { pageFocus, restoreFocus } from './page-focus.ts';
+import { matchesShortcut } from './shortcut.ts';
 
 const topFrame = window === window.top;
 const host = document.createElement('browser-pact-overlay');
 host.popover = 'manual';
 const shadow = host.attachShadow({ mode: 'closed' });
 const style = new CSSStyleSheet();
-style.replaceSync(overlayStyles + fieldStyles + cursorStyles);
+// Nothing that the overlay left in the page shows, or takes the Person's input, without the extension's style sheet.
+style.replaceSync(overlayStyles + fieldStyles + cursorStyles
+  + (overlayOutlivesExtension ? ':host { visibility: var(--browser-pact-alive, hidden) !important; }' : ''));
 shadow.adoptedStyleSheets = [style];
 const field = topFrame ? createAgentField() : undefined;
 const blocker = document.createElement('div');
@@ -50,6 +53,8 @@ const dockPointer = dock && createDockPointer({
 let state: DockState | null = null;
 let recordingMode: RecordingMode = null;
 let shield = false;
+/** Command shortcuts that the overlay runs on a Space page. Empty where the browser takes them first. */
+let shortcuts: ShortcutList['shortcuts'] = [];
 let connection: chrome.runtime.Port | undefined;
 /** The page came back from the browser's memory, and the worker has not said yet who is in control. */
 let returning = false;
@@ -101,7 +106,8 @@ function targetsDock(event: Event) {
   if (event.target !== target) return false;
   // Enter and Space click a button without a pointer, so the click has no place on the page.
   const point = event instanceof MouseEvent ? event.type === 'click' && event.detail === 0 ? undefined : event
-    : event instanceof TouchEvent ? event.changedTouches[0] : undefined;
+    // Firefox without a touchscreen has no TouchEvent to test against.
+    : event.type.startsWith('touch') ? (event as TouchEvent).changedTouches[0] : undefined;
   return point ? isOverDock(point.clientX, point.clientY) : dock.element.contains(shadow.activeElement);
 }
 
@@ -186,6 +192,16 @@ function filterInput(event: Event) {
     event.stopImmediatePropagation();
     if (event.repeat && event.key !== 'Tab') event.preventDefault();
   }
+  // On a Space page the overlay runs the shortcuts, so an access key of the page on the same keys cannot take them.
+  if (state && alive() && event instanceof KeyboardEvent && !gate.isAgentInput(event)) {
+    const found = shortcuts.find(({ shortcut }) => matchesShortcut(event, [shortcut]));
+    if (found) {
+      event.stopImmediatePropagation();
+      event.preventDefault();
+      if (event.type === 'keydown' && !event.repeat) send({ type: 'shortcut', command: found.command });
+      return;
+    }
+  }
   if (!shield) return;
   if (performance.now() >= leaseUntil) {
     // A busy page can starve the heartbeat; only a dead runtime or port means the worker is gone.
@@ -224,6 +240,14 @@ function returnFocus() {
 
 if (!topFrame) listen(window, 'focus', (event) => { if (event.target === window) returnFocus(); }, { capture: true });
 for (const type of inputEvents) listen(window, type, filterInput, { capture: true, passive: false });
+// A key that the Shield cancels can still start composed text, which nothing can cancel. Taking the focus away ends it.
+if (overlayOutlivesExtension) listen(window, 'compositionstart', (event) => {
+  if (!event.isTrusted || !shield || gate.armed) return;
+  event.stopImmediatePropagation();
+  const field = event.composedPath()[0] as HTMLElement;
+  field.blur?.();
+  setTimeout(() => field.focus?.({ preventScroll: true }));
+}, { capture: true });
 
 function raiseInto(parent: Element) {
   if (host.parentElement !== parent) parent.append(host);
@@ -424,6 +448,10 @@ function connect() {
   });
   port.onMessage.addListener((message: OverlayUpdate) => {
     if (connection !== port) return;
+    if (message.type === 'shortcuts') {
+      shortcuts = message.shortcuts;
+      return;
+    }
     if (message.type === 'position') {
       dock?.setPosition(message.position);
       return;
@@ -495,11 +523,15 @@ function connect() {
   });
 }
 
-connect();
+// An extension that was just installed or reloaded can reach a document twice. Only the first overlay connects.
+const scope = globalThis as typeof globalThis & { browserPactOverlay?: true };
+const first = !scope.browserPactOverlay;
+scope.browserPactOverlay = true;
+if (first) connect();
 
 // Chrome closes the ports of a page that it keeps for a step back, and does not tell the page.
 listen<PageTransitionEvent>(window, 'pageshow', (event) => {
-  if (!event.isTrusted || !event.persisted) return;
+  if (!first || !event.isTrusted || !event.persisted) return;
   const kept = shield ? state : null;
   connection?.disconnect();
   disconnected();

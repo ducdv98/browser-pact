@@ -1,0 +1,2 @@
+/* Firefox takes this away when it removes or reloads the extension, and with it everything the overlay shows. */
+browser-pact-overlay { --browser-pact-alive: visible !important; }

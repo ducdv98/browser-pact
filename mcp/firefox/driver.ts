@@ -18,6 +18,8 @@ import { ensureFirefox } from '../start-firefox.ts';
 const tools = new Set([
   'spaces_create', 'spaces_list', 'spaces_rename', 'spaces_switch', 'spaces_close',
   'browser_tabs', 'browser_navigate', 'browser_snapshot', 'browser_frames',
+  'space_claim', 'space_release', 'space_handoff', 'space_resume', 'space_wait_for_control', 'space_status',
+  'space_mark_error',
 ]);
 
 /** A `root` selector, parsed. A point selects no element. */

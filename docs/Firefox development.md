@@ -1,10 +1,31 @@
 # Firefox development build
 
-The Firefox development build runs on Linux with Firefox 162 or later. An Agent can create, list, rename, switch to and close Spaces. It can list, open, select, adopt and close tabs in those Spaces and navigate or reload a managed tab. It can take a Snapshot of a managed tab and list its frames. A tab opened by the Person stays protected from Agent closure after adoption. Navigation can return at commit or load, start without waiting, or wait for a visible CSS selector. A reload can bypass the cache.
+The Firefox development build runs on Linux with Firefox 162 or later. An Agent can create, list, rename, switch to and close Spaces. It can list, open, select, adopt and close tabs in those Spaces and navigate or reload a managed tab. It can take a Snapshot of a managed tab and list its frames. A tab opened by the Person stays protected from Agent closure after adoption. Navigation can return at commit or load, start without waiting, or wait for a visible CSS selector. A reload can bypass the cache. The Person's controls work as described below, with `space_claim`, `space_release`, `space_handoff`, `space_resume`, `space_wait_for_control`, `space_status` and `space_mark_error`.
 
 The MCP server selects Firefox when the state folder's `settings.json` contains `"browser": "firefox"`. The first supported tool starts the Session holder and the browser-pact profile. Set `BROWSER_PACT_FIREFOX` or `firefoxPath` in `settings.json` to choose the executable. The environment variable takes precedence. A matching native host must be registered for the Firefox extension. The development build is in `dist/extension-firefox`.
 
-Other tools, navigation snapshots, the Person's Space controls, the Shield, captures and Saved Space recovery are unavailable in this build. A tab whose context Firefox cannot identify fails with a tool error. Local files and protected browser pages are unavailable to navigation. A hostile process running as the same user can access the Session holder's secret through Firefox's environment. See the [Session holder decision](adr/0003-firefox-session-holder.md) and the [tab command decision](adr/0004-firefox-tab-commands.md).
+Other tools, navigation snapshots, captures, the side panel, the Overview's actions and Saved Space recovery are unavailable in this build. A tab whose context Firefox cannot identify fails with a tool error. Local files and protected browser pages are unavailable to navigation. A hostile process running as the same user can access the Session holder's secret through Firefox's environment. See the [Session holder decision](adr/0003-firefox-session-holder.md) and the [tab command decision](adr/0004-firefox-tab-commands.md).
+
+## Control
+
+A Space page has the Dock and, while the Agent has control or is paused, the Shield, in every frame. Take over and Stop cancel the Agent's commands and refuse new ones. Pause holds them until Resume. Only the Person ends a Take over, by Give back. The toolbar button opens the Overview, and its badge shows what Chrome's shows. The Dock has no Side panel button.
+
+The shortcuts are not Chrome's: `Alt+Shift+K` takes over or gives back, and `Alt+Shift+O` opens the Overview. On Linux, Firefox takes `Alt+Shift` with a menu bar letter for the menu, so Chrome's `Alt+Shift+E` would open Edit.
+
+Firefox has no way to drop all input to a page, so the Shield alone keeps the Person's input out. It takes the Person's clicks (all mouse buttons), keys, wheel with and without `Ctrl`, scrollbar drags, selection and drags in the page and its frames, and the page's access keys. Text composed with a dead key or `Ctrl+Shift+U` is stopped by taking the focus from the field for a moment, so the page sees `blur` and `focus`. It does not cover:
+
+- The browser's own controls: the tabs, the toolbar, the address bar, the menu bar and Firefox's shortcuts that a page cannot cancel. The Person can navigate, reload or close the Space with them.
+- `Shift` with a right click, which opens Firefox's own menu in spite of the page.
+- Pages where Firefox runs no extension scripts, such as `addons.mozilla.org`, the PDF viewer and reader view.
+- The moment between a new document and the arrival of the Space's state.
+
+The Overview can open in a window that does not come to the front (seen under Openbox).
+
+The extension takes no Agent request until the Shield is on the pages that are open. A tab that does not answer, such as one showing a dialog, can delay that.
+
+Tried only with X11 input under Xvfb with Openbox. Not tried: Wayland, a touchscreen, real hardware, an input method such as IBus. The back and forward buttons were tried as X buttons 8 and 9.
+
+If the Broker goes away, the Spaces go back to the Person and the Shield comes down. If the Session holder goes away, so does the Shield, every Space asks the Person to close and restart Firefox, no Space can be given back, and Agent requests are refused. If the extension is removed or reloaded, the Shield and Dock it left stop showing and blocking at once.
 
 ## Snapshot
 
@@ -33,7 +54,7 @@ A very large page takes a few seconds: about 4 s for a long reference page with 
 
 ## Run the Firefox suite
 
-With Xvfb, Openbox and a systemd user manager available, set `BROWSER_PACT_FIREFOX` to the executable and run the Linux suite.
+With Xvfb, Openbox, `/usr/bin/python3` with the X11 and XTest libraries and a systemd user manager available, set `BROWSER_PACT_FIREFOX` to the executable and run the Linux suite.
 
 ```sh
 BROWSER_PACT_FIREFOX=/path/to/firefox npm run test:firefox

@@ -18,6 +18,8 @@ export const unitAreas: Record<string, readonly string[]> = {
     'firefox-broker',
     'firefox-forwarding',
     'firefox-holder',
+    'firefox-lost',
+    'firefox-navigate-step',
     'firefox-read',
     'start-firefox',
   ],
@@ -29,6 +31,8 @@ export const unitAreas: Record<string, readonly string[]> = {
   'Extension builds': [
     'extension-build',
     'extension-platform',
+    'overlay-cover',
+    'shortcut',
   ],
   'CDP policy': [
     'cdp-protocol-diff',

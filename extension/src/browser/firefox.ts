@@ -1,7 +1,47 @@
 import { ProtocolFailure } from '../../../shared/protocol-error.ts';
 
-export const spaceFeaturesUnavailable = 'Spaces, Agent controls, captures and recovery are unavailable in Firefox.';
+export const spaceFeaturesUnavailable = 'Captures, recovery and the Overview actions are unavailable in Firefox.';
 export const debuggerAvailable = false;
+export const panelAvailable = false;
+/** A page key that the overlay cancels does not reach Firefox's own command shortcuts. */
+export const cancelledKeysStopShortcuts = true;
+/**
+ * Firefox stops the content scripts of an extension that is removed or reloaded without telling them, and leaves what
+ * they put in the page. So what the overlay shows must depend on a style sheet that Firefox takes away with them.
+ */
+export const overlayOutlivesExtension = true;
+
+/**
+ * Puts the overlay, with the Shield and the Dock, in every page and frame, those that are open already too. It fails
+ * unless it could, and the extension takes no Agent request before it has.
+ */
+export async function registerOverlay() {
+  const scripts = [{
+    id: 'overlay', js: ['overlay.js'], css: ['overlay.css'], cssOrigin: 'USER' as const, matches: ['<all_urls>'],
+    runAt: 'document_start' as const, allFrames: true, matchOriginAsFallback: true,
+  }];
+  const registered = await chrome.scripting.getRegisteredContentScripts({ ids: ['overlay'] });
+  if (registered.length) await chrome.scripting.updateContentScripts(scripts);
+  else await chrome.scripting.registerContentScripts(scripts);
+  const tabs = await chrome.tabs.query({});
+  // Firefox injects nothing into the pages that are open already.
+  await Promise.all(tabs.map(async ({ id, url, discarded }) => {
+    if (id === undefined || discarded || !/^(https?|file):/.test(url ?? '')) return;
+    try {
+      const frames = await chrome.scripting.executeScript({
+        target: { tabId: id, allFrames: true }, func: () => 'browserPactOverlay' in globalThis, injectImmediately: true,
+      });
+      const frameIds = frames.flatMap(({ frameId, result }) => result === false ? [frameId] : []);
+      if (!frameIds.length) return;
+      const target = { tabId: id, frameIds };
+      await chrome.scripting.insertCSS({ target, files: ['overlay.css'], origin: 'USER' });
+      await chrome.scripting.executeScript({ target, files: ['overlay.js'], injectImmediately: true });
+    } catch (error) {
+      // Firefox keeps every extension out of some sites of its own.
+      if (!/Missing host permission/.test(String(error))) throw error;
+    }
+  }));
+}
 
 // Firefox 162 reports the windowTypes query option as an extension error.
 export async function getBrowserWindows() {

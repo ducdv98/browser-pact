@@ -110,6 +110,7 @@ export type GateReply = { type: 'gate-reply'; id: number; result?: unknown };
 
 export type OverlayRequest =
   | { type: 'heartbeat' }
+  | { type: 'shortcut'; command: string }
   | { type: 'foreign-frame-removed' }
   | { type: 'action'; action: DockAction }
   | { type: 'position-get' }
@@ -126,7 +127,11 @@ export type OverlayRequest =
   | PickInput
   | GateReply;
 
+/** The command shortcuts, for a browser that does not act on a shortcut whose key the Shield cancelled. */
+export type ShortcutList = { type: 'shortcuts'; shortcuts: { command: string; shortcut: string }[] };
+
 export type OverlayUpdate =
+  | ShortcutList
   | { type: 'state'; state: DockState | null }
   | { type: 'position'; position: DockPosition }
   | DockFocus

@@ -153,6 +153,8 @@ export async function startBroker(options: BrokerOptions = {}) {
   let ticker: ReturnType<typeof setInterval> | undefined;
   let closed: Promise<void> | undefined;
   let firefoxHolder: ReturnType<typeof connectFirefoxHolder> | undefined;
+  /** The Session holder went away while this Broker ran. Only a Firefox restart brings it back. */
+  let firefoxLost = false;
   const broker = {
     close: stop,
     // Only broker code can issue a command. Agent approvals use the scoped step handler below.
@@ -246,7 +248,11 @@ export async function startBroker(options: BrokerOptions = {}) {
     }
     if (switching) return fail(switchingMessage);
     if ((agent.requiresFirefox || browser.key === 'firefox') && (browser.key !== 'firefox' || !firefoxHolder?.connected)) {
-      return fail({ code: 'EXTENSION_NOT_CONNECTED', message: 'The Broker is not connected to the browser-pact Firefox profile.' });
+      return fail({
+        code: 'EXTENSION_NOT_CONNECTED',
+        message: firefoxLost ? 'browser-pact lost its connection to Firefox. Close and restart Firefox.'
+          : 'The Broker is not connected to the browser-pact Firefox profile.',
+      });
     }
     if (!extensionReady) return fail(extensionUnavailable);
 
@@ -309,6 +315,7 @@ export async function startBroker(options: BrokerOptions = {}) {
           : process.env.XDG_SESSION_TYPE === 'x11' ? 'x11' : process.env.XDG_SESSION_TYPE === 'wayland' ? 'wayland' : 'other',
       });
       for (const agent of agents.values()) announceAgent(agent, true);
+      if (firefoxLost) sendNativeMessage({ t: 'firefox.lost' });
       if (!extensionReady) {
         extensionReady = true;
         broadcast({ type: 'extension', connected: true });
@@ -430,7 +437,11 @@ export async function startBroker(options: BrokerOptions = {}) {
   }
   server.on('error', fail);
   const holderSecret = process.env[HOLDER_SECRET];
-  if (holderSecret) firefoxHolder = connectFirefoxHolder(paths.home, holderSecret);
+  if (holderSecret) firefoxHolder = connectFirefoxHolder(paths.home, holderSecret, () => {
+    if (shutdown.signal.aborted) return;
+    firefoxLost = true;
+    if (extensionReady) sendNativeMessage({ t: 'firefox.lost' });
+  });
   unsubscribe = native.subscribe(receiveNative, () => fail(new Error('Invalid native message frame.')));
   if (updater) {
     const detach = updater.attach({

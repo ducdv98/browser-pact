@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { gzipSync } from 'node:zlib';
 import { declaration, fieldDeps, findElements } from '../mcp/page-scripts.ts';
 import { firefoxNavigationUrl } from '../shared/firefox-commands.ts';
@@ -5,6 +6,9 @@ import type { FirefoxFrame, FirefoxStep, WalkedDocument } from '../shared/firefo
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 import { MAX_BUFFER_BYTES } from './client-io.ts';
 import { CHUNK_LENGTH, matchRoot, readChunk, walkDocument } from './firefox-walker.ts';
+
+/** How long a navigation that does not wait for the load may take to be refused. */
+const UNANSWERED_MS = 1_000;
 
 type Command = <Result = unknown>(method: string, params: object) => Promise<Result>;
 type Context = { context: string; url: string; children?: Context[] | null };
@@ -113,13 +117,16 @@ export async function executeFirefoxStep(command: Command, step: FirefoxStep): P
     case 'reload': {
       const { context, wait } = step;
       if (wait !== 'none' && wait !== 'complete') break;
+      let sent: Promise<unknown>;
       if (step.kind === 'reload') {
-        return command('browsingContext.reload', { context, wait });
-      }
-      if (step.kind === 'navigate' && typeof step.url === 'string' && firefoxNavigationUrl(step.url)) {
-        return command('browsingContext.navigate', { context, wait, url: step.url });
-      }
-      break;
+        sent = command('browsingContext.reload', { context, wait });
+      } else if (typeof step.url === 'string' && firefoxNavigationUrl(step.url)) {
+        sent = command('browsingContext.navigate', { context, wait, url: step.url });
+      } else break;
+      if (wait === 'complete') return sent;
+      // Firefox can leave a navigation unanswered when the tab was still loading another page, although it
+      // navigates. A refusal comes at once, and the extension watches the tab for the rest.
+      return Promise.race([sent, delay(UNANSWERED_MS, undefined, { ref: false })]);
     }
     case 'page': {
       if (step.selector !== undefined && typeof step.selector !== 'string') break;

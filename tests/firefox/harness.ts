@@ -19,7 +19,7 @@ const broker = fileURLToPath(new URL('../../broker/broker.ts', import.meta.url))
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 const run = promisify(execFile);
 
-export async function firefoxHarness(t: TestContext, options: { brokenStart?: boolean; focusGuard?: boolean; traceCommands?: boolean } = {}) {
+export async function firefoxHarness(t: TestContext, options: { brokenStart?: boolean; focusGuard?: boolean; traceCommands?: boolean; prefs?: string[] } = {}) {
   const state = temporaryHome(t);
   const home = join(state.home, 'home');
   const holderPid = join(state.home, 'holder-pid');
@@ -71,6 +71,7 @@ export async function firefoxHarness(t: TestContext, options: { brokenStart?: bo
     'user_pref("browser.shell.checkDefaultBrowser", false);',
     `user_pref("browser.startup.homepage", ${JSON.stringify(url('/person-tab'))});`,
     ...(options.traceCommands ? ['user_pref("remote.log.level", "Debug");'] : []),
+    ...options.prefs ?? [],
     '',
   ].join('\n'));
   await writeFile(launcher, `#!/bin/bash
@@ -142,6 +143,11 @@ exec ${quote(executable)} "${'${args[@]}'}"${options.traceCommands
 
   return {
     seen, url, lastFocus,
+    /** The state folder, and the processes this harness started. */
+    stateFolder: state.home,
+    async processes() {
+      return { holder: (await pidFrom(holderPid))!, browser: (await pidFrom(browserPid))!, broker: (await pidFrom(brokerPid))! };
+    },
     async openPersonTab(waitForTab: () => Promise<unknown>) {
       const platform = process.env.XDG_SESSION_TYPE === 'wayland' ? 'wayland' : 'x11';
       const script = fileURLToPath(new URL(`../e2e/${platform}-keyboard.py`, import.meta.url));

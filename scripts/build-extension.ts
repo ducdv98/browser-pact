@@ -19,7 +19,11 @@ const firefoxManifest = {
   background: { scripts: ['background.js'], persistent: false },
   sidebar_action: { default_panel: 'panel.html', default_title: 'browser-pact', open_at_install: false },
   action: manifestSource.action,
-  commands: { 'open-overview': manifestSource.commands['open-overview'] },
+  // On Linux, Alt+Shift with a letter of the menu bar opens that menu (E is Edit, S is History) instead.
+  commands: {
+    'toggle-control': { ...manifestSource.commands['toggle-control'], suggested_key: { default: 'Alt+Shift+K' } },
+    'open-overview': { ...manifestSource.commands['open-overview'], suggested_key: { default: 'Alt+Shift+O' } },
+  },
 };
 
 /** Builds the extension into a folder and returns the bundler's report of what went into it. */
@@ -47,7 +51,10 @@ export async function buildExtension(directory?: string, browser: 'chrome' | 'fi
     await cp(new URL(`../extension/src/overview/${file}`, import.meta.url), join(directory, file));
   }
   await cp(new URL('../extension/src/panel/panel.css', import.meta.url), join(directory, 'panel.css'));
-  if (firefox) await cp(new URL('../extension/src/browser/firefox-tab.html', import.meta.url), join(directory, 'firefox-tab.html'));
+  if (firefox) {
+    await cp(new URL('../extension/src/browser/firefox-tab.html', import.meta.url), join(directory, 'firefox-tab.html'));
+    await cp(new URL('../extension/src/browser/firefox-overlay.css', import.meta.url), join(directory, 'overlay.css'));
+  }
   await writeFile(join(directory, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
   return metafile;
 }

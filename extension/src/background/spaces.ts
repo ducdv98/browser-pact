@@ -128,6 +128,7 @@ export class SpaceRegistry {
   private recovering = true;
   private readonly movingPopups = new Set<number>();
   private nextSpaceId = 0;
+  private lost?: ProtocolFailure;
 
   private readonly effects: SpaceEffects;
 
@@ -315,6 +316,8 @@ export class SpaceRegistry {
 
   updateAgent(notice: Agent) {
     const { agentKey, connected } = notice;
+    // Nothing can run any more, so no Agent gets back to a Space.
+    if (connected && this.lost) return;
     const reconnectProof = connected ? notice.reconnectProof : this.agents.get(agentKey)?.reconnectProof;
     if (connected) this.agents.set(agentKey, notice);
     else this.agents.delete(agentKey);
@@ -331,6 +334,7 @@ export class SpaceRegistry {
 
   async claim(id: number, agent: Agent) {
     integer(id, 'spaceId');
+    if (this.lost) throw this.lost;
     const saved = this.dormant.get(id);
     if (saved && !mayReclaim(saved.reclaim, agent.agentKey, agent.reconnectProof)) {
       throw failure('NOT_OWNER', 'Only the original Agent can reclaim this Space.');
@@ -346,6 +350,7 @@ export class SpaceRegistry {
   async assign(id: number, agentKey: string) {
     integer(id, 'spaceId');
     string(agentKey, 'Agent key');
+    if (this.lost) throw this.lost;
     const agent = this.requireAgent(agentKey);
     const reclaim = assignReclaim(this.spaces.get(id)?.reclaim ?? this.dormant.get(id)?.reclaim, agent);
     const space = this.dormant.has(id) ? await this.restoreSaved(id, true) : this.getSpace(id, agent);
@@ -374,6 +379,27 @@ export class SpaceRegistry {
 
   disconnectAgents() {
     for (const agent of this.agents.values()) this.updateAgent({ ...agent, connected: false });
+  }
+
+  /**
+   * The Broker can no longer send anything to Firefox. No Agent can act until Firefox starts again, so each Space goes
+   * back to the Person, who is told to restart it.
+   */
+  browserLost() {
+    const message = 'browser-pact lost its connection to Firefox. Close and restart Firefox.';
+    const reason = failure('EXTENSION_NOT_CONNECTED', message);
+    this.lost = reason;
+    const spaces = [...this.spaces.values()];
+    for (const space of spaces.filter((space) => space.summary.owner !== null)) {
+      space.commands.abort(reason);
+      space.commands = new AbortController();
+      space.queue.executor.cancelQueued(reason.code, reason.message);
+    }
+    this.disconnectAgents();
+    for (const space of spaces) {
+      space.summary.error = message;
+      this.changed(space);
+    }
   }
 
   requireAgent(agentKey: string): Agent {
@@ -638,6 +664,7 @@ export class SpaceRegistry {
 
   personControl(space: Space, event: PersonControl) {
     if (space.closed) throw space.closed;
+    if (this.lost && event.type === 'HUMAN_GIVE_BACK') return;
     const { summary } = space;
     const next = transition(summary, event);
     if (next === summary) return;

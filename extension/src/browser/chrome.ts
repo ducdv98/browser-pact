@@ -2,6 +2,14 @@ import { PANEL_PAGE } from '../panel/messages.ts';
 
 export const spaceFeaturesUnavailable: string | undefined = undefined;
 export const debuggerAvailable = true;
+export const panelAvailable = true;
+/** Chrome acts on its command shortcuts before the page gets the key. */
+export const cancelledKeysStopShortcuts = false;
+/** The overlay hears that its port has closed, and removes itself. */
+export const overlayOutlivesExtension = false;
+
+/** Chrome's manifest declares the overlay. */
+export async function registerOverlay() {}
 
 export function getBrowserWindows() {
   return chrome.windows.getAll({ populate: true, windowTypes: ['normal', 'popup'] });

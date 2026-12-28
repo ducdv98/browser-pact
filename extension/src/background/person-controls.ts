@@ -1,10 +1,10 @@
-import { openPanel } from '#extension-platform';
+import { cancelledKeysStopShortcuts, openPanel } from '#extension-platform';
 import { shieldActive } from '../../../shared/control.ts';
 import { dockView } from '../dock.ts';
 import type { DockAction, DockState } from '../dock.ts';
 import { OVERLAY_PORT } from '../overlay-messages.ts';
 import type { OverlayRequest, OverlayUpdate } from '../overlay-messages.ts';
-import type { SpaceRegistry } from './spaces.ts';
+import type { Space, SpaceRegistry } from './spaces.ts';
 import { OverlayChannel } from './overlay-channel.ts';
 import type { ElementPicker } from './element-picker.ts';
 import { focusClient } from './focus-client.ts';
@@ -26,7 +26,8 @@ function send(port: chrome.runtime.Port, message: OverlayUpdate) {
   }
 }
 
-export function registerPersonControls(registry: SpaceRegistry, recovered: Promise<unknown>, channel = new OverlayChannel(), picker?: ElementPicker) {
+export function registerPersonControls(registry: SpaceRegistry, recovered: Promise<unknown>, channel = new OverlayChannel(), picker?: ElementPicker,
+    openOverview: () => void = () => {}) {
   const overlays = new Map<number, Set<chrome.runtime.Port>>();
   const isFront = followFrontWindow((windowIds) => {
     for (const tabId of overlays.keys()) {
@@ -87,6 +88,10 @@ export function registerPersonControls(registry: SpaceRegistry, recovered: Promi
       } else if (request?.type === 'element-pick-input') {
         const tab = registry.byTab(tabId);
         if (tab?.space.summary.control === 'USER_CONTROL') picker?.input(tab, sender.frameId ?? 0, port, request);
+      } else if (request?.type === 'shortcut' && cancelledKeysStopShortcuts) {
+        const space = registry.byTab(tabId)?.space;
+        if (request.command === 'open-overview') openOverview();
+        else if (request.command === 'toggle-control' && space) toggle(space);
       } else if (request?.type === 'heartbeat') {
         send(port, { type: 'state', state: stateFor(tabId) });
       } else if (request?.type === 'dock-focus') {
@@ -101,6 +106,13 @@ export function registerPersonControls(registry: SpaceRegistry, recovered: Promi
         dockAction(tabId, request.action);
       }
     });
+    if (cancelledKeysStopShortcuts) {
+      // Read for each document, so a shortcut that the Person changed counts from the next page.
+      void chrome.commands.getAll().then((commands) => {
+        const shortcuts = commands.flatMap(({ name, shortcut }) => name && shortcut ? [{ command: name, shortcut }] : []);
+        if (ports.has(port)) send(port, { type: 'shortcuts', shortcuts });
+      });
+    }
     void recovered.then(() => {
       if (ports.has(port)) {
         send(port, { type: 'state', state: stateFor(tabId) });
@@ -114,7 +126,10 @@ export function registerPersonControls(registry: SpaceRegistry, recovered: Promi
     const focused = (await chrome.windows.getAll()).find((window) => window.focused);
     if (focused?.id === undefined) return;
     const space = registry.spaceInWindow(focused.id);
-    if (!space) return;
+    if (space) toggle(space);
+  }
+
+  function toggle(space: Space) {
     if (shieldActive(space.summary)) registry.personControl(space, { type: 'HUMAN_TAKEOVER' });
     else if (space.summary.control === 'USER_CONTROL' && registry.owner(space)) {
       registry.personControl(space, { type: 'HUMAN_GIVE_BACK' });

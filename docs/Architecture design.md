@@ -50,7 +50,7 @@ Read the diagram top down for an agent command and bottom up for an action by th
 | --- | --- | --- | --- |
 | MCP client ↔ MCP server | stdio | MCP JSON-RPC (official SDK) | Tools only |
 | MCP server ↔ broker | Unix socket `run/broker.sock` | Newline-delimited JSON | `hello` (protocol, token, agentKey, agentName, reconnectSecret) → `welcome`; `req` {id, op, args} → `res` {id, ok, result \| error}; `evt` |
-| Broker ↔ extension | Chrome native messaging (stdin/stdout) | 32-bit length-prefixed JSON | `req` with agentKey stamped, `agent` connect/disconnect with proof, `ping`/`pong`, `ready`, `features`, `quiet`/`quietDone`, `update`, `idle?`/`idle`, `prepare`/`prepared`, `unreserve`, `reload`/`reloadDeclined` |
+| Broker ↔ extension | Chrome native messaging (stdin/stdout) | 32-bit length-prefixed JSON | `req` with agentKey stamped, `agent` connect/disconnect with proof, `ping`/`pong`, `ready`, `features`, `quiet`/`quietDone`, `update`, `idle?`/`idle`, `prepare`/`prepared`, `unreserve`, `reload`/`reloadDeclined`; in Firefox also `firefox.done`/`firefox.step` and `firefox.lost` |
 | Service worker ↔ content script | `chrome.tabs.sendMessage` | Acknowledged messages | Control state, cursor moves, permits, input-seen queries |
 
 The 30 broker operations are `hello`, `capabilities`, `spaces.list/create/close/switch/rename`, `space.claim/release/handoff/resume/setStatus/markError`, `space.giveBackNote`, `space.authorizeGiveBackNotes`, `space.readGiveBackNote`, `tabs.list/create/close/activate/navigate/adopt`, `downloads.list`, `cdp`, `input.batch`, `screenshot`, `record.state`, `panel.report`, `panel.report-copy`, and `run.cancel`.
@@ -134,7 +134,10 @@ Every failure crosses the wire as `{code, message, data?}` and reaches the agent
 | Tab closed during a command | `TAB_CLOSED` or `DEBUGGER_DETACHED` in under 3 s |
 | Navigation | Debugger stays; refs go stale (`ELEMENT_NOT_FOUND: stale`); shield re-applied at `document_start` |
 | Agent process exits | Space → `USER(agent-disconnected)`, shield off, queue rejected |
-| Extension reloaded or removed | Content scripts detect a dead runtime and remove the shield within 2 s |
+| Extension reloaded or removed | Content scripts detect a dead runtime and remove the shield within 2 s. In Firefox the overlay stops showing and blocking when Firefox takes away the extension's style sheet |
+| Firefox: Session holder lost | `browserLost`: Spaces go to the Person, no Agent gets back, every Space asks for a Firefox restart |
+| Firefox: overlay cannot be put on the pages | The extension does not connect to the Broker, and tries again |
+| Firefox: Person's command shortcuts on a Space page | Run by the overlay, which cancels the keys (`shortcuts` / `shortcut` messages) |
 | Service worker restart | Reconcile live windows, detach old debuggers, Spaces restored released |
 | Chrome restart | Spaces dormant under Saved Spaces; reopen on original reconnect or the person’s Restore |
 | Protected page (`chrome://`) | `PROTECTED_PAGE`, never a fake success |
@@ -146,7 +149,7 @@ Create tests first, then build until they pass. A test is never loosened to get 
 | Layer | What | How we use it |
 | --- | --- | --- |
 | Typecheck | `tsc -p tsconfig.json` (TypeScript 7) | Required on every PR |
-| Unit | 78 files, `node --test tests/unit/*.test.ts`, under a minute | Written first from the spec; every PR |
+| Unit | 82 files, `node --test tests/unit/*.test.ts`, under a minute | Written first from the spec; every PR |
 | End to end | 53 files, real Chrome with a temporary profile, the extension loaded, the real broker and MCP server; human input simulated as trusted events | Written first from the spec; run per area locally, full suite in CI |
 | Manual | 7 `*.manual.ts` scripts (demo video, visual, Claude Code session, site), and one for a GNOME Wayland session | Run before releases on macOS; the GNOME one on Linux |
 | Benchmark | `bench/agent.ts`, `bench/run.ts` against the quiz site | Check the bench |
