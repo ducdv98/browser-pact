@@ -1,0 +1,9 @@
+# Firefox keeps its session in a separate holder
+
+Firefox gives one process the WebDriver BiDi session for its run. The Session holder is a separate process so Firefox and its session survive a Broker restart. The holder starts Firefox with the browser-pact profile under the state folder, immediately creates the session and installs the built extension. Firefox chooses a free loopback address and reports it to the holder that launched it. One holder serves a state folder. After startup fails or Firefox exits, the holder ends the process group it started, with a bounded grace period, and closes its launch pipes before exiting.
+
+The holder accepts commands over a private Unix socket. It sends a fresh random secret through a pipe to the Firefox launcher, which puts the secret in Firefox's environment for the native Broker to inherit. The Firefox startup path clears Node debug settings from the environments it passes to its children. The secret stays out of files, logs and command lines. A Broker that presents the secret takes over the connection even if the old Broker's socket has yet to close. Only Broker code can forward commands, and the Broker must obtain the extension's approval for Agent commands. Space ownership and control decisions belong to the extension.
+
+Concurrent MCP callers share the same startup attempt and receive the same result, including a failure before the holder socket opens. A later request can retry a failed startup. A BiDi reply that would exceed 4 MiB on the holder socket fails only its request with a size error. A BiDi command deadline returns `TIMEOUT`.
+
+A hostile process running as the same user can read Firefox's environment and use the secret to bypass the Broker. A local process can also race the holder for the WebDriver BiDi session. If Firefox refuses the holder's session, startup reports the refusal.

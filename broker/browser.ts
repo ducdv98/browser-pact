@@ -32,5 +32,6 @@ export function parentBrowser(): BrowserIdentity {
   if (/(?:^|\/)(?:chrome|google-chrome|google chrome)(?:[- ][\w ]+)?(?:\.app\/|$)/.test(path)) {
     return { key: 'chrome', name: 'Google Chrome' };
   }
+  if (/(?:^|\/)firefox(?:-bin|-esr)?$/.test(path)) return { key: 'firefox', name: 'Firefox' };
   return { key: 'unknown' };
 }

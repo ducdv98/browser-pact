@@ -3,6 +3,7 @@ import { createServer } from 'node:net';
 import type { Socket } from 'node:net';
 import { homedir } from 'node:os';
 import packageInfo from '../package.json' with { type: 'json' };
+import { firefoxUnavailable, HOLDER_SECRET } from '../firefox/holder-wire.ts';
 import { cleanAgentName, resolveStateFolder } from '../shared/identity.ts';
 import { PROTOCOL_VERSION } from '../shared/protocol.ts';
 import type {
@@ -10,6 +11,7 @@ import type {
 } from '../shared/protocol.ts';
 import { parentBrowser } from './browser.ts';
 import { MAX_LINE_BYTES, readClientLines, sendClient } from './client-io.ts';
+import { connectFirefoxHolder } from './firefox-holder.ts';
 import { createFocusGuard, runCommand } from './focus-guard.ts';
 import type { FocusGuard } from './focus-guard.ts';
 import { jsonObject, parseMessage, readNative, sendNative } from './native-io.ts';
@@ -114,7 +116,7 @@ function minimumProtocol(home: string) {
   return PROTOCOL_VERSION - 1;
 }
 
-export async function startBroker(options: BrokerOptions = {}): Promise<{ close(): Promise<void> }> {
+export async function startBroker(options: BrokerOptions = {}) {
   const native = options.native ?? stdioLink;
   const { updater, focusGuard } = options;
   const agents = new Map<string, Agent>();
@@ -133,6 +135,15 @@ export async function startBroker(options: BrokerOptions = {}): Promise<{ close(
   let unsubscribe = () => {};
   let ticker: ReturnType<typeof setInterval> | undefined;
   let closed: Promise<void> | undefined;
+  let firefoxHolder: ReturnType<typeof connectFirefoxHolder> | undefined;
+  const broker = {
+    close: stop,
+    // Only broker code can issue a command. Neither incoming message handler dispatches here.
+    async firefoxCommand<Result = unknown>(method: string, params: object): Promise<Result> {
+      if (!firefoxHolder) throw firefoxUnavailable('This Broker has no Firefox session.');
+      return firefoxHolder.command<Result>(method, params);
+    },
+  };
 
   const sendNativeMessage = (message: BrokerToExtension) => native.send(message);
 
@@ -315,6 +326,7 @@ export async function startBroker(options: BrokerOptions = {}): Promise<{ close(
     extensionReady = false;
     clearInterval(ticker);
     unsubscribe();
+    firefoxHolder?.close();
     broadcast({ type: 'extension', connected: false });
     if (options.native === undefined) {
       process.stdin.destroy();
@@ -349,14 +361,16 @@ export async function startBroker(options: BrokerOptions = {}): Promise<{ close(
   if (serving) await focusGuard?.repair();
   if (shutdown.signal.aborted) {
     if (server.listening) server.close();
-    return { close: stop };
+    return broker;
   }
   if (!serving) {
     log('Another browser owns the Broker socket.');
     if (options.native === undefined) process.stdin.resume();
-    return { close: stop };
+    return broker;
   }
   server.on('error', fail);
+  const holderSecret = process.env[HOLDER_SECRET];
+  if (holderSecret) firefoxHolder = connectFirefoxHolder(paths.home, holderSecret);
   unsubscribe = native.subscribe(receiveNative, () => fail(new Error('Invalid native message frame.')));
   if (updater) {
     const detach = updater.attach({
@@ -377,7 +391,7 @@ export async function startBroker(options: BrokerOptions = {}): Promise<{ close(
     }
   }
   log('Broker ready');
-  return { close: stop };
+  return broker;
 }
 
 function productionUpdater(home: string) {

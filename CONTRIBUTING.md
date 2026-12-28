@@ -25,10 +25,10 @@ npm run typecheck
 
 The Firefox development build goes into `dist/extension-firefox`. It bundles the shared background as an event page and uses the shared Overview and sidebar. The background connects to the native host when it is installed. The overlay is bundled for the upcoming Firefox Shield support. Spaces, Agent controls, captures and recovery are unavailable in this build. Firefox stores checkpoints in extension-only session storage.
 
-Run the Firefox smoke test with Firefox 162 or later on Linux. Set `BROWSER_PACT_FIREFOX` to the executable path.
+Build the extension before running the Firefox smoke tests with Firefox 162 or later on Linux. Set `BROWSER_PACT_FIREFOX` to the executable path. The Session holder also accepts `firefoxPath` in the state folder’s `settings.json`. The environment variable takes precedence.
 
 ```sh
-systemd-run --user --scope -q -p MemoryMax=6G node --test tests/firefox/extension.smoke.ts
+systemd-run --user --scope -q -p MemoryMax=6G xvfb-run -a node --test tests/firefox/*.smoke.ts
 ```
 
 ## Unit tests

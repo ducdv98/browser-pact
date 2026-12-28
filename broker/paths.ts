@@ -21,11 +21,11 @@ function privateDirectory(path: string) {
   chmodSync(path, 0o700);
 }
 
-export function brokerPaths(home = resolveStateFolder(homedir(), process.env)) {
+export function brokerPaths(home = resolveStateFolder(homedir(), process.env), socket = 'broker.sock') {
   const run = join(home, 'run');
   privateDirectory(home);
   privateDirectory(run);
-  return { home, run, socket: join(run, 'broker.sock') };
+  return { home, run, socket: join(run, socket) };
 }
 
 export function loadToken(home: string): string {
@@ -102,7 +102,7 @@ function socketAnswers(path: string): Promise<boolean> {
   });
 }
 
-function removeRecoveryLock(lock: string, owner: string) {
+function removeProcessLock(lock: string, owner: string) {
   try {
     unlinkSync(join(lock, owner));
   } catch (error) {
@@ -115,8 +115,16 @@ function removeRecoveryLock(lock: string, owner: string) {
   }
 }
 
-async function lockSocketRecovery(run: string, signal: AbortSignal): Promise<() => void> {
-  const lock = join(run, '.socket-recovery');
+type ProcessLock = { ownerPath: string; unlock: () => void };
+
+export function lockProcess(run: string, name: string, signal: AbortSignal): Promise<ProcessLock>;
+export function lockProcess<T>(
+  run: string, name: string, signal: AbortSignal, joinOwner: (ownerPath: string, pid: number) => T | undefined,
+): Promise<ProcessLock | { joined: T }>;
+export async function lockProcess<T>(
+  run: string, name: string, signal: AbortSignal, joinOwner?: (ownerPath: string, pid: number) => T | undefined,
+): Promise<ProcessLock | { joined: T }> {
+  const lock = join(run, name);
   const candidate = mkdtempSync(join(run, `${process.pid}-`));
   const owner = basename(candidate);
   try {
@@ -126,7 +134,7 @@ async function lockSocketRecovery(run: string, signal: AbortSignal): Promise<() 
       try {
         // An atomic rename publishes the owner and cannot replace a nonempty lock.
         renameSync(candidate, lock);
-        return () => removeRecoveryLock(lock, owner);
+        return { ownerPath: join(lock, owner), unlock: () => removeProcessLock(lock, owner) };
       } catch (error) {
         if (!isErrno(error, 'ENOTEMPTY', 'EEXIST')) throw error;
       }
@@ -138,14 +146,16 @@ async function lockSocketRecovery(run: string, signal: AbortSignal): Promise<() 
       }
       if (!holder) continue;
       const pid = Number(holder.split('-')[0]);
-      if (!Number.isSafeInteger(pid) || pid < 1) throw new Error('Invalid socket recovery lock.');
+      if (!Number.isSafeInteger(pid) || pid < 1) throw new Error('Invalid process lock.');
       try {
         process.kill(pid, 0);
       } catch (error) {
         if (!isErrno(error, 'ESRCH')) throw error;
-        removeRecoveryLock(lock, holder);
+        removeProcessLock(lock, holder);
         continue;
       }
+      const joined = joinOwner?.(join(lock, holder), pid);
+      if (joined !== undefined) return { joined };
       await delay(10, undefined, { signal });
     }
   } finally {
@@ -161,7 +171,7 @@ export async function listenPrivately(
   const { run, socket: path } = paths;
   if (!await tryListen(server, path)) {
     if (await socketAnswers(path)) return false;
-    const unlock = await lockSocketRecovery(run, signal);
+    const { unlock } = await lockProcess(run, '.socket-recovery', signal);
     try {
       const socket = lstatSync(path, { throwIfNoEntry: false });
       if (socket) {

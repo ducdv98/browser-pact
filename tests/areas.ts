@@ -10,6 +10,11 @@ export const unitAreas: Record<string, readonly string[]> = {
   Executor: ['executor'],
   Broker: ['broker'],
   'Broker client': ['broker-client'],
+  'Firefox Session holder': [
+    'firefox-broker',
+    'firefox-holder',
+    'start-firefox',
+  ],
   'Browser driver': ['browser-driver-boundary'],
   'Extension builds': [
     'extension-build',

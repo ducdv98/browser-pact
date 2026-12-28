@@ -95,6 +95,12 @@ The mechanism that blocks the Person's input during an Agent action and lets thr
 
 ### Parts behind the scenes
 
+**browser-pact profile**:
+The separate Firefox profile that browser-pact opens for Agents.
+
+**Session holder**:
+The process that starts Firefox with the browser-pact profile and holds its WebDriver BiDi session.
+
 **Broker**:
 The local process that connects Agents to the browser extension and checks they are allowed to connect.
 _Avoid_: bridge, host, daemon

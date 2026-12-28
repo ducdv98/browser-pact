@@ -165,7 +165,7 @@ A socket that has not authenticated within 5 s is destroyed. On success the brok
 {"t":"welcome","agentKey":"...","extensionReady":true,"browser":{"key":"chrome","name":"Google Chrome"},"version":"1.0.0"}
 ```
 
-`browser` names the browser that started this broker, found from the parent process's executable (`/proc/<ppid>/exe` on Linux, `ps -o comm=` on macOS) matched against known install paths of Chrome, Brave, Edge and Chromium; otherwise `{"key":"unknown"}`.
+`browser` names the browser that started this broker, found from the parent process's executable (`/proc/<ppid>/exe` on Linux, `ps -o comm=` on macOS) matched against known executable names for Chrome, Brave, Edge, Chromium and Firefox; otherwise `{"key":"unknown"}`.
 
 **Requests and responses:**
 
@@ -954,11 +954,15 @@ The server looks up the batch at the outer reply boundary and rechecks authoriza
 
 ### Local transport
 
-- No TCP listener anywhere. Unix socket in `~/.browser-pact/run/` (folder 0700, socket 0600).
+- The Chrome Broker uses a Unix socket in `~/.browser-pact/run/` (folder 0700, socket 0600).
 - 256-bit token, mode 0600, in the first message, constant-time compare, unauthenticated sockets dropped after 5 s, token redacted from logs.
 - Chrome starts the broker only for `chrome-extension://<fixed id>/` listed in the native host manifest’s `allowed_origins`. The extension id is pinned by the `key` in `manifest.json`.
 - The broker stamps every request with the connection’s `agentKey` (a client cannot send another one); the extension enforces ownership per Space and tab. CDP events go only to the connected, proof-matched owner.
 - Person actions come only from the extension’s own pages or from a content script acting on its own tab’s Space. Dock buttons ignore untrusted (script-generated) clicks.
+
+### Firefox development build
+
+The Session holder starts Firefox with the browser-pact profile and acquires the WebDriver BiDi session on loopback. It accepts commands only from a Broker that presents the secret inherited from Firefox. A replacement Broker that presents the secret can take over while the old socket is still open. Concurrent MCP requests share one startup attempt and its outcome. A failed attempt can be retried by a new request. The holder ends the process group it launched after Firefox exits or startup fails. A command deadline returns `TIMEOUT`. If a BiDi reply would exceed the socket’s 4 MiB limit, the holder returns a size error for that request and keeps the socket open. A hostile process running as the same user can read the secret from Firefox’s environment or race the holder for the session. See the [Session holder decision](adr/0003-firefox-session-holder.md).
 
 ### CDP policy (checked in the extension, in this order)
 
@@ -1274,6 +1278,7 @@ One file per module, pure where possible. `tests/areas.ts` names the test files 
 - **Control transitions:** Every cell of the transition table.
 - **Executor:** Order, pause wait and timeout, deadlines that stand still during a pause, cancel, exclusive.
 - **Broker:** Auth, protocol, agentKey rules, size limits, events routing; runs the real broker against a fake extension over stdio.
+- **Firefox Session holder:** Launch, session exclusivity, startup errors, concurrent MCP starts, Broker authentication and reconnect, command forwarding and Firefox exit.
 - **Broker client:** Connection to the broker, matching replies, reconnect.
 - **Browser driver:** Chrome protocol commands and events stay in the Chrome driver and Chrome-only tools.
 - **Extension builds:** Both manifests and their bundles, browser-specific API behavior, sender validation, and checkpoint storage access.

@@ -1,0 +1,152 @@
+import { spawn } from 'node:child_process';
+import { closeSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { createConnection } from 'node:net';
+import type { Socket } from 'node:net';
+import { homedir } from 'node:os';
+import { resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { readClientLines } from '../broker/client-io.ts';
+import { parseMessage } from '../broker/native-io.ts';
+import { brokerPaths, lockProcess } from '../broker/paths.ts';
+import { firefoxChildEnv, firefoxUnavailable, HOLDER_SOCKET, STARTUP_TIMEOUT_MS, writeHolder } from '../firefox/holder-wire.ts';
+import { resolveStateFolder } from '../shared/identity.ts';
+import { ProtocolFailure } from '../shared/protocol-error.ts';
+
+function connect(path: string): Promise<Socket | undefined> {
+  return new Promise((connected, reject) => {
+    const socket = createConnection(path);
+    socket.on('error', (error: NodeJS.ErrnoException) => {
+      socket.destroy();
+      if (error.code === 'ENOENT' || error.code === 'ECONNREFUSED') connected(undefined);
+      else reject(error);
+    });
+    socket.once('connect', () => connected(socket));
+  });
+}
+
+function checkStatus(reply: ReturnType<typeof parseMessage>) {
+  if (reply?.t === 'status' && reply.ready === true) return;
+  throw firefoxUnavailable(
+    reply?.t === 'status' && typeof reply.error === 'string' ? reply.error : 'Invalid Firefox startup response.',
+  );
+}
+
+async function waitForStartup(socket: Socket, signal: AbortSignal) {
+  const status = Promise.withResolvers<ReturnType<typeof parseMessage>>();
+  socket.once('close', () => status.reject(firefoxUnavailable('The Firefox Session holder closed during startup.')));
+  const abort = () => status.reject(signal.reason);
+  try {
+    signal.throwIfAborted();
+    signal.addEventListener('abort', abort, { once: true });
+    readClientLines(socket, (line) => status.resolve(parseMessage(line)));
+    writeHolder(socket, { t: 'status' });
+    checkStatus(await status.promise);
+  } finally {
+    signal.removeEventListener('abort', abort);
+    socket.destroy();
+  }
+}
+
+function joinAttempt(ownerPath: string, pid: number) {
+  try {
+    // The descriptor keeps this attempt readable after the owner releases the lock.
+    return { fd: openSync(ownerPath, 'r'), pid };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
+async function waitForAttempt({ fd, pid }: NonNullable<ReturnType<typeof joinAttempt>>, signal: AbortSignal) {
+  try {
+    let report = Buffer.alloc(0);
+    for (;;) {
+      let ownerExited = false;
+      try {
+        process.kill(pid, 0);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+        ownerExited = true;
+      }
+      const chunk = readFileSync(fd);
+      if (chunk.length) {
+        report = Buffer.concat([report, chunk]);
+        if (report.at(-1) === 0x0a) {
+          checkStatus(parseMessage(report));
+          return true;
+        }
+      }
+      if (ownerExited) return false;
+      await delay(10, undefined, { signal });
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
+async function startHolder(home: string, path: string, signal: AbortSignal): Promise<Socket> {
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../firefox/session-holder.ts', import.meta.url))], {
+    detached: true, env: firefoxChildEnv(home), stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  let report = '';
+  let failure: string | undefined;
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => { report = (report + chunk).slice(-4_096); });
+  child.stderr.on('error', () => {});
+  child.once('error', (error) => { failure = error.message; });
+  child.once('close', () => { failure ??= report.trim() || 'The Firefox Session holder exited before it could start.'; });
+  child.unref();
+  // Poll only for the private startup socket. Firefox chooses its own address inside the holder.
+  try {
+    for (;;) {
+      const socket = await connect(path);
+      if (socket) return socket;
+      if (failure) throw firefoxUnavailable(failure);
+      await delay(20, undefined, { signal });
+    }
+  } finally {
+    // The detached holder can outlive the MCP server, including the server that started it.
+    // Drain diagnostics while this MCP server is alive without keeping it running.
+    const stderr = child.stderr as typeof child.stderr & { unref(): void };
+    stderr.unref();
+  }
+}
+
+function startupFailure(error: unknown, deadline: AbortSignal) {
+  if (error instanceof ProtocolFailure) return error;
+  return firefoxUnavailable(deadline.aborted ? 'Timed out starting the Firefox Session holder.'
+    : `Could not start the Firefox Session holder. ${error instanceof Error ? error.message : ''}`.trimEnd());
+}
+
+/** Prepare Firefox for a tool that needs it. The tool boundary renders a ProtocolFailure. */
+export async function ensureFirefox(state = resolveStateFolder(homedir(), process.env)): Promise<void> {
+  if (process.platform !== 'linux') throw firefoxUnavailable('Firefox tools require Linux.');
+  const deadline = AbortSignal.timeout(STARTUP_TIMEOUT_MS + 5_000);
+  try {
+    const paths = brokerPaths(resolve(state), HOLDER_SOCKET);
+    for (;;) {
+      const lock = await lockProcess(paths.run, '.firefox-start', deadline, joinAttempt);
+      if ('joined' in lock) {
+        if (await waitForAttempt(lock.joined, deadline)) return;
+        continue;
+      }
+      try {
+        let status: { t: 'status'; ready: boolean; error?: string } = { t: 'status', ready: true };
+        try {
+          const socket = await connect(paths.socket) ?? await startHolder(paths.home, paths.socket, deadline);
+          await waitForStartup(socket, deadline);
+        } catch (error) {
+          const failure = startupFailure(error, deadline);
+          status = { t: 'status', ready: false, error: failure.message };
+          throw failure;
+        } finally {
+          writeFileSync(lock.ownerPath, JSON.stringify(status) + '\n');
+        }
+      } finally {
+        lock.unlock();
+      }
+      return;
+    }
+  } catch (error) {
+    throw startupFailure(error, deadline);
+  }
+}

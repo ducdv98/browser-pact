@@ -2,7 +2,7 @@ import type { Socket } from 'node:net';
 import type { BrokerToClient } from '../shared/protocol.ts';
 
 export const MAX_LINE_BYTES = 1024 * 1024;
-const MAX_BUFFER_BYTES = 4 * MAX_LINE_BYTES;
+export const MAX_BUFFER_BYTES = 4 * MAX_LINE_BYTES;
 
 export function readClientLines(socket: Socket, receive: (line: Buffer) => void) {
   let parts: Buffer[] = [];
