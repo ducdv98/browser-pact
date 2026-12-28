@@ -1,3 +1,4 @@
+import { openOrClosedShadowRoot } from '#extension-platform';
 import { checkTypingFocus, describeElement, findFocusedElement } from '../../shared/focus.ts';
 import { CLAIM_KEY } from './overlay-messages.ts';
 import type { AgentPoint, GateRequest, HitResult, Permit, PermitReport } from './overlay-messages.ts';
@@ -53,7 +54,7 @@ function deepElementAt(x: number, y: number, skip: Element): Element | null {
   const at = (root: DocumentOrShadowRoot) => root.elementsFromPoint(x, y).find((candidate) => candidate !== skip) ?? null;
   let element = at(document);
   for (let depth = 0; element && depth < 50; depth += 1) {
-    const root = element instanceof HTMLElement ? chrome.dom.openOrClosedShadowRoot(element) : element.shadowRoot;
+    const root = element instanceof HTMLElement ? openOrClosedShadowRoot(element) : element.shadowRoot;
     const inner = root && at(root);
     if (!inner || inner === element) break;
     element = inner;

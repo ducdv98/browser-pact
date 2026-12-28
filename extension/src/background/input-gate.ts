@@ -1,3 +1,4 @@
+import { debuggerApi } from '#extension-platform';
 import { askTimeoutMs, createInputDeadline, inputOutcome, inputPaused, isInputPaused, permitHasTime, PERMIT_ASK_TOTAL_MS, PERMIT_LIFETIME_MS, PERMIT_REASK_MS } from '../../../shared/input-deadline.ts';
 import type { InputDeadline, InputProgress } from '../../../shared/input-deadline.ts';
 import { inputBlockedMessage } from '../../../shared/input-blocked.ts';
@@ -166,7 +167,7 @@ export class InputGate {
       // A JavaScript dialog freezes its page, so a step that opens one cannot finish until the dialog is answered.
       if (method === 'Page.javascriptDialogOpening' && !source.sessionId) { dialogOpen = true; dialogOpened.resolve(); }
     };
-    chrome.debugger.onEvent.addListener(onDebugger);
+    debuggerApi().onEvent.addListener(onDebugger);
     /** Chrome or the page can forget a button or key that is held through a pause, so what has begun ends first. */
     const keysHeld = new Map<unknown, Frame>();
     const { confirmed: confirmedBefore } = progress;
@@ -650,7 +651,7 @@ export class InputGate {
       clearTimeout(timer);
       ended = true;
       chrome.webNavigation.onCommitted.removeListener(onCommitted);
-      chrome.debugger.onEvent.removeListener(onDebugger);
+      debuggerApi().onEvent.removeListener(onDebugger);
       // Chrome can have closed the gate although its answer never came.
       attachment ??= this.sessions.attachment(tab);
       progress.expired = deadline.expired;

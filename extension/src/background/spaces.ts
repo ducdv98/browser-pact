@@ -1,3 +1,4 @@
+import { getLastFocusedNormalWindow, pendingTabUrl, spaceFeaturesUnavailable } from '#extension-platform';
 import { gate, initialControl, shieldActive, transition } from '../../../shared/control.ts';
 import type { ControlEvent, ControlSnapshot, GateDecision } from '../../../shared/control.ts';
 import { isLocalUrl, LOCAL_URL_MESSAGE } from '../../../shared/local-url.ts';
@@ -49,7 +50,7 @@ export interface Space {
 function snapshotTab({ tabId, openedBy, managed, info, local }: SpaceTab): TabSummary {
   return {
     tabId, openedBy, managed, active: info.active,
-    ...(local || isLocalUrl(info.url) || isLocalUrl(info.pendingUrl) ? {} : { url: info.url, title: info.title }),
+    ...(local || isLocalUrl(info.url) || isLocalUrl(pendingTabUrl(info)) ? {} : { url: info.url, title: info.title }),
   };
 }
 
@@ -64,7 +65,7 @@ function spaceName(value: unknown) {
 async function openWindow(url: string, focused = false) {
   if (!focused) await focusClient.quietBeforeWindow();
   const options = { url, focused, type: 'normal' } as const;
-  const lastFocused = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => undefined);
+  const lastFocused = await getLastFocusedNormalWindow().catch(() => undefined);
   const bounds = lastFocused?.state !== 'minimized' && lastFocused?.width && lastFocused.height
     ? { width: lastFocused.width, height: lastFocused.height, left: lastFocused.left, top: lastFocused.top }
     : { width: 1440, height: 900 };
@@ -78,7 +79,7 @@ async function openWindow(url: string, focused = false) {
 async function waitForFirstCommit(tabId: number): Promise<chrome.tabs.Tab> {
   const { promise, resolve, reject } = Promise.withResolvers<chrome.tabs.Tab>();
   const inspect = (tab: chrome.tabs.Tab) => {
-    if (tab.url && !tab.pendingUrl) resolve(tab);
+    if (tab.url && !pendingTabUrl(tab)) resolve(tab);
   };
   const updated: Parameters<typeof chrome.tabs.onUpdated.addListener>[0] = (id, _change, tab) => {
     if (id === tabId) inspect(tab);
@@ -140,11 +141,13 @@ export class SpaceRegistry {
       const entry = this.discover(tab);
       if (entry) return this.refreshTabOrder(entry.space);
     }));
-    chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId }) => this.observe(() => {
-      const opener = this.tabs.get(sourceTabId);
-      if (!opener?.managed || opener.space.summary.control !== 'AGENT_CONTROL' || opener.space.closing) return;
-      return this.joinPopup(opener, tabId);
-    }));
+    if (!spaceFeaturesUnavailable) {
+      chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId }) => this.observe(() => {
+        const opener = this.tabs.get(sourceTabId);
+        if (!opener?.managed || opener.space.summary.control !== 'AGENT_CONTROL' || opener.space.closing) return;
+        return this.joinPopup(opener, tabId);
+      }));
+    }
     chrome.tabs.onAttached.addListener((id) => this.observe(async () => {
       const tab = await chrome.tabs.get(id).catch(() => undefined);
       const entry = tab && this.discover(tab);
@@ -319,7 +322,7 @@ export class SpaceRegistry {
       if (space.summary.owner !== agentKey || space.ownerProof !== reconnectProof) continue;
       this.apply(space, { type: connected ? 'AGENT_RECONNECTED' : 'AGENT_DISCONNECTED', agent: agentKey }, notice);
     }
-    if (connected) {
+    if (connected && !spaceFeaturesUnavailable) {
       for (const { id, reclaim } of this.dormant.values()) {
         if (mayReclaim(reclaim, agentKey, reconnectProof)) void this.restoreSaved(id, false).catch(() => undefined);
       }
@@ -509,7 +512,7 @@ export class SpaceRegistry {
     const tabId = info.id!;
     const tab: SpaceTab = {
       tabId, space, openedBy, managed, info, lifetime: new AbortController(), localDocument: new AbortController(),
-      local: isLocalUrl(info.url) || isLocalUrl(info.pendingUrl),
+      local: isLocalUrl(info.url) || isLocalUrl(pendingTabUrl(info)),
       foreignFrames: new EventTarget(),
     };
     space.tabs.set(tabId, tab);
@@ -525,7 +528,7 @@ export class SpaceRegistry {
     try {
       const info = await chrome.tabs.get(tabId);
       if (space.closed || space.closing || space.summary.control !== 'AGENT_CONTROL') return;
-      if (isLocalUrl(info.pendingUrl) || isLocalUrl(info.url)) return;
+      if (isLocalUrl(pendingTabUrl(info)) || isLocalUrl(info.url)) return;
       if (info.windowId !== space.windowId) {
         if (this.windows.has(info.windowId)) return;
         await chrome.tabs.move(tabId, { windowId: space.windowId, index: -1 });
@@ -551,7 +554,7 @@ export class SpaceRegistry {
     const opener = info.openerTabId === undefined ? undefined : this.tabs.get(info.openerTabId);
     const chromePage = /^(?:chrome(?:-search)?:\/\/(?:newtab|new-tab-page)|about:newtab)/i;
     const agentPopup = opener?.space === space && opener.managed && space.summary.control === 'AGENT_CONTROL'
-      && !chromePage.test(info.pendingUrl ?? info.url ?? '');
+      && !chromePage.test(pendingTabUrl(info) ?? info.url ?? '');
     const tab = this.registerTab(space, info, agentPopup ? 'agent' : 'user', agentPopup);
     this.effects.changed();
     return tab;

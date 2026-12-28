@@ -1,3 +1,4 @@
+import { debuggerAvailable, finalDownloadUrl } from '#extension-platform';
 import type { SpaceRegistry, SpaceTab } from './spaces.ts';
 
 interface Entry { id: number; spaceId: number; startedAt: number }
@@ -11,9 +12,10 @@ export class Downloads {
 
   constructor(registry: SpaceRegistry) {
     this.registry = registry;
+    if (!debuggerAvailable) return;
     chrome.downloads.onCreated.addListener((item) => {
       const now = Date.now();
-      const index = this.pending.findIndex((entry) => now - entry.at < 10_000 && (entry.url === item.url || entry.url === item.finalUrl));
+      const index = this.pending.findIndex((entry) => now - entry.at < 10_000 && (entry.url === item.url || entry.url === finalDownloadUrl(item)));
       if (index < 0) return;
       const [match] = this.pending.splice(index, 1);
       this.entries.push({ id: item.id, spaceId: match.spaceId, startedAt: now });
@@ -32,7 +34,7 @@ export class Downloads {
     const items = await Promise.all(mine.map(async (entry) => {
       const [item] = await chrome.downloads.search({ id: entry.id });
       return item && {
-        id: item.id, filename: item.filename, url: item.finalUrl || item.url, state: item.state,
+        id: item.id, filename: item.filename, url: finalDownloadUrl(item) || item.url, state: item.state,
         bytes: item.fileSize > 0 ? item.fileSize : item.bytesReceived, startedAt: entry.startedAt, mime: item.mime,
       };
     }));

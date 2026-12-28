@@ -23,3 +23,4 @@ export const EXTENSION_PUBLIC_KEY =
   'NBzvwUbHHz+9g8qF7z8EampJ7DfT8DN75sfIRl2SbvMNI5bhNhB5aNI0j7sJ/RevcnIEPqA1G9sw/goq5NQkFZdqI8ytc14' +
   'Cr6f7hX6U9FoleRy5xX22jiCfHVs/tgVcoEud+Ljo2znvNH8h4vVUIK5Rz+mn6mGu/gVt9YvzQZtVXUlGGF8PIElZVbWWxX7bKApwIDAQAB';
 export const EXTENSION_ID = 'bboaejlofhalolhoecncfilkhiihdkfi';
+export const FIREFOX_EXTENSION_ID = 'browser-pact@browser-pact.dev';

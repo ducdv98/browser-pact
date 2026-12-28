@@ -1,3 +1,4 @@
+import { openPanel } from '#extension-platform';
 import { shieldActive } from '../../../shared/control.ts';
 import { dockView } from '../dock.ts';
 import type { DockAction, DockState } from '../dock.ts';
@@ -8,7 +9,6 @@ import { OverlayChannel } from './overlay-channel.ts';
 import type { ElementPicker } from './element-picker.ts';
 import { focusClient } from './focus-client.ts';
 import { followFrontWindow } from './front-window.ts';
-import { openPanel } from './panel-open.ts';
 
 const controlEvents = {
   'Take over': 'HUMAN_TAKEOVER',

@@ -1,3 +1,4 @@
+import { debuggerApi } from '#extension-platform';
 import type { OperationArgs } from '../../../shared/protocol.ts';
 import type { RecordingMode } from '../overlay-messages.ts';
 import { failure } from './failure.ts';
@@ -9,7 +10,7 @@ const DRAW_LIMIT_MS = 1_000;
 /** Makes Chrome draw a tab that it does not draw by itself, such as one behind another. Nothing uses the picture. */
 async function draw(tabId: number) {
   await Promise.race([
-    chrome.debugger.sendCommand({ tabId }, 'Page.captureScreenshot', { format: 'jpeg', quality: 1 }).catch(() => undefined),
+    debuggerApi().sendCommand({ tabId }, 'Page.captureScreenshot', { format: 'jpeg', quality: 1 }).catch(() => undefined),
     new Promise((resolve) => setTimeout(resolve, DRAW_LIMIT_MS)),
   ]);
 }
@@ -39,9 +40,9 @@ export function recordMode(registry: SpaceRegistry, updateOverlay: (tabId: numbe
       const tab = registry.byTab(tabId);
       if (!tab || registry.owner(tab.space) !== agent) throw failure('NOT_OWNER', 'This agent does not own the Space.');
       tab.lifetime.signal.throwIfAborted();
-      if (method === 'Page.stopScreencast') return chrome.debugger.sendCommand({ tabId }, method);
+      if (method === 'Page.stopScreencast') return debuggerApi().sendCommand({ tabId }, method);
       if (!Number.isSafeInteger(params.sessionId)) throw failure('BAD_REQUEST', 'Pass a screencast frame session id.');
-      return chrome.debugger.sendCommand({ tabId }, method, { sessionId: params.sessionId });
+      return debuggerApi().sendCommand({ tabId }, method, { sessionId: params.sessionId });
     },
     async set(agent: Agent, { tabId, mode }: OperationArgs['record.state'], signal?: AbortSignal) {
       if (mode !== 'live' && mode !== 'clean' && mode !== null) {

@@ -1,3 +1,4 @@
+import { getBrowserWindows, getLastFocusedNormalWindow, pendingTabUrl } from '#extension-platform';
 import { OVERVIEW_PAGE } from '../overview/messages.ts';
 import type { SpaceRegistry } from './spaces.ts';
 
@@ -47,11 +48,11 @@ export function registerOverviewOpen(registry: Pick<SpaceRegistry, 'isSpaceWindo
 
   async function open() {
     await Promise.all([recovered, historyLoaded]);
-    const windows = await chrome.windows.getAll({ populate: true, windowTypes: ['normal', 'popup'] });
+    const windows = await getBrowserWindows();
     await waitForRestoreWindowIds?.();
     const ordinary = windows.filter((window): window is chrome.windows.Window & { id: number } =>
       window.id !== undefined && !registry.isSpaceWindow(window.id));
-    const lastFocused = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => undefined);
+    const lastFocused = await getLastFocusedNormalWindow().catch(() => undefined);
     const focusOrder = [...focusHistory];
     const recency = (window: chrome.windows.Window & { id: number }) => focusOrder.lastIndexOf(window.id);
     const lastAccess = (window: chrome.windows.Window) => Math.max(0, ...(window.tabs ?? []).map((tab) => tab.lastAccessed ?? 0));
@@ -61,7 +62,7 @@ export function registerOverviewOpen(registry: Pick<SpaceRegistry, 'isSpaceWindo
 
     for (const window of ordinary) {
       if (registry.isSpaceWindow(window.id)) continue;
-      const overview = window.tabs?.find((tab) => tab.url === url || tab.pendingUrl === url);
+      const overview = window.tabs?.find((tab) => tab.url === url || pendingTabUrl(tab) === url);
       if (overview?.id === undefined) continue;
       try {
         await chrome.tabs.update(overview.id, { active: true });

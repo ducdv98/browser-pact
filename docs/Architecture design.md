@@ -38,7 +38,7 @@ Read the diagram top down for an agent command and bottom up for an action by th
 | Scripts | `scripts/build.mjs`, `build-release.mjs`, `install.mjs`, `doctor.ts`, `isolated-chrome.mjs`, `verify-release.mjs`, `smoke-release.mjs`, `cdp-protocol-diff.mjs`, `e2e-ci.mjs`, `e2e-shard.mjs` | Build, install, diagnostics, release, CI helpers |
 | Test fixtures | `test-site/`, `demo/shop/`, `tests/fixtures/` | Local pages for e2e; demo shop with bugs |
 
-**Build outputs.** esbuild bundles the extension into `dist/extension` (background, overlay, overview, panel) and the release into `broker.mjs`, `mcp/server.mjs`, `mcp/run-worker.mjs`, `mcp/recording-player.html`, `bin/recover.mjs` and `extension/`.
+**Build outputs.** esbuild bundles the background, overlay, overview and panel into `dist/extension` for Chrome and `dist/extension-firefox` for Firefox. The release build produces `broker.mjs`, `mcp/server.mjs`, `mcp/run-worker.mjs`, `mcp/recording-player.html`, `bin/recover.mjs` and `extension/`.
 
 **Installed layout** (`~/.browser-pact`): `token`, `run/broker.sock`, `versions/<v>/`, `current` symlink, `extension/` (the folder Chrome loads), `bin/browser-pact-broker` launcher, `update.json`, `settings.json`, `logs/`, `reports/`, `recordings/`, `captures/`.
 
@@ -146,7 +146,7 @@ Create tests first, then build until they pass. A test is never loosened to get 
 | Layer | What | How we use it |
 | --- | --- | --- |
 | Typecheck | `tsc -p tsconfig.json` (TypeScript 7) | Required on every PR |
-| Unit | 68 files, `node --test tests/unit/*.test.ts`, under a minute | Written first from the spec; every PR |
+| Unit | 70 files, `node --test tests/unit/*.test.ts`, under a minute | Written first from the spec; every PR |
 | End to end | 53 files, real Chrome with a temporary profile, the extension loaded, the real broker and MCP server; human input simulated as trusted events | Written first from the spec; run per area locally, full suite in CI |
 | Manual | 7 `*.manual.ts` scripts (demo video, visual, Claude Code session, site), and one for a GNOME Wayland session | Run before releases on macOS; the GNOME one on Linux |
 | Benchmark | `bench/agent.ts`, `bench/run.ts` against the quiz site | Check the bench |

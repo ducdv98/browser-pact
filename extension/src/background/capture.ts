@@ -1,3 +1,4 @@
+import { createPreviewCanvas, pendingTabUrl } from '#extension-platform';
 import type { JsonObject, OperationArgs } from '../../../shared/protocol.ts';
 import type { DebuggerSessions, PreviewCommand } from './debugger-sessions.ts';
 import { failure } from './failure.ts';
@@ -36,7 +37,7 @@ async function encodePreview(data: string, viewportWidth: number) {
   try {
     const width = Math.min(PREVIEW_WIDTH, viewportWidth, bitmap.width);
     const height = Math.max(1, Math.round(bitmap.height * width / bitmap.width));
-    const canvas = new OffscreenCanvas(width, height);
+    const canvas = createPreviewCanvas(width, height);
     const context = canvas.getContext('2d');
     if (!context) throw failure('INTERNAL', 'Could not resize the preview.');
     context.drawImage(bitmap, 0, 0, width, height);
@@ -73,7 +74,7 @@ export class Capture {
     space.controlChanges.addEventListener('change', () => control.abort(), { once: true, signal });
     const stillActive = async () => {
       const live = await interruptible(chrome.tabs.get(tabId), signal);
-      return !signal.aborted && live.windowId === space.windowId && live.active && live.url === url && !live.pendingUrl;
+      return !signal.aborted && live.windowId === space.windowId && live.active && live.url === url && !pendingTabUrl(live);
     };
     try {
       if (!await stillActive() || signal.aborted) return null;

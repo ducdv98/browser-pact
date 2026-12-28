@@ -1,19 +1,31 @@
-import { cp, readFile, writeFile } from 'node:fs/promises';
+import { cp, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { EXTENSION_PUBLIC_KEY } from '../shared/identity.ts';
-
-const readJson = async (url: URL) => JSON.parse(await readFile(url, 'utf8')) as Record<string, unknown>;
+import manifestSource from '../extension/manifest.json' with { type: 'json' };
+import { EXTENSION_PUBLIC_KEY, FIREFOX_EXTENSION_ID } from '../shared/identity.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
+const firefoxManifest = {
+  manifest_version: manifestSource.manifest_version,
+  name: manifestSource.name,
+  version: manifestSource.version,
+  browser_specific_settings: {
+    gecko: { id: FIREFOX_EXTENSION_ID, strict_min_version: '162.0' },
+  },
+  permissions: ['tabs', 'storage', 'nativeMessaging'],
+  background: { scripts: ['background.js'], persistent: false },
+  sidebar_action: { default_panel: 'panel.html', default_title: 'browser-pact', open_at_install: false },
+  action: manifestSource.action,
+  commands: { 'open-overview': manifestSource.commands['open-overview'] },
+};
+
 /** Builds the extension into a folder and returns the bundler's report of what went into it. */
-export async function buildExtension(directory = join(root, 'dist/extension')) {
-  const manifest = {
-    ...(await readJson(new URL('../extension/manifest.json', import.meta.url))),
-    key: EXTENSION_PUBLIC_KEY,
-  };
+export async function buildExtension(directory?: string, browser: 'chrome' | 'firefox' = 'chrome') {
+  const firefox = browser === 'firefox';
+  directory ??= join(root, firefox ? 'dist/extension-firefox' : 'dist/extension');
+  const manifest = firefox ? firefoxManifest : { ...manifestSource, key: EXTENSION_PUBLIC_KEY };
 
   const { metafile } = await build({
     absWorkingDir: root,
@@ -24,7 +36,8 @@ export async function buildExtension(directory = join(root, 'dist/extension')) {
       panel: 'extension/src/panel/panel.ts',
     },
     bundle: true,
-    target: 'chrome125',
+    target: firefox ? 'firefox162' : 'chrome125',
+    ...(firefox && { conditions: ['firefox'] }),
     outdir: directory,
     metafile: true,
   });
@@ -37,4 +50,4 @@ export async function buildExtension(directory = join(root, 'dist/extension')) {
   return metafile;
 }
 
-if (import.meta.main) await buildExtension();
+if (import.meta.main) await Promise.all([buildExtension(), buildExtension(undefined, 'firefox')]);

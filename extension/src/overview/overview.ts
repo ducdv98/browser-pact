@@ -1,3 +1,4 @@
+import { spaceFeaturesUnavailable } from '#extension-platform';
 import { activeTab, cardModel, filterCounts, matchesFilter } from './cards.ts';
 import type { CardFilter, OverviewSpace } from './cards.ts';
 import { OVERVIEW_PORT } from './messages.ts';
@@ -26,6 +27,11 @@ const assignError = element('assign-error');
 const savedSection = element('saved-spaces');
 const savedList = element('saved-list');
 const notifyMe = hook<HTMLButtonElement>(document, 'notify-me');
+
+if (spaceFeaturesUnavailable) {
+  connectionStatus.textContent = spaceFeaturesUnavailable;
+  filters.hidden = notifyMe.hidden = true;
+}
 
 const theme = matchMedia('(prefers-color-scheme: dark)');
 const setTheme = () => { document.body.dataset.theme = theme.matches ? 'dark' : 'light'; };
@@ -456,6 +462,10 @@ function connect() {
   connection.onMessage.addListener((message: OverviewUpdate) => {
     if (port !== connection) return;
     if (message.type === 'state') {
+      if (spaceFeaturesUnavailable) {
+        showStatus(message);
+        return;
+      }
       spaces = message.spaces.sort((a, b) => a.createdAt - b.createdAt || a.spaceId - b.spaceId);
       if (!connected) void refreshNotifySwitch(connection);
       setConnected(true);

@@ -8,6 +8,7 @@ import type { SpaceRegistry } from './spaces.ts';
 
 function browserIdentity(): BrowserIdentity {
   const agent = navigator as Navigator & { userAgentData?: { brands: { brand: string }[] } };
+  if (/\bFirefox\//.test(agent.userAgent)) return { key: 'firefox', name: 'Firefox' };
   const brands = agent.userAgentData?.brands.map(({ brand }) => brand) ?? [];
   if (brands.includes('Brave')) return { key: 'brave', name: 'Brave' };
   if (brands.includes('Microsoft Edge') || /\bEdg\//.test(agent.userAgent)) return { key: 'edge', name: 'Microsoft Edge' };

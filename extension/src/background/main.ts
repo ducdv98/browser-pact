@@ -1,3 +1,4 @@
+import { spaceFeaturesUnavailable } from '#extension-platform';
 import { NATIVE_HOST_NAME } from '../../../shared/identity.ts';
 import { shieldActive } from '../../../shared/control.ts';
 import { protocolError } from '../../../shared/protocol-error.ts';
@@ -121,6 +122,9 @@ function canDeliverGiveBackNotes(space: Space, agent: Agent) {
 
 async function operate(agent: Agent, request: BrokerRequest, queuedSignal?: AbortSignal) {
   const { op, args } = request;
+  if (spaceFeaturesUnavailable && op !== 'hello' && !(op === 'spaces.list' && args.spaceId === undefined)) {
+    throw failure('UNSUPPORTED', spaceFeaturesUnavailable);
+  }
   switch (op) {
     case 'hello': return { ok: true };
     case 'spaces.list': {
@@ -335,12 +339,14 @@ registerOverviewOpen(registry, recovered, () => registry.waitForRestoreWindowIds
 registerOverviewActions(registry, recovered);
 registerOverviewApi(registry, checkpoint, recovered);
 const notifyHandoff = registerHandoffNotice(registry, recovered);
-chrome.alarms.onAlarm.addListener(({ name }) => {
-  if (name === savedSpaceExpiryAlarm) void recovered.then(() => registry.expireSaved(Date.now()));
-});
-void chrome.alarms.get(savedSpaceExpiryAlarm).then((alarm) => {
-  if (!alarm) return chrome.alarms.create(savedSpaceExpiryAlarm, { periodInMinutes: 60 });
-}).catch(() => undefined);
+if (!spaceFeaturesUnavailable) {
+  chrome.alarms.onAlarm.addListener(({ name }) => {
+    if (name === savedSpaceExpiryAlarm) void recovered.then(() => registry.expireSaved(Date.now()));
+  });
+  void chrome.alarms.get(savedSpaceExpiryAlarm).then((alarm) => {
+    if (!alarm) return chrome.alarms.create(savedSpaceExpiryAlarm, { periodInMinutes: 60 });
+  }).catch(() => undefined);
+}
 const updateOverlays = registerPersonControls(registry, recovered, channel, picker);
 registerDockPrefs(registry, recovered);
 const connectAfterRecovery = () => { void recovered.then(connect); };

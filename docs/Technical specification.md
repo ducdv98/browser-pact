@@ -1251,7 +1251,7 @@ Tarball `manifest.json`: `{"name": "browser-pact", "version": "X.Y.Z", "protocol
 
 | Command | Does |
 | --- | --- |
-| `npm run build` | esbuild bundles the extension into `dist/extension`: `background.js` (ES module), `overlay.js`, `overview`, `panel` pages, icons, `manifest.json`, with source maps |
+| `npm run build` | Builds the Chrome extension in `dist/extension` and the Firefox development extension in `dist/extension-firefox` |
 | `npm run build:release` | Release tarball and `manifest.json` (see Releases) |
 | `npm run typecheck` | `tsc` over everything |
 | `npm test` | Unit tests, `node --test tests/unit/*.test.ts`, under a minute |
@@ -1276,6 +1276,7 @@ One file per module, pure where possible. `tests/areas.ts` names the test files 
 - **Broker:** Auth, protocol, agentKey rules, size limits, events routing; runs the real broker against a fake extension over stdio.
 - **Broker client:** Connection to the broker, matching replies, reconnect.
 - **Browser driver:** Chrome protocol commands and events stay in the Chrome driver and Chrome-only tools.
+- **Extension builds:** Both manifests and their bundles, browser-specific API behavior, sender validation, and checkpoint storage access.
 - **CDP policy:** Deny-list, site scope per method, trace config, known methods snapshot.
 - **Path guard:** Every rule, including symlinks and file identity; saves while links are swapped.
 - **Redaction:** Credentials in bodies, forms, headers, cookies and URLs; other text stays as it is.

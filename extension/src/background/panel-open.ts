@@ -1,13 +1,5 @@
-import { PANEL_PAGE } from '../panel/messages.ts';
+import { openPanel } from '#extension-platform';
 import type { SpaceRegistry } from './spaces.ts';
-
-export async function openPanel(tabId: number) {
-  // Queue both calls inside the user gesture that requested the panel.
-  await Promise.all([
-    chrome.sidePanel.setOptions({ tabId, path: PANEL_PAGE, enabled: true }),
-    chrome.sidePanel.open({ tabId }),
-  ]);
-}
 
 export function registerPanelShortcut(registry: SpaceRegistry) {
   chrome.commands.onCommand.addListener((command, tab) => {

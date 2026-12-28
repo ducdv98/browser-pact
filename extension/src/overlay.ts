@@ -1,3 +1,4 @@
+import { isForeignExtensionFrame, openOrClosedShadowRoot } from '#extension-platform';
 import type { DockState } from './dock.ts';
 import { createAgentCursor, cursorStyles } from './agent-cursor.ts';
 import { createAgentField, fieldStyles } from './agent-field.ts';
@@ -13,7 +14,6 @@ import { nextPaint } from './next-paint.ts';
 import { pageFocus, restoreFocus } from './page-focus.ts';
 
 const topFrame = window === window.top;
-const extensionId = chrome.runtime.id;
 const host = document.createElement('browser-pact-overlay');
 host.popover = 'manual';
 const shadow = host.attachShadow({ mode: 'closed' });
@@ -240,7 +240,7 @@ function collectModals(root: Element | ShadowRoot, modals: Element[]) {
   modals.push(...root.querySelectorAll('dialog:modal'));
   const visitShadow = (element: Element) => {
     if (element === host || !(element instanceof HTMLElement)) return;
-    const shadowRoot = chrome.dom.openOrClosedShadowRoot(element);
+    const shadowRoot = openOrClosedShadowRoot(element);
     if (!shadowRoot) return;
     if (!observed.has(shadowRoot)) {
       observer.observe(shadowRoot, observerOptions);
@@ -286,8 +286,7 @@ function removeForeignFrames(root: ParentNode) {
 
 function removeForeignFrame(frame: HTMLIFrameElement | HTMLFrameElement) {
   if (frame instanceof HTMLIFrameElement && frame.hasAttribute('srcdoc')) return;
-  const id = /^chrome-extension:\/\/([a-p]{32})(?=[/?#]|$)/i.exec(frame.src)?.[1];
-  if (id && id.toLowerCase() !== extensionId) {
+  if (isForeignExtensionFrame(frame.src)) {
     frame.remove();
     send({ type: 'foreign-frame-removed' });
   }
@@ -321,7 +320,7 @@ listen(document, 'fullscreenchange', raise);
 function checkShadowFocus(event: Event) {
   // A newly attached shadow root can open a modal before the observer sees it.
   if (!state || !(event.target instanceof HTMLElement) || event.target === host) return;
-  const root = chrome.dom.openOrClosedShadowRoot(event.target);
+  const root = openOrClosedShadowRoot(event.target);
   if (!root || observed.has(root)) return;
   queueMicrotask(raise);
 }

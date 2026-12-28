@@ -14,3 +14,7 @@ The failures in the spec: Firefox closed, holder lost, broker restart, extension
 - A broker restart and an update leave Firefox running and Agents able to continue.
 - With the holder gone, commands are refused and the Person is told to restart Firefox.
 - After a Firefox restart, Saved Spaces can be restored and reclaimed by the rules Chrome follows.
+
+## Comments
+
+**2026-12-28, from ticket 06.** Firefox checkpoints use `storage.session`. Content scripts cannot read it, and Firefox clears it on restart. Saved Spaces need a persistent store that content scripts cannot access.

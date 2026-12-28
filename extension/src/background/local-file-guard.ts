@@ -1,3 +1,4 @@
+import { debuggerAvailable, pendingTabUrl } from '#extension-platform';
 import { isLocalUrl, LOCAL_URL_MESSAGE } from '../../../shared/local-url.ts';
 import type { JsonObject } from '../../../shared/protocol.ts';
 import { failure } from './failure.ts';
@@ -31,6 +32,7 @@ export class LocalFileGuard {
   constructor(registry: SpaceRegistry, detach: LocalFileGuard['detach']) {
     this.registry = registry;
     this.detach = detach;
+    if (!debuggerAvailable) return;
     chrome.webNavigation.onBeforeNavigate.addListener(({ tabId, frameId, url }) => {
       if (frameId === 0 && isLocalUrl(url)) this.mark(tabId);
     });
@@ -53,13 +55,13 @@ export class LocalFileGuard {
     });
     chrome.tabs.onUpdated.addListener((tabId, _change, tab) => {
       if (isLocalUrl(tab.url)) this.mark(tabId, undefined, true);
-      else if (isLocalUrl(tab.pendingUrl)) this.mark(tabId);
+      else if (isLocalUrl(pendingTabUrl(tab))) this.mark(tabId);
     });
   }
 
   inspect(tab: SpaceTab, info: chrome.tabs.Tab, recover = false) {
     if (isLocalUrl(info.url)) this.mark(tab.tabId, undefined, true);
-    else if (isLocalUrl(info.pendingUrl)) this.mark(tab.tabId);
+    else if (isLocalUrl(pendingTabUrl(info))) this.mark(tab.tabId);
     if (recover) return;
     if (tab.local || tab.blockedLocal) {
       tab.blockedLocal = false;

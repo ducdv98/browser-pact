@@ -1,3 +1,4 @@
+import { debuggerApi, debuggerAvailable, pendingTabUrl } from '#extension-platform';
 import { shieldActive } from '../../../shared/control.ts';
 import { isLocalUrl } from '../../../shared/local-url.ts';
 import type { InputDocument, JsonObject } from '../../../shared/protocol.ts';
@@ -115,7 +116,8 @@ export class DebuggerSessions {
   constructor(registry: SpaceRegistry) {
     this.registry = registry;
     this.guard = new LocalFileGuard(registry, (tabId, reason) => this.detach(tabId, reason));
-    chrome.debugger.onDetach.addListener(({ tabId }, reason) => {
+    if (!debuggerAvailable) return;
+    debuggerApi().onDetach.addListener(({ tabId }, reason) => {
       if (tabId === undefined) return;
       const session = this.sessions.get(tabId);
       const tab = session?.tab ?? this.previewTargets.get(tabId);
@@ -138,7 +140,7 @@ export class DebuggerSessions {
         registry.emit(session.tab.space, { type: 'debugger-detached', tabId, reason }, session.owner);
       }
     });
-    chrome.debugger.onEvent.addListener((source, method, params) => {
+    debuggerApi().onEvent.addListener((source, method, params) => {
       if (source.tabId === undefined) return;
       const session = this.sessions.get(source.tabId);
       if (!session) return;
@@ -170,7 +172,7 @@ export class DebuggerSessions {
     }
     signal.throwIfAborted();
     if (panel && (tab.local || tab.blockedLocal)) throw localFailure();
-    if (protectedPage(current.url) || protectedPage(current.pendingUrl)) {
+    if (protectedPage(current.url) || protectedPage(pendingTabUrl(current))) {
       throw failure('PROTECTED_PAGE', 'Chrome protects this page from the debugger. Navigate to a web page.');
     }
     if (panel && current.url && this.dismissedPreviews.get(tab) === current.url) {
@@ -258,7 +260,7 @@ export class DebuggerSessions {
       for (const child of [undefined, ...session.children.keys()]) {
         for (const domain of Object.keys(panelDomains)) {
           if (session.domainChanges.get(child ? `${child}:${domain}` : domain)?.enabled) continue;
-          void chrome.debugger.sendCommand(target(tab.tabId, child), `${domain}.disable`).catch(() => undefined);
+          void debuggerApi().sendCommand(target(tab.tabId, child), `${domain}.disable`).catch(() => undefined);
         }
       }
     };
@@ -284,7 +286,7 @@ export class DebuggerSessions {
     if (!session.panel || session.controller.signal.aborted || session.tab.localDocument.signal.aborted) return;
     await Promise.allSettled(Object.entries(panelDomains).flatMap(([domain, params]) =>
       session.domainChanges.get(sessionId ? `${sessionId}:${domain}` : domain)?.enabled ? [] :
-        [chrome.debugger.sendCommand(target(session.tab.tabId, sessionId), `${domain}.enable`, params)]));
+        [debuggerApi().sendCommand(target(session.tab.tabId, sessionId), `${domain}.enable`, params)]));
   }
 
   async withPreview<T>(tab: SpaceTab, signal: AbortSignal, capture: (command: PreviewCommand) => Promise<T>) {
@@ -302,7 +304,7 @@ export class DebuggerSessions {
       signal.throwIfAborted();
       const current = await this.inspect(tab);
       signal.throwIfAborted();
-      if (protectedPage(current.url) || protectedPage(current.pendingUrl)) {
+      if (protectedPage(current.url) || protectedPage(pendingTabUrl(current))) {
         throw failure('PROTECTED_PAGE', 'Chrome protects this page from the debugger.');
       }
       if (current.url && this.dismissedPreviews.get(tab) === current.url) {
@@ -319,13 +321,13 @@ export class DebuggerSessions {
       const command: PreviewCommand = <Result>(method: PreviewMethod, params?: JsonObject) => {
         signal.throwIfAborted();
         const result = session ? this.send<Result>(session, method, params)
-          : chrome.debugger.sendCommand(destination, method, params) as Promise<Result>;
+          : debuggerApi().sendCommand(destination, method, params) as Promise<Result>;
         return interruptible(result, signal);
       };
       return await capture(command);
     } finally {
       this.previewTargets.delete(tabId);
-      if (attached) await chrome.debugger.detach(destination).catch(() => undefined);
+      if (attached) await debuggerApi().detach(destination).catch(() => undefined);
       this.previewing.delete(tabId);
       resolve();
     }
@@ -341,11 +343,11 @@ export class DebuggerSessions {
     for (;;) {
       signal.throwIfAborted();
       try {
-        return await chrome.debugger.attach(target(tabId), '1.3');
+        return await debuggerApi().attach(target(tabId), '1.3');
       } catch (error) {
         const leftover = /already attached/i.test(chromeMessage(error));
         if (performance.now() > deadline || (!leftover && !foreignFrameRefusal(error))) throw error;
-        if (leftover) await chrome.debugger.detach(target(tabId)).catch(() => undefined);
+        if (leftover) await debuggerApi().detach(target(tabId)).catch(() => undefined);
         await interruptible(new Promise<void>((resolve) => setTimeout(resolve, 50)), signal);
       }
     }
@@ -356,7 +358,7 @@ export class DebuggerSessions {
     const deadline = performance.now() + 2_000;
     for (;;) {
       try {
-        return await chrome.debugger.detach(target(tabId));
+        return await debuggerApi().detach(target(tabId));
       } catch (error) {
         if (performance.now() > deadline || !foreignFrameRefusal(error)) return;
         await new Promise<void>((resolve) => setTimeout(resolve, 50));
@@ -402,9 +404,10 @@ export class DebuggerSessions {
   }
 
   static async detachStale() {
-    const targets = await chrome.debugger.getTargets();
+    if (!debuggerAvailable) return;
+    const targets = await debuggerApi().getTargets();
     await Promise.allSettled(targets.flatMap(({ tabId, attached }) =>
-      attached && tabId !== undefined ? [chrome.debugger.detach({ tabId })] : []));
+      attached && tabId !== undefined ? [debuggerApi().detach({ tabId })] : []));
   }
 
   detach(tabId: number, reason: ProtocolFailure) {
@@ -441,7 +444,7 @@ export class DebuggerSessions {
     const destination = target(session.tab.tabId, sessionId);
     const toggle = /^(\w+)\.(enable|disable)$/.exec(method);
     const keepForPanel = session.panel && toggle?.[2] === 'disable' && Object.hasOwn(panelDomains, toggle[1]);
-    const response = (keepForPanel ? Promise.resolve({}) : chrome.debugger.sendCommand(destination, method, params)) as Promise<T>;
+    const response = (keepForPanel ? Promise.resolve({}) : debuggerApi().sendCommand(destination, method, params)) as Promise<T>;
     if (method === 'Page.captureScreenshot') {
       const capture = response.then(() => undefined, () => undefined).finally(() => session.captures.delete(capture));
       session.captures.add(capture);
@@ -467,7 +470,7 @@ export class DebuggerSessions {
     const sessionId = source.sessionId;
     if (method === 'Fetch.requestPaused' && isLocalUrl((params.request as JsonObject | undefined)?.url)) {
       const deny = () => {
-        const denial = chrome.debugger.sendCommand(source, 'Fetch.failRequest', {
+        const denial = debuggerApi().sendCommand(source, 'Fetch.failRequest', {
           requestId: params.requestId, errorReason: 'BlockedByClient',
         }).catch(() => undefined).finally(() => session.localDenials.delete(denial));
         session.localDenials.add(denial);

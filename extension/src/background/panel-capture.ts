@@ -1,3 +1,4 @@
+import { debuggerApi, pendingTabUrl } from '#extension-platform';
 import { contentType, decodeText, maskBody, maskCredentials, maskUrl } from '../../../shared/credential-mask.ts';
 import { isLocalUrl } from '../../../shared/local-url.ts';
 import type { JsonObject } from '../../../shared/protocol.ts';
@@ -81,7 +82,8 @@ class TabCapture {
 
   private start() {
     const location = this.location();
-    const { url, pendingUrl } = this.tab.info;
+    const { url } = this.tab.info;
+    const pendingUrl = pendingTabUrl(this.tab.info);
     if (this.watch.signal.aborted || this.attaching || this.attached || (!url && !pendingUrl) ||
         location === this.failedLocation || this.tab.local || this.tab.blockedLocal ||
         isLocalUrl(url) || isLocalUrl(pendingUrl)) return;
@@ -112,13 +114,12 @@ class TabCapture {
   }
 
   private location() {
-    const { url, pendingUrl } = this.tab.info;
-    return JSON.stringify([url, pendingUrl]);
+    return JSON.stringify([this.tab.info.url, pendingTabUrl(this.tab.info)]);
   }
 
   snapshot(id?: number): PanelTraffic {
     this.start();
-    if (this.watch.signal.aborted || this.tab.local || isLocalUrl(this.tab.info.pendingUrl)) return { network: [], console: [] };
+    if (this.watch.signal.aborted || this.tab.local || isLocalUrl(pendingTabUrl(this.tab.info))) return { network: [], console: [] };
     return {
       network: [...this.network.values()].map(({ row }) => row),
       console: this.console,
@@ -248,7 +249,7 @@ class TabCapture {
     if (this.pendingBodies >= 16) return;
     const generation = this.generation;
     this.pendingBodies++;
-    void chrome.debugger.sendCommand(source, 'Network.getResponseBody', { requestId }).then((value) => {
+    void debuggerApi().sendCommand(source, 'Network.getResponseBody', { requestId }).then((value) => {
       if (generation !== this.generation || this.watch.signal.aborted || this.tab.local ||
           !this.network.has(detail.id)) return;
       const { body, base64Encoded } = value as { body: string; base64Encoded: boolean };

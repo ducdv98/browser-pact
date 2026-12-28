@@ -3,6 +3,12 @@
   "version": "1.0.1",
   "private": true,
   "type": "module",
+  "imports": {
+    "#extension-platform": {
+      "firefox": "./extension/src/browser/firefox.ts",
+      "default": "./extension/src/browser/chrome.ts"
+    }
+  },
   "license": "MIT",
   "engines": {
     "node": "^24.15.0 || >=26"

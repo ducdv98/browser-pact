@@ -1,3 +1,4 @@
+import { openCheckpointStorage, pendingTabUrl } from '#extension-platform';
 import { reclaimForSave } from '../../../shared/reclaim.ts';
 import { readCheckpoint, serializeCheckpoint } from './checkpoint-model.ts';
 import type { SavedSpace } from './checkpoint-model.ts';
@@ -7,6 +8,7 @@ import { decideRecovery } from './recovery.ts';
 import type { SpaceRegistry } from './spaces.ts';
 
 export class Checkpoint {
+  private storage?: Awaited<ReturnType<typeof openCheckpointStorage>>;
   private epoch?: string;
   private ready = false;
   private dirty = false;
@@ -21,9 +23,9 @@ export class Checkpoint {
   async recover(isBrowserStartup = () => false) {
     let publishReloadEpoch = false;
     try {
-      await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+      const storage = this.storage = await openCheckpointStorage();
       const [{ spaceEpoch }, { spaceCheckpoint }] = await Promise.all([
-        chrome.storage.session.get('spaceEpoch'), chrome.storage.local.get('spaceCheckpoint'),
+        chrome.storage.session.get('spaceEpoch'), storage.get('spaceCheckpoint'),
       ]);
       const checkpoint = readCheckpoint(spaceCheckpoint);
       const browserStartup = isBrowserStartup();
@@ -85,12 +87,13 @@ export class Checkpoint {
 
   async flush() {
     if (!this.dirty) return this.writing;
-    if (!this.ready || !this.epoch) throw failure('INTERNAL', 'The Space checkpoint is unavailable.');
+    const storage = this.storage;
+    if (!this.ready || !this.epoch || !storage) throw failure('INTERNAL', 'The Space checkpoint is unavailable.');
     this.writing ??= Promise.resolve().then(async () => {
       try {
         while (this.dirty) {
           this.dirty = false;
-          await this.save();
+          await this.save(storage);
         }
       } catch {
         this.dirty = true;
@@ -102,7 +105,7 @@ export class Checkpoint {
     return this.writing;
   }
 
-  private async save() {
+  private async save(storage: chrome.storage.StorageArea) {
     const { nextSpaceId, spaces, dormant } = this.registry.checkpointState();
     const saved = Array.from(spaces, (space): SavedSpace => {
       const { summary, ownerProof, reclaim, windowId } = space;
@@ -110,10 +113,10 @@ export class Checkpoint {
         id: summary.spaceId, name: summary.name, windowId, createdAt: summary.createdAt, createdBy: summary.createdBy,
         reclaim: reclaimForSave({ ...summary, ownerProof, reclaim }),
         tabs: [...space.tabs.values()].sort((a, b) => a.info.index - b.info.index)
-          .map(({ tabId, openedBy, managed, info }) => ({ tabId, openedBy, managed, url: info.pendingUrl ?? info.url ?? 'about:blank', active: info.active })),
+          .map(({ tabId, openedBy, managed, info }) => ({ tabId, openedBy, managed, url: pendingTabUrl(info) ?? info.url ?? 'about:blank', active: info.active })),
       };
     });
     const model = serializeCheckpoint({ version: 1, epoch: this.epoch, nextSpaceId, spaces: [...saved, ...dormant] });
-    await chrome.storage.local.set({ spaceCheckpoint: model });
+    await storage.set({ spaceCheckpoint: model });
   }
 }

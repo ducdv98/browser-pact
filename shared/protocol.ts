@@ -114,7 +114,7 @@ export interface SpaceSummary extends ControlSnapshot {
 }
 
 export type BrowserIdentity =
-  | { key: 'chrome' | 'brave' | 'edge' | 'chromium'; name: string }
+  | { key: 'chrome' | 'brave' | 'edge' | 'chromium' | 'firefox'; name: string }
   | { key: 'unknown'; name?: string };
 
 export interface Hello {

@@ -1,0 +1,57 @@
+import { PANEL_PAGE } from '../panel/messages.ts';
+
+export const spaceFeaturesUnavailable: string | undefined = undefined;
+export const debuggerAvailable = true;
+
+export function getBrowserWindows() {
+  return chrome.windows.getAll({ populate: true, windowTypes: ['normal', 'popup'] });
+}
+
+export function getLastFocusedNormalWindow(): Promise<chrome.windows.Window | undefined> {
+  return chrome.windows.getLastFocused({ windowTypes: ['normal'] });
+}
+
+export function debuggerApi() {
+  return chrome.debugger;
+}
+
+export function createPreviewCanvas(width: number, height: number) {
+  return new OffscreenCanvas(width, height);
+}
+
+export async function openPanel(tabId: number) {
+  // Queue both calls inside the user gesture that requested the panel.
+  await Promise.all([
+    chrome.sidePanel.setOptions({ tabId, path: PANEL_PAGE, enabled: true }),
+    chrome.sidePanel.open({ tabId }),
+  ]);
+}
+
+export function openOrClosedShadowRoot(element: HTMLElement) {
+  return chrome.dom.openOrClosedShadowRoot(element);
+}
+
+export async function openCheckpointStorage() {
+  await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+  return chrome.storage.local;
+}
+
+export function pendingTabUrl(tab: Pick<chrome.tabs.Tab, 'pendingUrl'>) {
+  return tab.pendingUrl;
+}
+
+export function finalDownloadUrl(item: Pick<chrome.downloads.DownloadItem, 'finalUrl'>) {
+  return item.finalUrl;
+}
+
+export function isOwnExtensionSender(sender: chrome.runtime.MessageSender) {
+  if (sender.id !== chrome.runtime.id || !sender.url || !URL.canParse(sender.url)) return false;
+  const url = new URL(sender.url);
+  return url.protocol === 'chrome-extension:' && url.host === chrome.runtime.id
+    && (sender.origin === undefined || sender.origin === `chrome-extension://${chrome.runtime.id}`);
+}
+
+export function isForeignExtensionFrame(src: string) {
+  const id = /^chrome-extension:\/\/([a-p]{32})(?=[/?#]|$)/i.exec(src)?.[1];
+  return !!id && id.toLowerCase() !== chrome.runtime.id;
+}

@@ -1,3 +1,4 @@
+import { pendingTabUrl } from '#extension-platform';
 import { isLocalUrl, LOCAL_URL_MESSAGE } from '../../../shared/local-url.ts';
 import { CUT_SHORT, pausableTimer } from '../../../shared/executor.ts';
 import { inputOutcome, inputPaused, isInputPaused, isPointerMove } from '../../../shared/input-deadline.ts';
@@ -281,7 +282,7 @@ export class TabOperations {
         : topNavigation(tab, signal, waitUntil === 'none' ? 'commit' : waitUntil);
       try {
         const info = await this.debuggerSessions.inspect(tab, true);
-        const current = info.pendingUrl ?? info.url ?? '';
+        const current = pendingTabUrl(info) ?? info.url ?? '';
         const frame = await chrome.webNavigation.getFrame({ tabId, frameId: 0 }).catch(() => undefined);
         signal.throwIfAborted();
         if ((url !== undefined && args.waitUntil === undefined) || protectedPage(current) || isLocalUrl(current)
