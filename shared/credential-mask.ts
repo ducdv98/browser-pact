@@ -331,6 +331,29 @@ function maskHeaderText(text: string) {
     name + separator + String(secret(name) ? maskHeader(name, value) : maskText(value)));
 }
 
+/** Mask pasted headers in prose or indented blocks, including their folded credentials. */
+export function maskHeadersInProse(text: string) {
+  const header = /^[ \t]*([^\s:]+):[ \t]*([^\r\n]*)/gm;
+  const continuation = /(?:\r?\n[ \t][^\r\n]*)*/y;
+  let result = '';
+  let copied = 0;
+  for (let match = header.exec(text); match; match = header.exec(text)) {
+    const [line, name, value] = match;
+    let safeValue: string;
+    if (secret(name)) {
+      continuation.lastIndex = header.lastIndex;
+      safeValue = String(maskHeader(name, value + continuation.exec(text)![0]));
+      header.lastIndex = continuation.lastIndex;
+    } else {
+      // Ordinary prose can introduce an indented header. Leave that line for the next match.
+      safeValue = maskText(value);
+    }
+    result += text.slice(copied, match.index + line.length - value.length) + safeValue;
+    copied = header.lastIndex;
+  }
+  return result + text.slice(copied);
+}
+
 /** Whether Chrome gives this field of a browser protocol object as base64. */
 function isBase64Field(name: string, record: Record<string, unknown>) {
   return record.base64Encoded === true && /^(?:content|data|postData)$/.test(name) ||

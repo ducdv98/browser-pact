@@ -24,6 +24,11 @@ export const unitAreas: Record<string, readonly string[]> = {
   'Selector errors': ['selector-errors'],
   Receipts: ['receipt'],
   'Reply limit': ['reply-limit'],
+  'Give-back notes': [
+    'element-pointer',
+    'give-back-note',
+    'report-tool',
+  ],
   Reports: [
     'report',
     'report-tool',
@@ -134,6 +139,10 @@ export const e2eAreas: Record<string, readonly string[]> = {
     'reply-sizes',
     'results',
   ],
+  'Give-back notes': [
+    'give-back-pointers',
+    'panel',
+  ],
   'CDP scope': [
     'cdp-scope',
     'isolated-profile',
@@ -158,6 +167,7 @@ export const e2eAreas: Record<string, readonly string[]> = {
   ],
   'Reports and recordings': [
     'demo-video',
+    'panel',
     'phase-four-connection-loss',
     'record',
     'record-first-frame',

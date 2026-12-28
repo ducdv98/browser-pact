@@ -1,9 +1,10 @@
 import { NATIVE_HOST_NAME } from '../../../shared/identity.ts';
+import { shieldActive } from '../../../shared/control.ts';
 import { protocolError } from '../../../shared/protocol-error.ts';
 import { PROTOCOL_VERSION } from '../../../shared/protocol.ts';
 import type { BrokerToExtension, ExtensionToBroker } from '../../../shared/protocol.ts';
 import { SpaceRegistry } from './spaces.ts';
-import type { Agent } from './spaces.ts';
+import type { Agent, Space } from './spaces.ts';
 import { Checkpoint } from './checkpoint.ts';
 import { savedSpaceExpiryAlarm } from './dormant.ts';
 import { registerOverviewApi } from './overview-api.ts';
@@ -29,7 +30,10 @@ import { PanelCapture } from './panel-capture.ts';
 import { registerPanelShortcut } from './panel-open.ts';
 import { createUpdatePreparation } from './update-prepare.ts';
 import { focusClient } from './focus-client.ts';
+import { GiveBackNotes } from './give-back-notes.ts';
+import { ElementPicker } from './element-picker.ts';
 
+const giveBackNotes = new GiveBackNotes();
 const registry = new SpaceRegistry({
   send: (agentKey, event) => { if (port) send(port, { t: 'evt', agentKey, event }); },
   detach: (tabId, reason) => debuggerSessions.detach(tabId, reason),
@@ -40,6 +44,7 @@ const registry = new SpaceRegistry({
     panel.changed();
   },
   activityChanged: () => overviewFeed.changed(),
+  giveBackNotes,
   overlayChanged: (tabId) => updateOverlays(tabId),
 });
 const badge = toolbarBadge(function* () {
@@ -49,6 +54,7 @@ const debuggerSessions = new DebuggerSessions(registry);
 const checkpoint = new Checkpoint(registry);
 const recording = recordMode(registry, (tabId, mode) => channel.setRecordingMode(tabId, mode), badge.setRecording);
 const channel = new OverlayChannel(recording.modeFor);
+const picker = new ElementPicker(channel, debuggerSessions, giveBackNotes, () => panel.changed());
 const downloads = new Downloads(registry);
 debuggerSessions.downloadListener = (tab, params) => downloads.begin(tab, params as { url?: string });
 const capture = new Capture(debuggerSessions, channel);
@@ -109,6 +115,10 @@ function disconnected(connection: chrome.runtime.Port) {
 type BrokerRequest = Extract<BrokerToExtension, { t: 'req' }>;
 const runRequests = new RunRequests();
 
+function canDeliverGiveBackNotes(space: Space, agent: Agent) {
+  return !space.closed && registry.owner(space) === agent && shieldActive(space.summary);
+}
+
 async function operate(agent: Agent, request: BrokerRequest, queuedSignal?: AbortSignal) {
   const { op, args } = request;
   switch (op) {
@@ -132,6 +142,28 @@ async function operate(agent: Agent, request: BrokerRequest, queuedSignal?: Abor
     case 'record.state': return recording.set(agent, args, queuedSignal);
     case 'panel.report': return panel.publish(agent, args);
     case 'panel.report-copy': return panel.copyChunk(agent, args);
+    case 'space.giveBackNote': {
+      const space = 'tabId' in args ? registry.byTab(args.tabId)?.space : registry.liveSpace(args.spaceId);
+      if (!space || !canDeliverGiveBackNotes(space, agent)) return null;
+      const { spaceId } = space.summary;
+      const notes = await giveBackNotes.peek(spaceId);
+      if (!canDeliverGiveBackNotes(space, agent) || !notes.length) return null;
+      return { spaceId, notes };
+    }
+    case 'space.authorizeGiveBackNotes': {
+      const space = registry.liveSpace(args.spaceId);
+      if (!space || !canDeliverGiveBackNotes(space, agent)) return null;
+      string(args.throughNoteId, 'Give-back note ID', 36);
+      return giveBackNotes.authorize(args.spaceId, args.throughNoteId, agent);
+    }
+    case 'space.readGiveBackNote': {
+      string(args.deliveryId, 'Give-back delivery ID', 36);
+      const finished = giveBackNotes.finish(args.spaceId, args.deliveryId, agent, args.delivered === true);
+      if (!finished) throw failure('BAD_REQUEST', 'The Give-back note delivery expired.');
+      if (args.delivered === true) panel.changed();
+      await finished;
+      return { ok: true };
+    }
     case 'downloads.list': {
       const space = registry.getSpace(args.spaceId, agent);
       registry.requireOwner(space, agent);
@@ -290,13 +322,14 @@ function connect() {
 
 let browserStarting = false;
 chrome.runtime.onStartup.addListener(() => { browserStarting = true; });
-const recovered = checkpoint.recover(() => browserStarting).catch((error) => {
-  console.warn('Space recovery failed', error);
-});
+const recovered = checkpoint.recover(() => browserStarting)
+  .catch((error) => console.warn('Space recovery failed', error))
+  .then(() => giveBackNotes.restore(registry.liveSpaces()))
+  .catch(() => console.warn('Could not restore Give-back notes for this browser run.'));
 void recovered.then(badge.changed);
 const overviewFeed = registerOverviewFeed(registry, recovered, capture);
 const panelCapture = new PanelCapture(debuggerSessions);
-const panel = registerPanel(registry, recovered, panelCapture);
+const panel = registerPanel(registry, recovered, panelCapture, giveBackNotes, picker);
 registerPanelShortcut(registry);
 registerOverviewOpen(registry, recovered, () => registry.waitForRestoreWindowIds());
 registerOverviewActions(registry, recovered);
@@ -308,7 +341,7 @@ chrome.alarms.onAlarm.addListener(({ name }) => {
 void chrome.alarms.get(savedSpaceExpiryAlarm).then((alarm) => {
   if (!alarm) return chrome.alarms.create(savedSpaceExpiryAlarm, { periodInMinutes: 60 });
 }).catch(() => undefined);
-const updateOverlays = registerPersonControls(registry, recovered, channel);
+const updateOverlays = registerPersonControls(registry, recovered, channel, picker);
 registerDockPrefs(registry, recovered);
 const connectAfterRecovery = () => { void recovered.then(connect); };
 chrome.runtime.onStartup.addListener(connectAfterRecovery);

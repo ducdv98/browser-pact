@@ -183,7 +183,7 @@ function createCard(initial: OverviewSpace) {
   function updateAssign() {
     const assign = menuItems.querySelector<HTMLButtonElement>('[data-testid="space-assign"]');
     // Hiding it, or showing it again, in an open menu would move "Stop and close Space" to where the Person is about to click.
-    if (assign) assign.disabled = space.owner !== null;
+    if (assign) assign.disabled = space.control !== 'USER_CONTROL' && space.control !== 'STOPPED';
   }
 
   function clearPreview() {

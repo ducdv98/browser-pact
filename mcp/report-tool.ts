@@ -6,7 +6,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import type { z } from 'zod';
 import { maskUrl } from '../shared/credential-mask.ts';
 import { resolveStateFolder } from '../shared/identity.ts';
-import type { PanelReport } from '../shared/protocol.ts';
+import type { PanelReport, ReportGiveBackNote, SpaceSummary } from '../shared/protocol.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 import { Blocks } from './blocks.ts';
 import { fail } from './engine.ts';
@@ -31,6 +31,7 @@ interface OpenStep {
 
 interface TabReport {
   id: number;
+  spaceId?: number;
   stepTimes: number[];
   draft: Draft;
   state?: TabState;
@@ -84,36 +85,42 @@ const PANEL_VIEW_BYTES = 192 * 1024;
 const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 
 export function panelReportView(draft: ReportDraft, revision: number): PanelReport {
-  const { title, hypothesis, attempts } = draft;
+  const { title, hypothesis, attempts, giveBackNotes } = draft;
   const steps = draft.steps.map(({ title, how, expect, actions, notes, requests, keyRequests }) => ({
     title, how, expect, actions, notes,
     requests: requests.map(({ method, url, status, ms, purpose, count }) => ({ method, url, status, ms, purpose, count })),
     keyRequests: keyRequests.filter(({ fields }) => fields?.length).map(({ method, url, fields }) => ({ method, url, fields })),
   }));
-  const view: PanelReport = { revision, report: { title, hypothesis, attempts, steps } };
+  const view: PanelReport = { revision, report: { title, hypothesis, attempts, steps, giveBackNotes } };
   if (jsonBytes(view) <= PANEL_VIEW_BYTES) return view;
-  const header = { title: title.slice(0, 200), hypothesis: hypothesis.slice(0, 1000), attempts };
-  const perStep = Math.floor((PANEL_VIEW_BYTES - jsonBytes(header) - 256) / Math.max(steps.length, 1));
-  return { revision, shortened: true, report: { ...header, steps: steps.map((step) => {
-    const limited: PanelReport['report']['steps'][number] = {
-      title: step.title.slice(0, 200), how: step.how?.slice(0, 200), expect: step.expect?.slice(0, 100),
-      keyRequests: [], requests: [], actions: [], notes: [],
-    };
-    let space = perStep - jsonBytes(limited) - 1;
-    function include<T>(source: T[], target: T[]) {
-      for (const value of source) {
-        const cost = jsonBytes(value) + 1;
-        if (cost > space) continue;
-        target.push(value);
-        space -= cost;
-      }
+  const limitedNotes: ReportGiveBackNote[] = [];
+  const limitedSteps: PanelReport['report']['steps'] = steps.map(({ title, how, expect }) => ({
+    title: title.slice(0, 200), how: how?.slice(0, 200), expect: expect?.slice(0, 100),
+    keyRequests: [], requests: [], actions: [], notes: [],
+  }));
+  const shortened: PanelReport = { revision, shortened: true, report: {
+    title: title.slice(0, 200), hypothesis: hypothesis.slice(0, 1000), attempts,
+    steps: limitedSteps, giveBackNotes: limitedNotes,
+  } };
+  function include<T>(source: T[], target: T[], space: number) {
+    for (const value of source) {
+      const cost = jsonBytes(value) + 1;
+      if (cost > space) continue;
+      target.push(value);
+      space -= cost;
     }
-    include(step.keyRequests, limited.keyRequests);
-    include(step.actions, limited.actions);
-    include(step.notes, limited.notes);
-    include(step.requests, limited.requests);
-    return limited;
-  }) } };
+    return space;
+  }
+  const space = include(giveBackNotes, limitedNotes, PANEL_VIEW_BYTES - jsonBytes(shortened));
+  const perStep = Math.floor(space / Math.max(steps.length, 1));
+  steps.forEach((step, index) => {
+    const limited = limitedSteps[index];
+    let remaining = include(step.keyRequests, limited.keyRequests, perStep);
+    remaining = include(step.actions, limited.actions, remaining);
+    remaining = include(step.notes, limited.notes, remaining);
+    include(step.requests, limited.requests, remaining);
+  });
+  return shortened;
 }
 
 async function reportDirectory(dir: string | undefined, title: string) {
@@ -247,8 +254,8 @@ export function createReportTool(engine: Engine, onTimelineChange?: (tabId: numb
   async function start(tabId: number, fields: ReportFields) {
     const startedOn = connection;
     const state = await engine.ensureTab(tabId);
-    const [{ name: agent }, page, version] = await Promise.all([
-      broker.request<{ name: string }>('spaces.list', {}),
+    const [{ name: agent, spaces }, page, version] = await Promise.all([
+      broker.request<{ name: string; spaces: SpaceSummary[] }>('spaces.list', {}),
       engine.evaluate<{ url: string; width: number; height: number; userAgent: string }>(tabId,
         '({url: location.href, width: innerWidth, height: innerHeight, userAgent: navigator.userAgent})'),
       engine.cdp<{ product?: string }>(tabId, 'Browser.getVersion').catch(() => undefined),
@@ -261,11 +268,13 @@ export function createReportTool(engine: Engine, onTimelineChange?: (tabId: numb
       ?? /\b(?:Headless)?Chrome\/(\d+)/.exec(page.userAgent)?.[1];
     const major = release?.split('.')[0] || userAgentVersion;
     const browser = `${browserName || 'Unknown browser'}${major ? ` ${major}` : ''}`;
+    const startedAt = performance.timeOrigin + performance.now();
     const draft = createReport(fields, {
-      browser, agent, date: new Date().toISOString(), startPage: page.url, viewport: { width: page.width, height: page.height },
-    });
+      browser, agent, date: new Date(startedAt).toISOString(), startPage: page.url, viewport: { width: page.width, height: page.height },
+    }, startedAt);
     const report: TabReport = {
-      id: ++reportId, stepTimes: [], draft, state, actionCount: 0, screenshots: new Map(), completed: new Set(),
+      id: ++reportId, spaceId: spaces.find((space) => space.tabs.some((tab) => tab.tabId === tabId))?.spaceId,
+      stepTimes: [], draft, state, actionCount: 0, screenshots: new Map(), completed: new Set(),
     };
     reports.set(tabId, report);
     publish(tabId, report);
@@ -373,6 +382,11 @@ export function createReportTool(engine: Engine, onTimelineChange?: (tabId: numb
   }
 
   broker.on('event', (event) => {
+    if (event.type === 'give-back-note-sent') {
+      for (const [tabId, report] of reports) {
+        if (report.spaceId === event.spaceId && report.draft.recordGiveBackNote(event.note)) publish(tabId, report);
+      }
+    }
     if (event.type === 'tab-closed' || event.type === 'tab-removed') {
       const report = reports.get(event.tabId);
       if (report) freeze(report);

@@ -6,7 +6,7 @@ import type { z } from 'zod';
 import { maskCredentials } from '../shared/credential-mask.ts';
 import { resolveStateFolder } from '../shared/identity.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
-import type { AgentEvent, InputStep, SpaceSummary } from '../shared/protocol.ts';
+import type { AgentEvent, GiveBackNoteScope, InputStep, SpaceSummary } from '../shared/protocol.ts';
 import type { BrokerClient } from './broker-client.ts';
 import { Recorder, FRAME_INTERVAL, recordingTime } from './recorder.ts';
 import type { RecordingStep, ScreencastFrame } from './recorder.ts';
@@ -322,7 +322,7 @@ export function createRecordingTools(broker: BrokerClient, reportTimeline?: Repo
       const point = pointer ? { x: Number(pointer.params.x), y: Number(pointer.params.y) } : undefined;
       recorder.addAction({ op, point, ...(label ? { label: String(maskCredentials(label)) } : {}) });
     },
-    async handle(args: RecordArgs) {
+    async handle(args: RecordArgs, setNoteScope?: (scope: GiveBackNoteScope) => void) {
       if (args.action === 'export') {
         await retention;
         const recording = args.recording;
@@ -346,7 +346,10 @@ export function createRecordingTools(broker: BrokerClient, reportTimeline?: Repo
         tabId = active.length === 1 ? active[0][0] : (await target()).tabId;
       }
       const entry = entries.get(tabId);
-      if (args.action === 'status') return entry?.recorder.status() ?? { active: false, frames: 0, bytes: 0 };
+      if (args.action === 'status') {
+        setNoteScope?.({ tabId });
+        return entry?.recorder.status() ?? { active: false, frames: 0, bytes: 0 };
+      }
       if (entry?.start && !entry.recorder.status().active) {
         entry.start.abort(new ProtocolFailure({ code: 'STOPPED', message: 'The pending recording was stopped.' }));
         await entry.startFinished;

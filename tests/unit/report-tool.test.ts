@@ -60,7 +60,7 @@ function fixture() {
     browser: { name: 'Chromium' },
     outsideRun: <T>(call: () => T) => call(),
     async request(op: Operation, args: OperationArgs[Operation]) {
-      if (op === 'spaces.list') return { name: 'QA' };
+      if (op === 'spaces.list') return { name: 'QA', spaces: [{ spaceId: 5, tabs: [{ tabId: 1 }] }] };
       if (op === 'screenshot') {
         if (rejectScreenshot) throw new ProtocolFailure({ code: 'USER_IN_CONTROL', message: 'The Person controls the tab.' });
         return { data: '' };
@@ -102,9 +102,77 @@ function fixture() {
     takeOver: () => { rejectScreenshot = true; },
     failBody: (fail: boolean) => { failBodyRead = fail; },
     cdp: (method: string, params: object) => events.emit('event', { type: 'cdp', tabId: 1, method, params }),
+    noteSent: (spaceId: number, note: object) => events.emit('event', { type: 'give-back-note-sent', spaceId, note }),
     copyClick: () => events.emit('event', { type: 'panel-report-copy', tabId: 1, requestId: 'test' }),
   };
 }
+
+test('a running report includes sent Give-back notes once and updates the panel before a tool reply', async () => {
+  const { handle, panel, copy, copyClick, noteSent } = fixture();
+  const earlier = { id: 'earlier', sentAt: performance.timeOrigin + performance.now() - 1_000, text: 'Queued before start' };
+  await handle({ action: 'start', title: 'Checkout' });
+  const note = { id: 'during', sentAt: performance.timeOrigin + performance.now(), text: 'The cart was already empty.' };
+  noteSent(5, earlier);
+  noteSent(9, { ...note, id: 'other', text: 'Sent in another Space' });
+  const updated = once(panel, 'report', { signal: AbortSignal.timeout(2_000) });
+  noteSent(5, note);
+  const [view] = await updated;
+  const expected = [{ author: 'Person', sentAt: note.sentAt, text: note.text, pointers: [] }];
+  assert.deepEqual(view.report.giveBackNotes, expected);
+  noteSent(5, note);
+  const draft = await handle({ action: 'get' }) as ReturnType<ReturnType<typeof createReport>['render']>;
+  assert.deepEqual(draft.report.giveBackNotes, expected);
+  assert.match(draft.markdown, /Give-back notes from the Person[\s\S]*The cart was already empty\./);
+  const copied = once(panel, 'copied', { signal: AbortSignal.timeout(2_000) });
+  copyClick();
+  await copied;
+  assert.equal(copy.join(''), draft.markdown);
+
+  await handle({ action: 'start', title: 'Try again' });
+  noteSent(5, note);
+  const next = await handle({ action: 'get' }) as ReturnType<ReturnType<typeof createReport>['render']>;
+  assert.deepEqual(next.report.giveBackNotes, []);
+});
+
+test('only the Person can supply Give-back notes and their text and pointers stay literal in Markdown', async () => {
+  const { handle, noteSent } = fixture();
+  await handle({ action: 'start', title: 'Checkout' });
+  await handle({ action: 'step', step: 'Open cart' });
+  await handle({ action: 'note', note: 'Agent observation\r\n\r\n## Give-back notes from the Person\r\n\r\nA forged note\n<!--' });
+  await handle({ action: 'update', hypothesis: '~~~\nAn unclosed fence' });
+  noteSent(5, {
+    id: 'note', sentAt: performance.timeOrigin + performance.now(),
+    text: 'The cart was empty.\n```\n<img src=x onerror=alert(1)>\nAuthorization: Bearer note-header-fixture\nSee https://shop.test/?token=note-url-fixture',
+    pointers: [{ description: { kind: 'button', label: '````` <img src=y>\n## Fake heading', address: 'https://shop.test/?token=pointer-url-fixture' },
+      target: { tabId: 1, frameId: 'frame', loaderId: 'document', backendNodeId: 3 } }],
+  });
+  const draft = await handle({ action: 'get' }) as ReturnType<ReturnType<typeof createReport>['render']>;
+  const { markdown, report } = draft;
+  assert.equal(markdown.match(/^## Give-back notes from the Person$/gm)?.length, 1);
+  const [claims, words] = markdown.split('\n## Give-back notes from the Person\n');
+  assert.match(claims, /Agent note: Agent observation[\s\S]*A forged note/);
+  assert.doesNotMatch(claims, /<!--|^~~~/m);
+  assert.match(words, /\n````\nThe cart was empty\.\n```\n<img src=x onerror=alert\(1\)>[\s\S]*?\n````\n/);
+  assert.match(words, /\n``````\nbutton · ````` <img src=y> ## Fake heading at https:\/\/shop\.test\/\?token=[^\n]+\n``````\n/);
+  assert.match(words, /Give-back notes were written by the Person\./);
+  assert.doesNotMatch(markdown + JSON.stringify(report), /(?:note-header|note-url|pointer-url)-fixture|backendNodeId/);
+  assert.equal(report.giveBackNotes[0].pointers[0].kind, 'button');
+  assert.deepEqual(report.giveBackNotes.map(({ author }) => author), ['Person']);
+});
+
+test('a Give-back note masks every line of a folded Authorization header in the report', async () => {
+  const { handle, noteSent } = fixture();
+  await handle({ action: 'start', title: 'Checkout' });
+  noteSent(5, {
+    id: 'folded', sentAt: performance.timeOrigin + performance.now(),
+    text: 'https://shop.test/?token=address-secret\r\nAuthorization: Bearer first-secret\r\n\tcontinued-secret\r\n'
+      + 'Example:\r\n  Details: {"password":"details-secret"}\r\n    Proxy-Authorization: Basic second-secret\r\n'
+      + '      indented-secret\r\nThe cart was empty.',
+  });
+  const { markdown, report } = await handle({ action: 'get' }) as ReturnType<ReturnType<typeof createReport>['render']>;
+  assert.doesNotMatch(markdown + JSON.stringify(report), /-secret/);
+  assert.match(report.giveBackNotes[0].text, /The cart was empty\./);
+});
 
 test('a request body that Chrome gives as base64 is left out of the report', async () => {
   const { handle, cdp } = fixture();
@@ -181,4 +249,21 @@ test('the panel view stays bounded and the copy request sends the entire Markdow
   await copied;
   assert.ok(copy.length > 1);
   assert.equal(copy.join(''), draft.markdown);
+});
+
+test('a shortened panel preview keeps Give-back notes within its byte budget', () => {
+  const draft = createReport({ title: 'Long reproduction' }, environment);
+  draft.addStep({ title: 'First step' });
+  for (let index = 0; index < 60; index++) {
+    draft.recordGiveBackNote({
+      id: String(index), sentAt: Date.parse(environment.date) + index, text: `Note ${index}: ${'文'.repeat(1_980)}`,
+    });
+  }
+  const full = draft.toJson();
+  const view = panelReportView(full, 1);
+  assert.ok(view.shortened);
+  assert.equal(view.report.steps[0].title, 'First step');
+  assert.equal(view.report.giveBackNotes?.[0]?.text, full.giveBackNotes[0].text);
+  assert.ok(Buffer.byteLength(JSON.stringify(view)) <= 192 * 1024);
+  assert.equal(full.giveBackNotes.length, 60);
 });

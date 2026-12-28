@@ -3,7 +3,9 @@ import { isLocalUrl } from '../../../shared/local-url.ts';
 import type { InputDocument, JsonObject } from '../../../shared/protocol.ts';
 import type { ProtocolFailure } from '../../../shared/protocol-error.ts';
 import { checkCdpPolicy } from './cdp-policy.ts';
+import { inspectElementPointer } from './element-pointer.ts';
 import { failure } from './failure.ts';
+import type { Point } from './frame-input-routing.ts';
 import { guardOnly, guardedFetch, localFailure, LocalFileGuard } from './local-file-guard.ts';
 import { interruptible } from './space-queue.ts';
 import type { Agent, SpaceRegistry, SpaceTab } from './spaces.ts';
@@ -638,6 +640,18 @@ export class DebuggerSessions {
       signal.throwIfAborted();
       this.rethrow(session, error);
     }
+  }
+
+  async pickElement(tab: SpaceTab, point: Point, signal: AbortSignal) {
+    const session = await interruptible(this.attach(tab, signal, true), signal);
+    return inspectElementPointer(tab.tabId, point, async <T>(method: string, params: JsonObject, sessionId?: string) => {
+      const commandSignal = method === 'Runtime.releaseObjectGroup' ? AbortSignal.timeout(500) : signal;
+      commandSignal.throwIfAborted();
+      const child = sessionId ? session.children.get(sessionId) : undefined;
+      if (child) await interruptible(child.ready, commandSignal);
+      commandSignal.throwIfAborted();
+      return interruptible(this.send<T>(session, method, params, sessionId), commandSignal);
+    }, (frameId) => [...session.children].find(([, child]) => child.targetId === frameId)?.[0]);
   }
 
   /** Whether each document is still the one in its frame. */

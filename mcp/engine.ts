@@ -186,6 +186,10 @@ export interface Resolved {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+// A Give-back note can still be in the conversation after its tab state is dropped, so a ref given to a pointer
+// is never given out again. These refs have their own range, which keeps the refs of Snapshots short.
+let nextPointerRef = 1_000_001;
+
 interface ConnectionLossHooks {
   finalizeRecording?: () => void | Promise<void>;
   cancelPendingRecordingStart?: () => void | Promise<void>;
@@ -219,7 +223,7 @@ export class Engine {
     let state = this.tabs.get(tabId);
     if (!state) {
       state = {
-        tabId, refs: createSnapshotRefs(), net: new Map(), console: [], events: [], frameSessions: new Map(),
+        tabId, refs: createSnapshotRefs(() => nextPointerRef++), net: new Map(), console: [], events: [], frameSessions: new Map(),
         navigations: 0, sameDocument: 0, popups: [], controlChanged: 0, pauses: 0, pausedMs: 0, extra: new Map(), rules: [], ruleCounter: 0, windowOpens: 0,
         actedAt: 0, byTool: { navigations: 0, sameDocument: 0 },
       };
@@ -838,12 +842,16 @@ export class Engine {
     if (parsed.kind === 'ref') {
       const entry = state.refs.get(parsed.ref);
       if (!entry) fromTargetError(staleRef(parsed.text));
-      sessionId = entry.sessionId || undefined;
+      if (entry.loaderId !== undefined) {
+        frame = all.find((item) => item.frameId === entry.frameId && item.loaderId === entry.loaderId);
+        if (!frame) fromTargetError(staleRef(parsed.text));
+        sessionId = frame.sessionId;
+      } else sessionId = entry.sessionId || undefined;
       try {
         const node = await this.cdp<any>(tabId, 'DOM.resolveNode', { backendNodeId: entry.backendNodeId, objectGroup: 'bp' }, sessionId);
         objectId = node.object?.objectId;
         const described = await this.cdp<any>(tabId, 'DOM.describeNode', { backendNodeId: entry.backendNodeId }, sessionId);
-        frame = all.find((item) => item.frameId === entry.frameId) ?? all.find((item) => item.frameId === described.node?.frameId)
+        frame ??= all.find((item) => item.frameId === entry.frameId) ?? all.find((item) => item.frameId === described.node?.frameId)
           ?? (sessionId ? all.find((item) => item.sessionId === sessionId && item.sessionRoot) : all[0]);
       } catch {
         fromTargetError(staleRef(parsed.text));
@@ -987,7 +995,7 @@ export class Engine {
       const owner = ownerOf.get(frame.frameId);
       const parentDoc = owner ? { ...owner } : undefined;
       documents.push({
-        sessionId: sessionId ?? '', frameId: frame.frameId,
+        sessionId: sessionId ?? '', frameId: frame.frameId, loaderId: frame.loaderId,
         nodes: ax.nodes ?? [],
         dom,
         ...(parentDoc ? { ownerBackendNodeId: parentDoc.backendNodeId, ownerSessionId: parentDoc.sessionId } : {}),

@@ -13,7 +13,10 @@
     <p id="empty" data-testid="panel-empty" role="status" hidden>No active Space tab.</p>
     <div id="space" hidden>
       <header class="panel-header">
-        <h1 id="space-name"></h1>
+        <div class="panel-title">
+          <h1 id="space-name"></h1>
+          <p id="give-back-unread" data-testid="give-back-unread" role="status" hidden>Unread Give-back note</p>
+        </div>
         <p id="tab-address"></p>
         <nav aria-label="Panel views">
           <button type="button" data-testid="panel-repro" aria-pressed="false">Repro</button>
@@ -61,6 +64,15 @@
   <template id="controls">
     <section class="control-view" aria-label="Controls">
       <p id="control-status" role="status"></p>
+      <label id="give-back-note" hidden>
+        Give-back note (optional)
+        <textarea data-testid="give-back-draft" rows="3"></textarea>
+      </label>
+      <div id="give-back-pointers" hidden>
+        <button type="button" data-testid="give-back-pick" aria-pressed="false">Point at an element</button>
+        <p data-testid="give-back-pick-status" role="status" hidden></p>
+        <ul aria-label="Element pointers" hidden></ul>
+      </div>
       <div class="actions">
         <button type="button" class="primary" data-testid="panel-take-over" hidden>Take over</button>
         <button type="button" data-testid="panel-pause" hidden>Pause</button>

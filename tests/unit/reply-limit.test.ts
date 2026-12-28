@@ -12,6 +12,26 @@ async function temporaryHome(t: TestContext) {
   return home;
 }
 
+test('keeps a Give-back note whole in the reply when the page result spills to a file', async (t) => {
+  const home = await temporaryHome(t);
+  const page = 'Page content '.repeat(400);
+  const note = text('Give-back note from the Person:\n' + 'n'.repeat(2_000));
+  const reply = await limitReply({ content: [text(page)] }, home, 1_000, [note]);
+  assert.deepEqual(reply.content.at(-2), note);
+  const notice = reply.content.at(-1);
+  assert.ok(notice?.type === 'text');
+  const saved = /Full result saved to (".*")\.$/.exec(notice.text);
+  assert.ok(saved);
+  assert.equal(await readFile(JSON.parse(saved[1]), 'utf8'), page);
+});
+
+test('keeps a short ordinary result inline beside a Give-back note larger than maxChars', async (t) => {
+  const home = await temporaryHome(t);
+  const result = text('42');
+  const note = text('Give-back note from the Person:\n' + 'n'.repeat(2_000));
+  assert.deepEqual(await limitReply({ content: [result] }, home, 1_000, [note]), { content: [result, note] });
+});
+
 test('a reply keeps the receipt and whole snapshot lines, and saves every text block', async (t) => {
   const home = await temporaryHome(t);
   const receipt = { clicked: 'Save order' };

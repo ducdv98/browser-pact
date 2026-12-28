@@ -53,6 +53,10 @@ _Avoid_: escalation, help request
 **Give back**:
 The Person returns control of a Space to its Owner.
 
+**Give-back note**:
+What the Person tells the Agent when returning control by Give back or Assign, optionally pointing at elements on the page.
+_Avoid_: note (alone, which is part of a Repro report), comment, annotation
+
 **Release**:
 The Owner gives up a Space; its tabs stay open for the Person.
 

@@ -43,13 +43,15 @@ h1 { font-size: 1.25rem; letter-spacing: -.02em; }
   box-shadow: inset 0 1px var(--highlight), var(--shadow);
 }
 .panel-header { margin-bottom: .7rem; }
+.panel-title { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; }
+#give-back-unread { font-size: .86rem; font-weight: 650; white-space: nowrap; }
 .data-view { background: var(--solid); }
 
 nav, .actions { display: flex; flex-wrap: wrap; gap: .4rem; }
 nav { margin-top: .7rem; gap: .35rem; }
 nav button { padding-inline: .5rem; font-size: .92rem; font-weight: 550; }
 .actions { margin-top: .65rem; }
-button, input, select { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; }
 button, input[type="search"], select {
   border: 1px solid var(--control-line);
   border-radius: 999px;
@@ -77,6 +79,23 @@ button:where(:enabled:hover) { border-color: var(--ink); background: var(--hover
 button:disabled { border-color: var(--rim); color: var(--quiet); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .destructive, .traffic-error { color: var(--danger); }
+#give-back-note { display: block; margin-top: .65rem; }
+#give-back-note textarea {
+  display: block;
+  width: 100%;
+  margin-top: .35rem;
+  padding: .4rem .65rem;
+  border: 1px solid var(--control-line);
+  border-radius: 10px;
+  background: var(--solid);
+  resize: vertical;
+}
+#give-back-pointers { margin-top: .5rem; }
+#give-back-pointers p { margin-block: .35rem; }
+#give-back-pointers ul { list-style: none; padding: 0; margin: .35rem 0; }
+#give-back-pointers li { padding-block: .35rem; overflow-wrap: anywhere; }
+#give-back-pointers small { display: block; color: var(--quiet); }
+#give-back-pointers li button { margin-top: .2rem; }
 #recording-controls { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; margin-top: .65rem; }
 #recording-controls output { font-variant-numeric: tabular-nums; }
 
@@ -86,6 +105,7 @@ button:disabled { border-color: var(--rim); color: var(--quiet); }
 #repro-report h2 { margin-top: 0; font-size: 1.1rem; }
 #repro-report h3 { font-size: 1rem; }
 #repro-report h4 { font-size: .9rem; }
+.repro-give-back-text { font: inherit; white-space: pre-wrap; }
 #repro-report table { width: 100%; margin-block: .65rem; border-collapse: collapse; }
 #repro-report th, #repro-report td {
   padding: .3rem;

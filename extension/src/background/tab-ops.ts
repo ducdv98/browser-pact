@@ -78,6 +78,7 @@ export class TabOperations {
 
   private async onTab<T>(agent: Agent, tabId: number, run: (tab: SpaceTab, signal: AbortSignal) => Promise<T | typeof CUT_SHORT>, options: {
     method?: string; deadlineMs?: number; allowUnmanaged?: boolean; recoverLocal?: boolean; queuedSignal?: AbortSignal;
+    closesTab?: boolean;
     /** Fails if the Person pauses the Agent before the command starts. */
     notAfterPause?: boolean;
   } = {}) {
@@ -99,16 +100,17 @@ export class TabOperations {
       return decision;
     }, async (deadline) => {
       started = true;
-      const signals = [deadline, space.commands.signal, tab.lifetime.signal];
+      const signals = [deadline, space.commands.signal];
       if (!options.recoverLocal || !tab.local) signals.push(tab.localDocument.signal);
-      const signal = AbortSignal.any(signals);
+      const signal = AbortSignal.any([...signals, tab.lifetime.signal]);
       await this.debuggerSessions.inspect(tab, options.recoverLocal);
       signal.throwIfAborted();
       this.registry.requireOwner(space, agent);
       if (!options.allowUnmanaged && !tab.managed) {
         throw failure('TAB_NOT_MANAGED', `Tab ${tabId} was opened by the user. Use browser_tabs adopt to manage it.`);
       }
-      return interruptible(run(tab, signal), signal);
+      // Closing the tab ends its lifetime before Chrome acknowledges the close.
+      return interruptible(run(tab, signal), options.closesTab ? AbortSignal.any(signals) : signal);
     }, options);
   }
 
@@ -135,8 +137,8 @@ export class TabOperations {
       if (tab.openedBy === 'user') throw failure('TAB_PROTECTED', `Tab ${tabId} was opened by the user and is protected.`);
       await this.debuggerSessions.inspect(tab);
       await this.registry.mutate(tab.space, agent, signal, () => this.registry.closeTab(tab));
-      return { closed: true };
-    }, { allowUnmanaged: true, recoverLocal: true });
+      return { closed: true, spaceId: tab.space.summary.spaceId };
+    }, { allowUnmanaged: true, recoverLocal: true, closesTab: true });
   }
 
   activate(agent: Agent, tabId: number) {
