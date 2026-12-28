@@ -64,6 +64,9 @@ export type PanelReport = {
 
 export type PanelRecording = { startedAt: number };
 export type PanelAction = 'save-report' | 'stop-recording';
+export const MAX_GIVE_BACK_NOTE_CHARS = 2_000;
+export type GiveBackNote = { id: string; text: string };
+export type GiveBackNoteScope = { spaceId: number } | { tabId: number };
 
 export interface ProtocolError {
   code: ErrorCode;
@@ -177,6 +180,8 @@ export interface OperationArgs {
   'space.handoff': SpaceIdArgs & { reason: string };
   'space.setStatus': SpaceIdArgs & { text: string };
   'space.markError': SpaceIdArgs & { message: string };
+  'space.giveBackNote': GiveBackNoteScope;
+  'space.readGiveBackNote': SpaceIdArgs & { noteId: string };
   'tabs.list': SpaceIdArgs;
   'tabs.create': SpaceIdArgs & { url?: string; active?: boolean };
   'tabs.close': TabIdArgs;

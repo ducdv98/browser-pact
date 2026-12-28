@@ -29,7 +29,9 @@ import { PanelCapture } from './panel-capture.ts';
 import { registerPanelShortcut } from './panel-open.ts';
 import { createUpdatePreparation } from './update-prepare.ts';
 import { focusClient } from './focus-client.ts';
+import { GiveBackNotes } from './give-back-notes.ts';
 
+const giveBackNotes = new GiveBackNotes();
 const registry = new SpaceRegistry({
   send: (agentKey, event) => { if (port) send(port, { t: 'evt', agentKey, event }); },
   detach: (tabId, reason) => debuggerSessions.detach(tabId, reason),
@@ -40,6 +42,7 @@ const registry = new SpaceRegistry({
     panel.changed();
   },
   activityChanged: () => overviewFeed.changed(),
+  sendGiveBackNote: (spaceId) => giveBackNotes.sendDraft(spaceId),
   overlayChanged: (tabId) => updateOverlays(tabId),
 });
 const badge = toolbarBadge(function* () {
@@ -132,6 +135,21 @@ async function operate(agent: Agent, request: BrokerRequest, queuedSignal?: Abor
     case 'record.state': return recording.set(agent, args, queuedSignal);
     case 'panel.report': return panel.publish(agent, args);
     case 'panel.report-copy': return panel.copyChunk(agent, args);
+    case 'space.giveBackNote': {
+      const space = 'tabId' in args ? registry.byTab(args.tabId)?.space : registry.liveSpace(args.spaceId);
+      if (!space || registry.owner(space) !== agent) return null;
+      const { spaceId } = space.summary;
+      const note = await giveBackNotes.peek(spaceId);
+      if (space.closed || registry.owner(space) !== agent || !note) return null;
+      return { spaceId, note };
+    }
+    case 'space.readGiveBackNote': {
+      const space = registry.getSpace(args.spaceId, agent);
+      registry.requireOwner(space, agent);
+      string(args.noteId, 'Give-back note ID', 36);
+      await giveBackNotes.markRead(args.spaceId, args.noteId);
+      return { ok: true };
+    }
     case 'downloads.list': {
       const space = registry.getSpace(args.spaceId, agent);
       registry.requireOwner(space, agent);
@@ -290,13 +308,14 @@ function connect() {
 
 let browserStarting = false;
 chrome.runtime.onStartup.addListener(() => { browserStarting = true; });
-const recovered = checkpoint.recover(() => browserStarting).catch((error) => {
-  console.warn('Space recovery failed', error);
-});
+const recovered = giveBackNotes.restore()
+  .catch(() => console.warn('Could not restore Give-back notes for this browser run.'))
+  .then(() => checkpoint.recover(() => browserStarting))
+  .catch((error) => console.warn('Space recovery failed', error));
 void recovered.then(badge.changed);
 const overviewFeed = registerOverviewFeed(registry, recovered, capture);
 const panelCapture = new PanelCapture(debuggerSessions);
-const panel = registerPanel(registry, recovered, panelCapture);
+const panel = registerPanel(registry, recovered, panelCapture, giveBackNotes);
 registerPanelShortcut(registry);
 registerOverviewOpen(registry, recovered, () => registry.waitForRestoreWindowIds());
 registerOverviewActions(registry, recovered);

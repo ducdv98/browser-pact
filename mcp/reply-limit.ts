@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { lstatSync, readdirSync, unlinkSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import type { CallToolResult, TextContent } from '@modelcontextprotocol/sdk/types.js';
 import { text } from './blocks.ts';
 import { openFolder, saveCapture } from './host-file.ts';
 
@@ -50,25 +50,34 @@ function preview(value: string, room: number) {
   return value.slice(0, room);
 }
 
-/** Limit the finished MCP reply, after masking and after any notes have been added. */
-export async function limitReply(reply: CallToolResult, home: string, limit = DEFAULT_REPLY_CHARS): Promise<CallToolResult> {
+/** Keep the Person's words inline, with any overflow file containing only the ordinary result. */
+export async function limitReply(
+  reply: CallToolResult, home: string, limit = DEFAULT_REPLY_CHARS, inline: readonly TextContent[] = [],
+): Promise<CallToolResult> {
   const texts = reply.content.flatMap((block) => block.type === 'text' ? [block.text] : []);
   const total = texts.reduce((length, value) => length + value.length, 0);
-  if (total <= limit) return reply;
+  const reserved = inline.reduce((length, block) => length + block.text.length, 0);
+  const resultBudget = Math.max(0, limit - reserved);
+  if (total <= resultBudget) return inline.length ? { ...reply, content: [...reply.content, ...inline] } : reply;
 
   const name = `${replyPrefix}${Date.now()}-${randomUUID()}`;
   const path = join(home, 'captures', name);
+  const saveNoticeLength = notice(total, path).length;
+  // A small maxChars can be shorter than the note itself. Leave enough for the
+  // file notice too, up to the minimum ordinary reply budget.
+  const budget = inline.length ? Math.max(resultBudget, Math.min(MIN_REPLY_CHARS, saveNoticeLength + 1)) : resultBudget;
+  if (total <= budget) return { ...reply, content: [...reply.content, ...inline] };
   await cleanOldReplies(home);
   let savedTo: string | undefined;
   // A state folder path can itself be longer than a small reply budget.
-  if (notice(total, path).length + 1 <= limit) {
+  if (saveNoticeLength + 1 <= budget) {
     try {
       savedTo = await saveCapture(name, texts.map(fileText).join('\n\n'), home);
     } catch { /* Return the preview even when the captures folder cannot be written. */ }
   }
 
   // Budget for the largest possible omitted count before choosing the prefix.
-  let room = limit - notice(total, savedTo).length;
+  let room = budget - notice(total, savedTo).length;
   let omitted = total;
   const content: CallToolResult['content'] = [];
   for (const block of reply.content) {
@@ -85,6 +94,6 @@ export async function limitReply(reply: CallToolResult, home: string, limit = DE
       room = 0;
     }
   }
-  content.push(text(notice(omitted, savedTo)));
+  content.push(...inline, text(notice(omitted, savedTo)));
   return { ...reply, content };
 }

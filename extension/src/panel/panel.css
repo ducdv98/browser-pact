@@ -49,7 +49,7 @@ nav, .actions { display: flex; flex-wrap: wrap; gap: .4rem; }
 nav { margin-top: .7rem; gap: .35rem; }
 nav button { padding-inline: .5rem; font-size: .92rem; font-weight: 550; }
 .actions { margin-top: .65rem; }
-button, input, select { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; }
 button, input[type="search"], select {
   border: 1px solid var(--control-line);
   border-radius: 999px;
@@ -77,6 +77,17 @@ button:where(:enabled:hover) { border-color: var(--ink); background: var(--hover
 button:disabled { border-color: var(--rim); color: var(--quiet); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .destructive, .traffic-error { color: var(--danger); }
+#give-back-note { display: block; margin-top: .65rem; }
+#give-back-note textarea {
+  display: block;
+  width: 100%;
+  margin-top: .35rem;
+  padding: .4rem .65rem;
+  border: 1px solid var(--control-line);
+  border-radius: 10px;
+  background: var(--solid);
+  resize: vertical;
+}
 #recording-controls { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; margin-top: .65rem; }
 #recording-controls output { font-variant-numeric: tabular-nums; }
 

@@ -1,9 +1,11 @@
 import type { OperationArgs } from '../../../shared/protocol.ts';
+import { MAX_GIVE_BACK_NOTE_CHARS } from '../../../shared/protocol.ts';
 import { dockView } from '../dock.ts';
 import { hostAndPath } from '../overview/cards.ts';
 import { PANEL_PAGE, PANEL_PORT } from '../panel/messages.ts';
 import type { PanelControl, PanelRequest, PanelState, PanelUpdate } from '../panel/messages.ts';
 import type { PanelCapture } from './panel-capture.ts';
+import type { GiveBackNotes } from './give-back-notes.ts';
 import type { Agent, SpaceRegistry, SpaceTab } from './spaces.ts';
 
 const controlEvents = {
@@ -23,7 +25,7 @@ function availableActions({ space: { summary } }: SpaceTab): PanelControl[] {
   }
 }
 
-export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknown>, capture: PanelCapture) {
+export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknown>, capture: PanelCapture, notes: GiveBackNotes) {
   const panels = new Set<() => void>();
   const evidence = new Map<SpaceTab, { owner: Agent; data: Pick<PanelState, 'report' | 'recording'> }>();
   const copies = new Map<string, { tab: SpaceTab; owner: Agent; send: (chunk: string, done: boolean) => void }>();
@@ -116,6 +118,7 @@ export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknow
           traffic = tab && capture.watch(tab, refresh);
           detailId = undefined;
         }
+        const actions = tab ? availableActions(tab) : [];
         const message: PanelUpdate = {
           type: 'state',
           state: tab ? {
@@ -123,7 +126,8 @@ export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknow
             spaceName: tab.space.summary.name,
             address: tab.local ? '' : hostAndPath(tab.info.url),
             status: dockView(tab.space.summary).line1,
-            actions: availableActions(tab),
+            actions,
+            giveBackDraft: actions.includes('give-back') ? notes.draft(tab.space.summary.spaceId) : undefined,
             ...evidence.get(tab)?.data,
           } : null,
           traffic: traffic?.snapshot(detailId),
@@ -141,6 +145,15 @@ export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknow
         refresh();
       }
       if (!panels.has(refresh)) return;
+      if (request?.type === 'give-back-draft') {
+        const tab = watchedTab;
+        if (tab && tab.tabId === request.tabId && !tab.lifetime.signal.aborted &&
+            availableActions(tab).includes('give-back') && typeof request.text === 'string') {
+          notes.edit(tab.space.summary.spaceId, request.text.slice(0, MAX_GIVE_BACK_NOTE_CHARS).toWellFormed());
+          for (const update of panels) update();
+        }
+        return;
+      }
       if (request?.type === 'network-detail' && watchedTab?.tabId === request.tabId &&
           Number.isSafeInteger(request.id) && request.id > 0) {
         detailId = request.id;

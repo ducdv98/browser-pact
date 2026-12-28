@@ -36,6 +36,8 @@ const operations = {
   'space.handoff': true,
   'space.setStatus': true,
   'space.markError': true,
+  'space.giveBackNote': true,
+  'space.readGiveBackNote': true,
   'tabs.list': true,
   'tabs.create': true,
   'tabs.close': true,

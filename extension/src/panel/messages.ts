@@ -42,6 +42,7 @@ export type PanelState = {
   address: string;
   status: string;
   actions: PanelControl[];
+  giveBackDraft?: string;
   report?: PanelReport;
   recording?: PanelRecording | null;
 };
@@ -53,4 +54,5 @@ export type PanelRequest =
   | { type: 'network-detail'; tabId: number; id: number }
   | { type: 'copy-report'; tabId: number; id: number }
   | { type: 'evidence'; tabId: number; action: PanelAction }
+  | { type: 'give-back-draft'; tabId: number; text: string }
   | { type: 'control'; tabId: number; action: PanelControl };

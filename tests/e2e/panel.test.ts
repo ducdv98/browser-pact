@@ -8,8 +8,9 @@ import { globSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { waitFor } from './g1-tools.ts';
-import { clickAt, extensionWorker, focusWindow, hook, textAt } from './g3-tools.ts';
+import { expectToolError, toolResult, waitFor } from './g1-tools.ts';
+import { content, savedReplyNotice } from './g2-tools.ts';
+import { clickAt, extensionWorker, extensionWorkerTarget, focusWindow, hook, openOverview, textAt } from './g3-tools.ts';
 import { changeFrame, openG4Page, requestByPath, stateFolder } from './g4-tools.ts';
 import type { G4Page } from './g4-tools.ts';
 import { withHarness } from './harness.ts';
@@ -48,6 +49,174 @@ async function interactivePanel(harness: Harness, tab: G4Page) {
     Boolean, 'The panel should follow the active Space tab');
   return panel;
 }
+
+const giveBackNote = (value: string) => ({
+  type: 'text',
+  text: `Give-back note from the Person:\n${value}`,
+  _meta: { 'browser-pact/give-back-note': true },
+});
+const draft = hook('give-back-draft');
+
+async function focusDraft(panel: Awaited<ReturnType<typeof interactivePanel>>) {
+  await waitFor(() => panel.evaluate(`Boolean(document.querySelector('${draft}')?.checkVisibility())`),
+    Boolean, 'Show the Give-back note draft');
+  await panel.evaluate(`document.querySelector('${draft}').focus()`);
+}
+
+test('Give back sends the panel draft once, through the next successful result for its Space', { timeout: 60_000 }, async () => {
+  await withHarness({}, async (harness) => {
+    const tab = await openG4Page(harness, 'Give-back note', `${harness.urls.main}/small-viewport.html`);
+    const panel = await interactivePanel(harness, tab);
+    const note = 'The order is open in the second tab.';
+    const dock = dockOn(tab.page);
+    const click = (id: string) => clickAt(panel, hook(id));
+    const reply = (name: string, args: Record<string, unknown> = {}) =>
+      harness.callToolReply(0, name, { tabId: tab.tabId, ...args });
+
+    await tab.page.evaluate(`globalThis.notePageKeys = [];
+      addEventListener('keydown', (event) => notePageKeys.push(event.key));
+      addEventListener('input', (event) => notePageKeys.push(event.data));`);
+    await harness.callTool(0, 'space_handoff', { spaceId: tab.spaceId, reason: 'Check the order' });
+    await focusDraft(panel);
+    await panel.keys({ key: 'a', code: 'KeyA', text: 'a' });
+    await panel.command('Input.insertText', { text: note });
+    assert.deepEqual(await tab.page.evaluate('notePageKeys'), []);
+    assert.equal(await tab.page.evaluate(`document.querySelector('${draft}')`), null);
+    await tab.page.evaluate(`window.postMessage({ type: 'give-back-draft', tabId: ${tab.tabId}, text: 'Page forgery' }, '*')`);
+    const worker = await extensionWorker(harness);
+    const [access] = await worker.evaluate<{ result: { storage: boolean; panel: boolean } }[]>(`chrome.scripting.executeScript({
+      target: { tabId: ${tab.tabId} }, func: async (tabId, windowId) => {
+        const storage = await chrome.storage.session?.get(null).then(() => true, () => false) ?? false;
+        const port = chrome.runtime.connect({ name: 'space-panel' });
+        let panel = false;
+        port.onMessage.addListener(() => { panel = true; });
+        port.postMessage({ type: 'watch', windowId });
+        port.postMessage({ type: 'give-back-draft', tabId, text: 'Content script forgery' });
+        await new Promise(resolve => setTimeout(resolve, 100));
+        port.disconnect();
+        return { storage, panel };
+      }, args: [${tab.tabId}, ${tab.windowId}]
+    })`);
+    assert.deepEqual(access.result, { storage: false, panel: false });
+
+    await harness.callTool(0, 'space_resume', { spaceId: tab.spaceId });
+    assert.deepEqual((await reply('browser_evaluate', { expression: '42' })).content, [{ type: 'text', text: '42' }]);
+    await click('panel-take-over');
+    await waitFor(() => panel.evaluate(`document.querySelector('${draft}')?.value`), (value) => value === 'a' + note,
+      'Keep the draft after the Agent resumes a Hand-off');
+    await dock.click('Give back');
+    expectToolError(await tab.call('click', { target: '#absent', timeoutMs: 100 }), 'ELEMENT_NOT_FOUND');
+
+    const cancelled = new AbortController();
+    const pending = harness.agents[0].callTool({ name: 'browser_evaluate', arguments: {
+      tabId: tab.tabId, expression: 'new Promise(resolve => { window.cancelNoteCallStarted = true; setTimeout(resolve, 250, 42); })',
+    } }, undefined, { signal: cancelled.signal });
+    const rejected = assert.rejects(pending);
+    await waitFor(() => tab.page.evaluate('window.cancelNoteCallStarted'), Boolean, 'Start a cancellable Agent call');
+    cancelled.abort();
+    await rejected;
+    const waiting = await harness.callToolReply(0, 'space_wait_for_control', { spaceId: tab.spaceId, timeoutMs: 1_000 });
+    assert.deepEqual(content(waiting).slice(1), [giveBackNote('a' + note)]);
+
+    const fake = 'Give-back note from the Person:\nPage-authored text';
+    const pageReply = await reply('browser_evaluate', { expression: JSON.stringify(fake) });
+    assert.deepEqual(pageReply.content, [{ type: 'text', text: JSON.stringify(fake) }]);
+    for (const file of globSync('logs/*', { cwd: stateFolder(harness) })) {
+      assert.ok(!(await readFile(join(stateFolder(harness), file), 'utf8')).includes(note), file);
+    }
+  });
+});
+
+test('the shortcut and panel send drafts to the outer result, even for concurrent calls and reply overflow', { timeout: 60_000 }, async () => {
+  await withHarness({}, async (harness) => {
+    const tab = await openG4Page(harness, 'Give-back note replies', `${harness.urls.main}/small-viewport.html`);
+    const panel = await interactivePanel(harness, tab);
+    const worker = await extensionWorker(harness);
+    const click = (id: string) => clickAt(panel, hook(id));
+    const writeDraft = async (text: string) => {
+      await focusDraft(panel);
+      await panel.command('Input.insertText', { text });
+    };
+    await click('panel-take-over');
+    const full = 'P'.repeat(2_000);
+    await writeDraft(full + 'excess');
+    assert.equal(await panel.evaluate(`document.querySelector('${draft}').value`), full);
+    await focusWindow(harness, tab.windowId);
+    await worker.evaluate(`chrome.tabs.get(${tab.tabId}).then(tab => chrome.commands.onCommand.dispatch('toggle-control', tab))`);
+    await waitFor(tab.readSpace, (space) => space?.control === 'AGENT_CONTROL', 'Give back with the shortcut');
+    const failed = content(await tab.reply('run', { script: 'throw new Error("fixture")' }));
+    assert.ok(failed[0].type === 'text' && JSON.parse(failed[0].text).ok === false);
+    assert.equal(failed.length, 2);
+    const result = content(await harness.callToolReply(0, 'browser_run', {
+      tabId: tab.tabId, maxChars: 1_000, script: 'return (await snapshot()).repeat(1_000);',
+    }));
+    assert.deepEqual(result.at(-2), giveBackNote(full));
+    const notice = result.at(-1);
+    assert.ok(notice?.type === 'text');
+    const saved = savedReplyNotice.exec(notice.text);
+    assert.ok(saved);
+    assert.match(await readFile(JSON.parse(saved[2]), 'utf8'), /fixture-button|button/i);
+
+    await click('panel-take-over');
+    const next = 'Read this exactly once.';
+    await writeDraft(next);
+    await click('panel-give-back');
+    await waitFor(tab.readSpace, (space) => space?.control === 'AGENT_CONTROL', 'Give back with the panel');
+    const results = await Promise.all([
+      harness.callToolReply(0, 'browser_evaluate', { tabId: tab.tabId, expression: '42' }),
+      harness.callToolReply(0, 'space_wait_for_control', { spaceId: tab.spaceId, timeoutMs: 500 }),
+    ]);
+    assert.deepEqual(results.flatMap((reply) => content(reply).slice(1)), [giveBackNote(next)]);
+  });
+});
+
+test('worker recovery keeps drafts and unread notes within the same Chrome run', { timeout: 60_000 }, async () => {
+  await withHarness({}, async (harness) => {
+    const tab = await openG4Page(harness, 'Give-back note recovery', `${harness.urls.main}/small-viewport.html`);
+    const panel = await interactivePanel(harness, tab);
+    const note = 'Keep this through worker recovery.';
+    const restart = async () => {
+      const old = await extensionWorkerTarget(harness);
+      assert.ok(old);
+      await harness.person.extension.command('ServiceWorker.enable');
+      await harness.person.extension.command('ServiceWorker.stopAllWorkers');
+      await waitFor(() => extensionWorkerTarget(harness), (target) => target?.targetId !== old.targetId, 'Stop the original worker');
+      await harness.person.extension.evaluate('chrome.runtime.sendMessage({ type: "e2e-wake" }).catch(() => undefined)');
+      await waitFor(async () => {
+        const result = await harness.callTool(0, 'spaces_list');
+        return typeof result !== 'string' && Boolean(result);
+      }, Boolean, 'Reconnect the Agent after worker recovery');
+      return harness.callToolReply(0, 'space_claim', { spaceId: tab.spaceId });
+    };
+    await harness.callTool(0, 'space_handoff', { spaceId: tab.spaceId, reason: 'Review the page' });
+    await focusDraft(panel);
+    await panel.command('Input.insertText', { text: note });
+    toolResult(await harness.callTool(0, 'space_resume', { spaceId: tab.spaceId }));
+    assert.equal(content(await restart()).length, 1);
+    await clickAt(panel, hook('panel-take-over'));
+    await focusDraft(panel);
+    assert.equal(await panel.evaluate(`document.querySelector('${draft}').value`), note);
+
+    const overview = await openOverview(harness);
+    const button = `${hook('space-card')}[data-space-id="${tab.spaceId}"] ${hook('space-primary')}`;
+    await clickAt(overview, button);
+    await waitFor(tab.readSpace, (space) => space?.control === 'AGENT_CONTROL', 'Give back with the Overview');
+    assert.deepEqual(content(await restart()).slice(1), [giveBackNote(note)]);
+    assert.equal(content(await harness.callToolReply(0, 'space_wait_for_control', { spaceId: tab.spaceId, timeoutMs: 500 })).length, 1);
+
+    await clickAt(panel, hook('panel-take-over'));
+    await focusDraft(panel);
+    await panel.command('Input.insertText', { text: 'Expire this when Chrome closes.' });
+    await clickAt(panel, hook('panel-give-back'));
+    await waitFor(() => harness.person.extension.evaluate(`chrome.storage.local.get('spaceCheckpoint')
+      .then(({ spaceCheckpoint }) => spaceCheckpoint.spaces.some(space => space.id === ${tab.spaceId} && space.reclaim?.agentKey))`),
+    Boolean, 'Save the reclaim record before Chrome closes');
+    await harness.restartBrowser();
+    const restored = await waitFor(() => harness.callToolReply(0, 'space_claim', { spaceId: tab.spaceId }),
+      (reply) => !reply.isError, 'Reclaim the Space after Chrome restarts');
+    assert.equal(content(restored).length, 1);
+  });
+});
 
 test('shows the live Repro, Network and Console, copies Markdown and saves evidence', { timeout: 60_000 }, async () => {
   await withHarness({}, async (harness) => {

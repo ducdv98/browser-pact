@@ -1,16 +1,18 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { serializeMessage } from '@modelcontextprotocol/sdk/shared/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import type { CallToolRequest, CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import type { CallToolRequest, CallToolResult, JSONRPCMessage, RequestId } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import pkg from '../package.json' with { type: 'json' };
 import { MCP_SERVER_NAME, cleanAgentName } from '../shared/identity.ts';
 import { ProtocolFailure, protocolError } from '../shared/protocol-error.ts';
-import type { ProtocolError } from '../shared/protocol.ts';
+import type { GiveBackNoteScope, ProtocolError } from '../shared/protocol.ts';
 import { BrokerClient } from './broker-client.ts';
 import { Blocks, json } from './blocks.ts';
 import { createCallLog } from './call-log.ts';
 import { Engine } from './engine.ts';
+import { GiveBackNoteReplies } from './give-back-note.ts';
 import { lookForMore, takeLate } from './page-watch.ts';
 import { registerPhaseOne } from './phase-one-tools.ts';
 import { registerAdvanced } from './advanced-tools.ts';
@@ -89,6 +91,46 @@ server.setRequestHandler(ListToolsRequestSchema, () => ({
 const actionTools = new Set(['browser_click', 'browser_type', 'browser_press', 'browser_select', 'browser_drag']);
 const looksItself = (name: string) => actionTools.has(name) || name === 'browser_navigate';
 
+const noteReplies = new GiveBackNoteReplies(broker.home,
+  (scope, signal) => broker.request('space.giveBackNote', scope, 1_000, signal),
+  (spaceId, noteId) => broker.request('space.readGiveBackNote', { spaceId, noteId }, 1_000));
+const noteScopes = new Map<RequestId, {
+  scope: GiveBackNoteScope;
+  limit?: number;
+  signal: AbortSignal;
+  discard: () => void;
+}>();
+
+class ReplyTransport extends StdioServerTransport {
+  override async send(message: JSONRPCMessage) {
+    const pending = 'id' in message && message.id !== undefined ? noteScopes.get(message.id) : undefined;
+    if (!pending) return super.send(message);
+    pending.discard();
+    pending.signal.removeEventListener('abort', pending.discard);
+    if (!('result' in message)) return super.send(message);
+    await noteReplies.send(pending.scope, message.result as CallToolResult, pending.limit, pending.signal,
+      // A write can be buffered. Acknowledge the Give-back note only after stdout reports completion.
+      (result) => new Promise<void>((resolve, reject) => {
+        process.stdout.write(serializeMessage({ ...message, result }), (error) => {
+          if (error) reject(error);
+          else resolve();
+        });
+      }));
+  }
+}
+
+function noteScope({ name, arguments: args }: CallToolRequest['params']): GiveBackNoteScope | undefined {
+  const shape = definitions.get(name)?.inputSchema.shape;
+  if (!shape || !args) return;
+  if (name === 'browser_tabs') {
+    if (args.action === 'list' || args.action === 'new') {
+      return typeof args.spaceId === 'number' ? { spaceId: args.spaceId } : undefined;
+    }
+  }
+  if ('tabId' in shape && typeof args.tabId === 'number') return { tabId: args.tabId };
+  if ('spaceId' in shape && typeof args.spaceId === 'number') return { spaceId: args.spaceId };
+}
+
 async function callTool(params: CallToolRequest['params']): Promise<{ reply: CallToolResult; code?: string }> {
   const definition = definitions.get(params.name);
   if (!definition) return toolError({ code: 'BAD_REQUEST', message: `Tool ${params.name} not found.` });
@@ -125,16 +167,22 @@ async function runTool(definition: (typeof tools)[number], params: CallToolReque
   }
 }
 
-server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+server.setRequestHandler(CallToolRequestSchema, async ({ params }, { requestId, signal }) => {
   const started = performance.now();
   const { reply, code } = await callTool(params);
   const shape = definitions.get(params.name)?.inputSchema.shape;
   const limit = shape && 'maxChars' in shape ? shape.maxChars.safeParse(params.arguments?.maxChars).data : undefined;
-  const limited = await limitReply(reply, broker.home, limit);
+  const scope = !code && !reply.isError && noteScope(params);
+  if (scope && !signal.aborted) {
+    const discard = () => { noteScopes.delete(requestId); };
+    signal.addEventListener('abort', discard, { once: true });
+    noteScopes.set(requestId, { scope, limit, signal, discard });
+  }
+  const limited = scope ? reply : await limitReply(reply, broker.home, limit);
   // An unknown name is free text from the Agent, so it stays out of the log.
   logCall(definitions.has(params.name) ? params.name : 'unknown', performance.now() - started, code);
   return limited;
 });
 
 await cleanOldReplies(broker.home);
-await server.connect(new StdioServerTransport());
+await server.connect(new ReplyTransport());

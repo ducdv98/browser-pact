@@ -1,3 +1,4 @@
+import { MAX_GIVE_BACK_NOTE_CHARS } from '../../../shared/protocol.ts';
 import type { PanelAction } from '../../../shared/protocol.ts';
 import { PANEL_PORT } from './messages.ts';
 import type { PanelControl, PanelRequest, PanelState, PanelTraffic, PanelUpdate } from './messages.ts';
@@ -19,6 +20,9 @@ const views = new Map(tabs.map((tab) => [
 ]));
 const controls = views.get('controls')!;
 const status = controls.querySelector('#control-status')!;
+const note = controls.querySelector<HTMLElement>('#give-back-note')!;
+const draft = note.querySelector('textarea')!;
+draft.maxLength = MAX_GIVE_BACK_NOTE_CHARS;
 const recordingControls = controls.querySelector<HTMLElement>('#recording-controls')!;
 const elapsed = recordingControls.querySelector('output')!;
 const stopRecording = recordingControls.querySelector<HTMLButtonElement>('[data-testid="stop-recording"]')!;
@@ -36,6 +40,11 @@ let selected: PanelTab = 'controls';
 let current: PanelState | null = null;
 let connection: chrome.runtime.Port;
 let recordingTimer: ReturnType<typeof setInterval> | undefined;
+draft.addEventListener('input', (event) => {
+  if (!event.isTrusted || current?.giveBackDraft === undefined) return;
+  const request: PanelRequest = { type: 'give-back-draft', tabId: current.tabId, text: draft.value };
+  connection.postMessage(request);
+});
 const network = networkView(views.get('network')!, (id) => {
   if (!current) return;
   const request: PanelRequest = { type: 'network-detail', tabId: current.tabId, id };
@@ -138,6 +147,8 @@ function render(state: PanelState | null, traffic?: PanelTraffic) {
   address.textContent = state?.address ?? '';
   address.hidden = !state?.address;
   status.textContent = state?.status ?? '';
+  note.hidden = state?.giveBackDraft === undefined;
+  if (changedTab || note.hidden || draft !== document.activeElement) draft.value = state?.giveBackDraft ?? '';
   for (const { action, button } of buttons) button.hidden = !state?.actions.includes(action);
 
   if (!state) content.remove();

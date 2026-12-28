@@ -105,6 +105,7 @@ interface SpaceEffects {
   detach: (tabId: number, reason: ProtocolFailure) => Promise<void>;
   changed: () => void;
   activityChanged?: () => void;
+  sendGiveBackNote?: (spaceId: number) => void;
   overlayChanged: (tabId: number) => void;
 }
 
@@ -626,6 +627,7 @@ export class SpaceRegistry {
     const { summary } = space;
     const next = transition(summary, event);
     if (next === summary) return;
+    if (event.type === 'HUMAN_GIVE_BACK') this.effects.sendGiveBackNote?.(summary.spaceId);
     focusClient.personStays(space.windowId);
     if (event.type === 'HUMAN_STOP' || event.type === 'HUMAN_TAKEOVER' || event.type === 'HUMAN_PAUSE') {
       space.reclaim = undefined;

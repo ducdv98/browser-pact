@@ -24,6 +24,7 @@ export const unitAreas: Record<string, readonly string[]> = {
   'Selector errors': ['selector-errors'],
   Receipts: ['receipt'],
   'Reply limit': ['reply-limit'],
+  'Give-back notes': ['give-back-note'],
   Reports: [
     'report',
     'report-tool',
@@ -134,6 +135,7 @@ export const e2eAreas: Record<string, readonly string[]> = {
     'reply-sizes',
     'results',
   ],
+  'Give-back notes': ['panel'],
   'CDP scope': [
     'cdp-scope',
     'isolated-profile',

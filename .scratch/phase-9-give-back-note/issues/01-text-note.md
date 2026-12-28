@@ -1,6 +1,6 @@
 # Send a text note with Give back
 
-Status: ready-for-agent
+Status: resolved
 
 ## What
 

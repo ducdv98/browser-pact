@@ -61,6 +61,10 @@
   <template id="controls">
     <section class="control-view" aria-label="Controls">
       <p id="control-status" role="status"></p>
+      <label id="give-back-note" hidden>
+        Give-back note (optional)
+        <textarea data-testid="give-back-draft" rows="3"></textarea>
+      </label>
       <div class="actions">
         <button type="button" class="primary" data-testid="panel-take-over" hidden>Take over</button>
         <button type="button" data-testid="panel-pause" hidden>Pause</button>
