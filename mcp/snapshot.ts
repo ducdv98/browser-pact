@@ -1,3 +1,5 @@
+import type { ElementPointerTarget } from '../shared/protocol.ts';
+
 export interface AXValue { type?: string; value?: unknown }
 export interface AXNode {
   nodeId: string;
@@ -18,6 +20,7 @@ export interface DomInfo {
 export interface SnapshotDocument {
   sessionId?: string;
   frameId?: string;
+  loaderId?: string;
   /** Backend node id of the owning `<iframe>`; the document is stitched in at that node. */
   ownerBackendNodeId?: number;
   ownerSessionId?: string;
@@ -26,10 +29,13 @@ export interface SnapshotDocument {
 }
 export interface SnapshotTree { url: string; title: string; documents: SnapshotDocument[] }
 
-export interface RefEntry { ref: number; sessionId: string; backendNodeId: number; role: string; name: string; frameId?: string }
+export interface RefEntry {
+  ref: number; sessionId: string; backendNodeId: number; role: string; name: string; frameId?: string; loaderId?: string;
+}
 
 export interface SnapshotRefs {
   allocate(sessionId: string | undefined, backendNodeId: number, role: string, name: string, frameId?: string): number;
+  allocatePointer(target: ElementPointerTarget): number;
   get(ref: number): RefEntry | undefined;
   find(sessionId: string | undefined, backendNodeId: number): RefEntry | undefined;
   clear(): void;
@@ -40,20 +46,33 @@ export function createSnapshotRefs(): SnapshotRefs {
   const byKey = new Map<string, RefEntry>();
   const byRef = new Map<number, RefEntry>();
   let next = 1;
+  let hasPointers = false;
   const key = (sessionId: string | undefined, backendNodeId: number) => `${sessionId ?? ''}:${backendNodeId}`;
+  function add(key: string, details: Omit<RefEntry, 'ref'>) {
+    const entry = { ...details, ref: next++ };
+    byKey.set(key, entry);
+    byRef.set(entry.ref, entry);
+    return entry.ref;
+  }
   return {
     allocate(sessionId, backendNodeId, role, name, frameId) {
       const existing = byKey.get(key(sessionId, backendNodeId));
       if (existing) { existing.role = role; existing.name = name; existing.frameId = frameId ?? existing.frameId; return existing.ref; }
-      const entry = { ref: next, sessionId: sessionId ?? '', backendNodeId, role, name, frameId };
-      next += 1;
-      byKey.set(key(sessionId, backendNodeId), entry);
-      byRef.set(entry.ref, entry);
-      return entry.ref;
+      return add(key(sessionId, backendNodeId), { sessionId: sessionId ?? '', backendNodeId, role, name, frameId });
+    },
+    allocatePointer({ frameId, loaderId, backendNodeId }) {
+      const pointerKey = `pointer:${frameId}:${loaderId}:${backendNodeId}`;
+      hasPointers = true;
+      return byKey.get(pointerKey)?.ref ?? add(pointerKey, { frameId, loaderId, backendNodeId, sessionId: '', role: '', name: '' });
     },
     get: (ref) => byRef.get(ref),
     find: (sessionId, backendNodeId) => byKey.get(key(sessionId, backendNodeId)),
-    clear() { byKey.clear(); byRef.clear(); next = 1; },
+    clear() {
+      byKey.clear();
+      byRef.clear();
+      // A ref delivered in a Give-back note can outlive this page in the conversation.
+      if (!hasPointers) next = 1;
+    },
     get size() { return byRef.size; },
   };
 }
@@ -270,10 +289,12 @@ function markKept(items: Item[], viewportOnly: boolean): boolean {
   return any;
 }
 
-function findRoot(items: Item[], sessionId: string, backendNodeId: number): Item | undefined {
+function findRoot(items: Item[], entry: RefEntry): Item | undefined {
   for (const item of items) {
-    if (item.sessionId === sessionId && item.backendNodeId === backendNodeId) return item;
-    const inner = findRoot(item.children, sessionId, backendNodeId);
+    const sameDocument = entry.loaderId === undefined ? item.sessionId === entry.sessionId
+      : item.document.frameId === entry.frameId && item.document.loaderId === entry.loaderId;
+    if (sameDocument && item.backendNodeId === entry.backendNodeId) return item;
+    const inner = findRoot(item.children, entry);
     if (inner) return inner;
   }
   return undefined;
@@ -336,7 +357,7 @@ export function buildSnapshot(tree: SnapshotTree, options: SnapshotOptions): str
   let items = buildItems(tree, compact);
   if (options.root !== undefined) {
     const entry = /^@(\d+)$/.test(options.root) ? options.refs.get(Number(options.root.slice(1))) : undefined;
-    const found = entry && findRoot(items, entry.sessionId, entry.backendNodeId);
+    const found = entry && findRoot(items, entry);
     items = found ? [found] : [];
   }
   markKept(items, viewportOnly);

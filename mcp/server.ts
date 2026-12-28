@@ -96,7 +96,8 @@ const noteReplies = new GiveBackNoteReplies(broker.home,
   (spaceId, throughNoteId, signal) =>
     broker.request('space.authorizeGiveBackNotes', { spaceId, throughNoteId }, 1_000, signal),
   (spaceId, deliveryId, delivered) =>
-    broker.request('space.readGiveBackNote', { spaceId, deliveryId, delivered }, 1_000));
+    broker.request('space.readGiveBackNote', { spaceId, deliveryId, delivered }, 1_000),
+  (target) => `@${engine.tab(target.tabId).refs.allocatePointer(target)}`);
 const noteScopes = new Map<RequestId, {
   scope: GiveBackNoteScope;
   limit?: number;

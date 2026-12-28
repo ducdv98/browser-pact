@@ -68,6 +68,11 @@
         Give-back note (optional)
         <textarea data-testid="give-back-draft" rows="3"></textarea>
       </label>
+      <div id="give-back-pointers" hidden>
+        <button type="button" data-testid="give-back-pick" aria-pressed="false">Point at an element</button>
+        <p data-testid="give-back-pick-status" role="status" hidden></p>
+        <ul aria-label="Element pointers" hidden></ul>
+      </div>
       <div class="actions">
         <button type="button" class="primary" data-testid="panel-take-over" hidden>Take over</button>
         <button type="button" data-testid="panel-pause" hidden>Pause</button>

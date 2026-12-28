@@ -80,7 +80,11 @@ export type RecordingMode = OperationArgs['record.state']['mode'];
 export type RecordingUpdate = { type: 'record-mode'; mode: RecordingMode };
 
 export type OverlayQuery = GateRequest | { type: 'capture-visibility'; id: number; hidden: boolean }
-  | (RecordingUpdate & { id: number });
+  | (RecordingUpdate & { id: number })
+  | (PickMode & { id: number });
+
+export type PickMode = { type: 'element-pick-mode'; token: string | null };
+export type PickInput = { type: 'element-pick-input'; token: string; point?: { x: number; y: number }; unavailable?: boolean };
 
 /** The Person pressed Tab in a frame while the Agent drives; only the top frame has the Dock. */
 export type DockFocus = { type: 'dock-focus'; backward: boolean };
@@ -119,6 +123,7 @@ export type OverlayRequest =
   | ({ type: 'dock-pointer' } & DockPointer)
   /** A Person used a key while the Agent drives. */
   | { type: 'human-key' }
+  | PickInput
   | GateReply;
 
 export type OverlayUpdate =
@@ -129,4 +134,5 @@ export type OverlayUpdate =
   | AgentPoint
   | OverlayQuery
   | ActivityUpdate
+  | PickMode
   | RecordingUpdate;

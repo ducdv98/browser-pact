@@ -341,10 +341,10 @@ test('the unit suite accepts planned G3, G4 and G5 failures and rejects unrelate
   assert.match(failing.output, /existing Dock regression.+harness error/);
 });
 
-test('G4 classifies all five planned modules and explicit e2e placeholders in G0', (t) => {
+test('G4 classifies all six planned modules and explicit e2e placeholders in G0', (t) => {
   const { cases, run } = fixture(t);
-  assert.equal(g4UnitFiles.size, 5);
-  assert.equal(g4E2eFiles.size, 6);
+  assert.equal(g4UnitFiles.size, 6);
+  assert.equal(g4E2eFiles.size, 7);
   for (const [file, planned] of g4UnitFiles) {
     const path = relative(dirname(file), planned);
     cases(file, `test('planned module', () => import(${JSON.stringify(path)}));`);

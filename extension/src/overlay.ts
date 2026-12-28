@@ -2,6 +2,7 @@ import type { DockState } from './dock.ts';
 import { createAgentCursor, cursorStyles } from './agent-cursor.ts';
 import { createAgentField, fieldStyles } from './agent-field.ts';
 import { createDockPointer } from './dock-pointer.ts';
+import { elementPickInput } from './element-pick-input.ts';
 import { createDock } from './overlay-dock.ts';
 import { overlayStyles } from './dock-style.ts';
 import { HEARTBEAT_MS, OVERLAY_PORT } from './overlay-messages.ts';
@@ -22,8 +23,11 @@ shadow.adoptedStyleSheets = [style];
 const field = topFrame ? createAgentField() : undefined;
 const blocker = document.createElement('div');
 blocker.className = 'blocker';
+const pickCover = document.createElement('div');
+pickCover.className = 'pick-cover';
+pickCover.hidden = true;
 if (field) shadow.append(field.edge);
-shadow.append(blocker);
+shadow.append(blocker, pickCover);
 if (field) shadow.append(field.canvas);
 const cursor = topFrame ? createAgentCursor() : undefined;
 if (cursor) shadow.append(cursor.element);
@@ -34,6 +38,7 @@ const gate = createGate({
   claim: (nonce) => send({ type: 'claimed', nonce }),
   humanButton: () => send({ type: 'human-button' }),
 });
+const pickInput = elementPickInput(pickCover, topFrame, send);
 const dock = topFrame ? createDock(send, gate.isAgentInput, () => gate.armed) : undefined;
 if (dock) shadow.append(dock.element);
 const dockPointer = dock && createDockPointer({
@@ -125,12 +130,13 @@ function mouseMoved({ type, screenX: x, screenY: y }: PointerEvent) {
 
 function filterInput(event: Event) {
   if (!event.isTrusted) return;
+  const overDock = targetsDock(event);
+  if (pickInput.filter(event, overDock)) return;
   if (event instanceof PointerEvent && event.pointerType === 'mouse'
     && (event.type === 'pointermove' || event.type === 'pointerover') && !gate.armed && !gate.isAgentInput(event)
     && mouseMoved(event)) {
     dock?.revealRecording();
   }
-  const overDock = targetsDock(event);
   // While the gate is armed a key on the Dock can be the Agent's, even after its permit has ended.
   const keyInput = event instanceof KeyboardEvent || (event instanceof MouseEvent && event.type === 'click' && event.detail === 0);
   if (event instanceof PointerEvent && event.type === 'pointerdown') {
@@ -334,6 +340,7 @@ function setState(next: DockState | null) {
   state = next;
   if (!next) dockPointer?.reset();
   shield = next?.control === 'AGENT_CONTROL' || next?.control === 'AGENT_PAUSED';
+  if (next?.control !== 'USER_CONTROL') pickInput.set(null);
   blocker.hidden = !shield;
   field?.setControl(next?.control);
   cursor?.setControl(next?.control);
@@ -457,6 +464,13 @@ function connect() {
       host.toggleAttribute('data-capture', message.hidden && !!state);
       syncVisualVisibility();
       replyVisibility(port, message.id, host.hasAttribute('data-capture'));
+      return;
+    }
+    if (message.type === 'element-pick-mode') {
+      const token = state?.control === 'USER_CONTROL' ? message.token : null;
+      pickInput.set(token);
+      if (topFrame && token) raise();
+      if ('id' in message) send({ type: 'gate-reply', id: message.id, result: !!token && host.isConnected });
       return;
     }
     if (message.type !== 'state') {

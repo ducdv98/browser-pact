@@ -1,9 +1,10 @@
-import type { GiveBackNote } from '../../../shared/protocol.ts';
+import { MAX_GIVE_BACK_POINTERS } from '../../../shared/protocol.ts';
+import type { ElementPointer, GiveBackNote } from '../../../shared/protocol.ts';
 import type { Agent, Space } from './spaces.ts';
 
 const storageKey = 'giveBackNotes';
 const deliveryTimeoutMs = 2_000;
-type SpaceNotes = { windowId: number; createdAt: number; draft: string; unread: GiveBackNote[] };
+type SpaceNotes = { windowId: number; createdAt: number; draft: string; pointers?: ElementPointer[]; unread: GiveBackNote[] };
 type Delivery = { id: string; agent: Agent; throughNoteId: string; settled: Promise<void>; release: () => void };
 
 /** The service worker owns the draft and delivery state for each Space. */
@@ -34,15 +35,35 @@ export class GiveBackNotes {
 
   edit({ summary: { spaceId, createdAt }, windowId }: Space, draft: string) {
     const state = this.spaces[spaceId];
-    if (draft !== (state?.draft ?? '')) this.save(spaceId, { windowId, createdAt, draft, unread: state?.unread ?? [] });
+    if (draft !== (state?.draft ?? '')) {
+      this.save(spaceId, { ...state, windowId, createdAt, draft, unread: state?.unread ?? [] });
+    }
+  }
+
+  pointers(spaceId: number) {
+    return this.spaces[spaceId]?.pointers ?? [];
+  }
+
+  addPointer({ summary: { spaceId, createdAt }, windowId }: Space, pointer: ElementPointer) {
+    const state = this.spaces[spaceId] ?? { windowId, createdAt, draft: '', unread: [] };
+    const pointers = this.pointers(spaceId);
+    if (pointers.length < MAX_GIVE_BACK_POINTERS) this.save(spaceId, { ...state, pointers: [...pointers, pointer] });
+  }
+
+  removePointer(spaceId: number, id: string) {
+    const state = this.spaces[spaceId];
+    if (state?.pointers?.some((pointer) => pointer.id === id)) {
+      this.save(spaceId, { ...state, pointers: state.pointers.filter((pointer) => pointer.id !== id) });
+    }
   }
 
   sendDraft(spaceId: number) {
     const state = this.spaces[spaceId];
-    if (!state?.draft) return;
-    const { draft, unread } = state;
-    const notes = draft.trim() ? [...unread, { id: crypto.randomUUID(), text: draft }] : unread;
-    this.save(spaceId, { ...state, draft: '', unread: notes });
+    if (!state || (!state.draft && !state.pointers?.length)) return;
+    const { draft, pointers, unread, ...space } = state;
+    const notes = draft.trim() || pointers?.length
+      ? [...unread, { id: crypto.randomUUID(), text: draft, ...(pointers?.length ? { pointers } : {}) }] : unread;
+    this.save(spaceId, { ...space, draft: '', unread: notes });
   }
 
   discard(spaceId: number) {
@@ -93,7 +114,7 @@ export class GiveBackNotes {
 
   private save(spaceId: number, state?: SpaceNotes) {
     const spaces = { ...this.spaces };
-    if (state && (state.draft || state.unread.length)) spaces[spaceId] = state;
+    if (state && (state.draft || state.pointers?.length || state.unread.length)) spaces[spaceId] = state;
     else delete spaces[spaceId];
     this.spaces = spaces;
     return this.persist(spaces);

@@ -5,6 +5,7 @@ import { OVERLAY_PORT } from '../overlay-messages.ts';
 import type { OverlayRequest, OverlayUpdate } from '../overlay-messages.ts';
 import type { SpaceRegistry } from './spaces.ts';
 import { OverlayChannel } from './overlay-channel.ts';
+import type { ElementPicker } from './element-picker.ts';
 import { focusClient } from './focus-client.ts';
 import { followFrontWindow } from './front-window.ts';
 import { openPanel } from './panel-open.ts';
@@ -25,7 +26,7 @@ function send(port: chrome.runtime.Port, message: OverlayUpdate) {
   }
 }
 
-export function registerPersonControls(registry: SpaceRegistry, recovered: Promise<unknown>, channel = new OverlayChannel()) {
+export function registerPersonControls(registry: SpaceRegistry, recovered: Promise<unknown>, channel = new OverlayChannel(), picker?: ElementPicker) {
   const overlays = new Map<number, Set<chrome.runtime.Port>>();
   const isFront = followFrontWindow((windowIds) => {
     for (const tabId of overlays.keys()) {
@@ -83,6 +84,9 @@ export function registerPersonControls(registry: SpaceRegistry, recovered: Promi
         if (windowId !== undefined && request.type === 'human-key') focusClient.keyTyped(windowId);
         if (windowId !== undefined && request.type === 'mouse-moved') focusClient.mouseMoved(windowId);
         if (windowId !== undefined && (request.type === 'human-press' || (request.type === 'dock-pointer' && request.pressed))) focusClient.personStays(windowId);
+      } else if (request?.type === 'element-pick-input') {
+        const tab = registry.byTab(tabId);
+        if (tab?.space.summary.control === 'USER_CONTROL') picker?.input(tab, sender.frameId ?? 0, port, request);
       } else if (request?.type === 'heartbeat') {
         send(port, { type: 'state', state: stateFor(tabId) });
       } else if (request?.type === 'dock-focus') {
@@ -98,7 +102,10 @@ export function registerPersonControls(registry: SpaceRegistry, recovered: Promi
       }
     });
     void recovered.then(() => {
-      if (ports.has(port)) send(port, { type: 'state', state: stateFor(tabId) });
+      if (ports.has(port)) {
+        send(port, { type: 'state', state: stateFor(tabId) });
+        picker?.connectFrame(tabId, sender.frameId ?? 0, port);
+      }
     });
   });
 

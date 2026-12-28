@@ -31,6 +31,7 @@ import { registerPanelShortcut } from './panel-open.ts';
 import { createUpdatePreparation } from './update-prepare.ts';
 import { focusClient } from './focus-client.ts';
 import { GiveBackNotes } from './give-back-notes.ts';
+import { ElementPicker } from './element-picker.ts';
 
 const giveBackNotes = new GiveBackNotes();
 const registry = new SpaceRegistry({
@@ -53,6 +54,7 @@ const debuggerSessions = new DebuggerSessions(registry);
 const checkpoint = new Checkpoint(registry);
 const recording = recordMode(registry, (tabId, mode) => channel.setRecordingMode(tabId, mode), badge.setRecording);
 const channel = new OverlayChannel(recording.modeFor);
+const picker = new ElementPicker(channel, debuggerSessions, giveBackNotes, () => panel.changed());
 const downloads = new Downloads(registry);
 debuggerSessions.downloadListener = (tab, params) => downloads.begin(tab, params as { url?: string });
 const capture = new Capture(debuggerSessions, channel);
@@ -327,7 +329,7 @@ const recovered = checkpoint.recover(() => browserStarting)
 void recovered.then(badge.changed);
 const overviewFeed = registerOverviewFeed(registry, recovered, capture);
 const panelCapture = new PanelCapture(debuggerSessions);
-const panel = registerPanel(registry, recovered, panelCapture, giveBackNotes);
+const panel = registerPanel(registry, recovered, panelCapture, giveBackNotes, picker);
 registerPanelShortcut(registry);
 registerOverviewOpen(registry, recovered, () => registry.waitForRestoreWindowIds());
 registerOverviewActions(registry, recovered);
@@ -339,7 +341,7 @@ chrome.alarms.onAlarm.addListener(({ name }) => {
 void chrome.alarms.get(savedSpaceExpiryAlarm).then((alarm) => {
   if (!alarm) return chrome.alarms.create(savedSpaceExpiryAlarm, { periodInMinutes: 60 });
 }).catch(() => undefined);
-const updateOverlays = registerPersonControls(registry, recovered, channel);
+const updateOverlays = registerPersonControls(registry, recovered, channel, picker);
 registerDockPrefs(registry, recovered);
 const connectAfterRecovery = () => { void recovered.then(connect); };
 chrome.runtime.onStartup.addListener(connectAfterRecovery);

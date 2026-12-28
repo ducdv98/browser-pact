@@ -90,6 +90,12 @@ button:disabled { border-color: var(--rim); color: var(--quiet); }
   background: var(--solid);
   resize: vertical;
 }
+#give-back-pointers { margin-top: .5rem; }
+#give-back-pointers p { margin-block: .35rem; }
+#give-back-pointers ul { list-style: none; padding: 0; margin: .35rem 0; }
+#give-back-pointers li { padding-block: .35rem; overflow-wrap: anywhere; }
+#give-back-pointers small { display: block; color: var(--quiet); }
+#give-back-pointers li button { margin-top: .2rem; }
 #recording-controls { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; margin-top: .65rem; }
 #recording-controls output { font-variant-numeric: tabular-nums; }
 

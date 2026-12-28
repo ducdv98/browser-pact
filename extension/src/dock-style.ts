@@ -31,8 +31,9 @@ export const overlayStyles = `
     pointer-events: none !important;
   }
   :host::backdrop { pointer-events: none !important; background: transparent !important; }
-  :host([data-capture]) :not(.blocker, .modal-probe) { visibility: hidden !important; }
+  :host([data-capture]) :not(.blocker, .pick-cover, .modal-probe) { visibility: hidden !important; }
   .blocker { position: absolute; inset: 0; pointer-events: auto; touch-action: none; }
+  .pick-cover { position: absolute; inset: 0; pointer-events: auto; touch-action: none; cursor: crosshair; }
   .modal-probe { position: absolute; z-index: 1; inset: 0; pointer-events: auto; }
   .dock {
     color-scheme: light dark;

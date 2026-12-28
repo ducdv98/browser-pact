@@ -1,5 +1,5 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { GiveBackNoteBatch, GiveBackNoteDelivery, GiveBackNoteScope } from '../shared/protocol.ts';
+import type { ElementPointerTarget, GiveBackNote, GiveBackNoteBatch, GiveBackNoteDelivery, GiveBackNoteScope } from '../shared/protocol.ts';
 import { limitReply } from './reply-limit.ts';
 
 /** A single Agent serializes delivery at the reply boundary, independently of its tool execution. */
@@ -12,14 +12,17 @@ export class GiveBackNoteReplies {
   private readonly authorize: (spaceId: number, throughNoteId: string, signal: AbortSignal) => Promise<GiveBackNoteDelivery | null>;
   private readonly finish: (spaceId: number, deliveryId: string, delivered: boolean) => Promise<unknown>;
 
+  private readonly pointerRef?: (target: ElementPointerTarget) => string;
+
   constructor(
     home: string, peek: GiveBackNoteReplies['peek'], authorize: GiveBackNoteReplies['authorize'],
-    finish: GiveBackNoteReplies['finish'],
+    finish: GiveBackNoteReplies['finish'], pointerRef?: GiveBackNoteReplies['pointerRef'],
   ) {
     this.home = home;
     this.peek = peek;
     this.authorize = authorize;
     this.finish = finish;
+    this.pointerRef = pointerRef;
   }
 
   send(
@@ -33,7 +36,7 @@ export class GiveBackNoteReplies {
       const notes = batch?.notes ?? [];
       const inline = notes.filter(({ id }) => !this.sent.has(id)).map((note) => ({
         type: 'text' as const,
-        text: `Give-back note from the Person:\n${note.text}`,
+        text: this.noteText(note),
         _meta: { 'browser-pact/give-back-note': true },
       }));
       const limited = await limitReply(reply, this.home, limit, inline);
@@ -63,5 +66,15 @@ export class GiveBackNoteReplies {
     });
     this.sending = done.catch(() => undefined);
     return done;
+  }
+
+  private noteText(note: GiveBackNote) {
+    const pointers = note.pointers?.map(({ target, description: { kind, label, address } }) => {
+      const ref = this.pointerRef?.(target);
+      return `- ${ref ? `${ref} (tab ${target.tabId}): ` : ''}${kind}${label ? ` ${JSON.stringify(label)}` : ''} at ${JSON.stringify(address)}`;
+    });
+    if (!pointers?.length) return `Give-back note from the Person:\n${note.text}`;
+    const words = note.text.trim() ? `${note.text}\n\n` : '';
+    return `Give-back note from the Person:\n${words}Element pointers:\n${pointers.join('\n')}`;
   }
 }
