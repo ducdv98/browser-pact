@@ -50,6 +50,31 @@ A walker over the DOM of each frame, rendered by `mcp/snapshot.ts`, against the 
 
 On release Firefox 162.0.2, `webExtension.install` over BiDi loaded an unsigned MV3 extension from a folder for that run. Its content script ran and `sendNativeMessage` reached a native host. So no Mozilla signature or manual load step is needed while browser-pact holds the session. `navigator.webdriver` was `true`. One run, probe not kept.
 
+## Ticket checks (2026-12-28)
+
+Each is on a local branch with a `probes/FINDINGS.md`; never merge them.
+
+### Shield and permits as an extension (`prototype/firefox-extension-shield`)
+
+The Person's input was kept out and all Agent keys landed (300/300) with permits over socket → native host → extension → content script. About 5 ms added per input step on a quiet machine (11 ms median with other work running). Input dropped under an HTTP sign-in prompt is detectable.
+
+Clicks, out of 100: one step 100 at rest, 99-100 at 5 clicks a second, 85-87 hammering; three steps 100, 89-92, 0. So a click is sent as one step.
+
+### Extension APIs (`prototype/firefox-window-apis`)
+
+| Need | Firefox |
+| --- | --- |
+| A Space window that does not take focus | **Missing**, by extension and by BiDi. Chromium kept the Person's window active in the same setup. |
+| Side panel | Opens only from the toolbar button or a shortcut |
+| Previews and captures of a background window | Work (PNG, JPEG; no WebP) |
+| Tab groups | Work |
+| Background page | Unloads after 30 s without a native port; stays with one |
+| Checkpoints closed to content scripts | **Missing** (`storage.local.setAccessLevel`) |
+
+### Accessible names (`prototype/firefox-accname`)
+
+`dom-accessibility-api` found no more elements, renamed 188 more, lost 215 more words and doubled the script. Not to be used as it is.
+
 ## Research
 
 Checked by a Codex research run against mostly primary sources. Nothing was tried in a real Firefox. Recheck before relying on it: BiDi changes with each release.

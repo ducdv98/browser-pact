@@ -14,3 +14,7 @@ Spec: [../spec.md](../spec.md)
 - On the prototype's pages, no actionable element is missing apart from closed shadow roots and parts of native controls.
 - Page code cannot change what the Snapshot reports by overriding globals.
 - Refs are stable across snapshots; `root`, `scope` and `maxLines` behave as in Chrome.
+
+## Comments
+
+**2026-12-28, from ticket 03.** `dom-accessibility-api` did not help: the same elements, 188 more name mismatches, double the script. Names need the owner's decision before this starts.

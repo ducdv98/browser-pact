@@ -16,3 +16,7 @@ The agent prepares the two commands and a short list of what to try.
 - Written down: whether real input was kept out, and for each site whether the sign-in was still there and the site still worked.
 
 - If the answer is no, stop and report to the owner before any ticket that depends on this one.
+
+## Comments
+
+**2026-12-28.** Commands and checklist are ready: branch `prototype/firefox-desktop-check`, `.scratch/phase-11-firefox/probes/DESKTOP.md`. Run on a virtual display only; waiting for the owner's run.

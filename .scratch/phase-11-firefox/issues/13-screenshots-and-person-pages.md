@@ -14,3 +14,7 @@ Spec: [../spec.md](../spec.md)
 - Their tests pass against Firefox.
 - Screenshots hide the overlay unless asked, and hide nothing else.
 - A page cannot read the draft note or create one.
+
+## Comments
+
+**2026-12-28, from ticket 02.** The sidebar opens only from the toolbar button or `Alt+Shift+R`, not from the Dock or overview. Captures work with `tabs.captureTab` in PNG or JPEG, not WebP.

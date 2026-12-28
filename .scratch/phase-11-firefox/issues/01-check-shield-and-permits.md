@@ -1,6 +1,6 @@
 # 01: Check: the Shield and permits work as an extension in Firefox
 
-Status: ready-for-agent
+Status: done
 Category: enhancement
 Blocked by: none
 Spec: [../spec.md](../spec.md)
@@ -16,3 +16,7 @@ A throwaway check, on a `prototype/` branch. Load the Shield and overlay as an e
 - The time added per input step is measured and written down.
 - A way to tell input that Firefox dropped while its own dialog covered the tab is found, or written down as not found.
 - If the answer is no, stop and report to the owner before any ticket that depends on this one.
+
+## Comments
+
+**2026-12-28.** Yes to every line, with one design change: a click is one step under one permit, not move, press and release. Branch `prototype/firefox-extension-shield`, `probes/FINDINGS.md`. Numbers are in [../notes.md](../notes.md). Codex wrote the probes and stopped on a provider filter; Claude ran them.
