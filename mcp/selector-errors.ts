@@ -1,3 +1,5 @@
+import { fail } from './browser-driver.ts';
+import type { TargetSpec } from './page-scripts.ts';
 import type { ErrorCode } from '../shared/protocol.ts';
 
 export interface TargetError { code: ErrorCode; message: string }
@@ -76,4 +78,30 @@ export function checkSelectorSyntax(target: string): TargetError | undefined {
   const bare = target.replace(/^css=/, '');
   if (/^\s*\(*\s*\/\//.test(bare) || PLAYWRIGHT_ONLY.some((pattern) => pattern.test(bare))) return unsupportedSelector(target);
   return undefined;
+}
+
+export function fromTargetError(error: TargetError): never {
+  return fail(error.code, error.message);
+}
+
+export type ParsedTarget =
+  | { kind: 'ref'; ref: number; text: string }
+  | { kind: 'point'; x: number; y: number }
+  | { kind: 'spec'; spec: TargetSpec };
+
+export function parseTarget(target: string): ParsedTarget {
+  const text = target.trim();
+  const ref = /^@(\d+)$/.exec(text);
+  if (ref) return { kind: 'ref', ref: Number(ref[1]), text };
+  const point = /^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/.exec(text);
+  if (point) return { kind: 'point', x: Number(point[1]), y: Number(point[2]) };
+  const syntax = checkSelectorSyntax(text);
+  if (syntax) fromTargetError(syntax);
+  if (text.startsWith('text="') && text.endsWith('"') && text.length >= 7) {
+    return { kind: 'spec', spec: { kind: 'exact', value: text.slice(6, -1) } };
+  }
+  if (text.startsWith('text=')) return { kind: 'spec', spec: { kind: 'text', value: text.slice(5) } };
+  if (text.startsWith('xpath=')) return { kind: 'spec', spec: { kind: 'xpath', value: text.slice(6) } };
+  if (text.startsWith('css=')) return { kind: 'spec', spec: { kind: 'css', value: text.slice(4) } };
+  return { kind: 'spec', spec: { kind: 'css', value: text } };
 }

@@ -200,6 +200,10 @@ export interface OperationArgs {
   'tabs.close': TabIdArgs;
   'tabs.activate': TabIdArgs;
   'tabs.adopt': TabIdArgs;
+  /** Firefox only. */
+  'tabs.snapshot': TabIdArgs & { root?: import('./target.ts').TargetSpec };
+  /** Firefox only. */
+  'tabs.frames': TabIdArgs;
   'tabs.navigate': TabIdArgs & {
     url?: string;
     reload?: boolean;

@@ -10,8 +10,8 @@ import type { Actionable, MatchInfo, TargetSpec } from '../page-scripts.ts';
 import { summarizeRequests } from '../receipt.ts';
 import { buildDragPaths } from '../../shared/drag-paths.ts';
 import type { Point } from '../../shared/drag-paths.ts';
-import { ambiguousTarget, checkSelectorSyntax, coveredTarget, notFoundTarget, removedTarget, staleRef } from '../selector-errors.ts';
-import type { TargetError } from '../selector-errors.ts';
+import { ambiguousTarget, coveredTarget, fromTargetError, notFoundTarget, parseTarget, removedTarget, staleRef } from '../selector-errors.ts';
+import type { ParsedTarget } from '../selector-errors.ts';
 import { buildSnapshot, createSnapshotRefs } from '../snapshot.ts';
 import type { DomInfo, SnapshotDocument, SnapshotRefs } from '../snapshot.ts';
 import { ToolCall } from './tool-call.ts';
@@ -92,31 +92,8 @@ function frameGone({ sessionId }: FrameInfo, error: unknown) {
   return error instanceof ProtocolFailure && (CONTEXT_GONE.test(error.message) || (sessionId !== undefined && sessionGone(error)));
 }
 
-export function fromTargetError(error: TargetError): never {
-  return fail(error.code, error.message);
-}
-
-export type ParsedTarget =
-  | { kind: 'ref'; ref: number; text: string }
-  | { kind: 'point'; x: number; y: number }
-  | { kind: 'spec'; spec: TargetSpec };
-
-export function parseTarget(target: string): ParsedTarget {
-  const text = target.trim();
-  const ref = /^@(\d+)$/.exec(text);
-  if (ref) return { kind: 'ref', ref: Number(ref[1]), text };
-  const point = /^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/.exec(text);
-  if (point) return { kind: 'point', x: Number(point[1]), y: Number(point[2]) };
-  const syntax = checkSelectorSyntax(text);
-  if (syntax) fromTargetError(syntax);
-  if (text.startsWith('text="') && text.endsWith('"') && text.length >= 7) {
-    return { kind: 'spec', spec: { kind: 'exact', value: text.slice(6, -1) } };
-  }
-  if (text.startsWith('text=')) return { kind: 'spec', spec: { kind: 'text', value: text.slice(5) } };
-  if (text.startsWith('xpath=')) return { kind: 'spec', spec: { kind: 'xpath', value: text.slice(6) } };
-  if (text.startsWith('css=')) return { kind: 'spec', spec: { kind: 'css', value: text.slice(4) } };
-  return { kind: 'spec', spec: { kind: 'css', value: text } };
-}
+export { fromTargetError, parseTarget };
+export type { ParsedTarget };
 
 const BUTTONS = { left: 1, right: 2, middle: 4 } as const;
 

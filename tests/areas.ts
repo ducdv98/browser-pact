@@ -18,6 +18,7 @@ export const unitAreas: Record<string, readonly string[]> = {
     'firefox-broker',
     'firefox-forwarding',
     'firefox-holder',
+    'firefox-read',
     'start-firefox',
   ],
   'Browser driver': [

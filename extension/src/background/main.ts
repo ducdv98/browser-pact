@@ -121,7 +121,7 @@ const firefoxApprovals = new FirefoxApprovals();
 const firefoxOperations = new Set([
   'hello', 'spaces.list', 'spaces.create', 'spaces.close', 'spaces.switch', 'spaces.rename',
   'tabs.list', 'tabs.create', 'tabs.close', 'tabs.activate', 'tabs.adopt', 'tabs.navigate',
-  'space.giveBackNote',
+  'tabs.snapshot', 'tabs.frames', 'space.giveBackNote',
 ]);
 
 function canDeliverGiveBackNotes(space: Space, agent: Agent) {
@@ -148,6 +148,8 @@ async function operate(agent: Agent, request: BrokerRequest, queuedSignal?: Abor
     case 'tabs.adopt': return tabs.adopt(agent, args.tabId);
     case 'tabs.activate': return tabs.activate(agent, args.tabId);
     case 'tabs.navigate': return tabs.navigate(agent, args, queuedSignal, approve);
+    case 'tabs.snapshot':
+    case 'tabs.frames': return tabs.read(agent, op, args, queuedSignal, approve);
     case 'cdp': return recording.screencastCommand(agent, args) ?? tabs.cdp(agent, args, queuedSignal);
     case 'input.batch': return tabs.inputBatch(agent, args, queuedSignal);
     case 'screenshot': return tabs.screenshot(agent, args, queuedSignal);

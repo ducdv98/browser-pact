@@ -341,6 +341,26 @@ export class TabOperations {
     }, { deadlineMs: timeoutMs + 1_000, recoverLocal: true, queuedSignal });
   }
 
+  /** Reads a tab's page or frames in Firefox. What is read goes from the Broker to the Agent. */
+  read(
+    agent: Agent, op: 'tabs.snapshot' | 'tabs.frames', args: OperationArgs['tabs.snapshot'], queuedSignal?: AbortSignal,
+    approve?: SendFirefoxStep,
+  ) {
+    const firefox = this.firefox;
+    if (!firefox) throw failure('UNSUPPORTED', 'This operation reads pages in Firefox.');
+    if (!approve) throw failure('EXTENSION_NOT_CONNECTED', 'Reading a Firefox page needs the Broker.');
+    return this.onTab(agent, args.tabId, async (tab, signal) => {
+      const inspect = () => this.debuggerSessions.inspect(tab);
+      const mutate = <T>(run: () => T | Promise<T>) => this.registry.mutate(tab.space, agent, signal, run);
+      const approved: SendFirefoxStep = async (step) => {
+        await inspect();
+        return mutate(() => approve(step, signal));
+      };
+      return firefox.read(tab, op, args, await inspect(), approved, inspect, mutate,
+        () => tab.space.queue.executor.pauses, signal);
+    }, { deadlineMs: 60_000, queuedSignal });
+  }
+
   private navigateFirefox(
     firefox: FirefoxNavigation, agent: Agent, args: OperationArgs['tabs.navigate'], timeoutMs: number,
     approve: SendFirefoxStep, queuedSignal?: AbortSignal,

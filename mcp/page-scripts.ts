@@ -1,17 +1,10 @@
 // Page-side functions. Each is stringified and run in a page, so it must be self-contained.
 import { checkTypingFocus, describeElement, findFocusedElement, isEditable } from '../shared/focus.ts';
 
-export type TargetSpec = { kind: 'text' | 'exact' | 'xpath' | 'css'; value: string };
+import type { MatchInfo, TargetSpec } from '../shared/target.ts';
 
-export interface MatchInfo {
-  role: string;
-  ariaLabel?: string;
-  text?: string;
-  field: boolean;
-  password: boolean;
-  containsField: boolean;
-  visible: boolean;
-}
+export type { MatchInfo, TargetSpec };
+
 
 function isField(element: Element) {
   return element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement

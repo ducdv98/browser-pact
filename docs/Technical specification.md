@@ -964,7 +964,7 @@ The server looks up the batch at the outer reply boundary and rechecks authoriza
 
 The Session holder starts Firefox with the browser-pact profile and acquires the WebDriver BiDi session on loopback. It accepts commands only from a Broker that presents the secret inherited from Firefox. A replacement Broker that presents the secret can take over while the old socket is still open. Concurrent MCP requests share one startup attempt and its outcome. A failed attempt can be retried by a new request. The holder ends the process group it launched after Firefox exits or startup fails. A command deadline returns `TIMEOUT`. If a BiDi reply would exceed the socket’s 4 MiB limit, the holder returns a size error for that request and keeps the socket open. A hostile process running as the same user can read the secret from Firefox’s environment or race the holder for the session. See the [Session holder decision](adr/0003-firefox-session-holder.md).
 
-The extension approves each navigation step before the Broker may forward it. The approval identifies a live Agent request and supplies the context matched to its managed tab. See the [tab command decision](adr/0004-firefox-tab-commands.md) and the [development build guide](Firefox%20development.md).
+The extension approves each navigation step before the Broker may forward it. Reading a page or its frames is approved the same way, as one step for the tab. The Broker runs its own script in a `browser-pact` sandbox of each frame and keeps what was read until the extension has answered the request, so a request that was stopped returns nothing. A read waits out a pause and is repeated if the Agent was paused while it ran. A compressed reply over 4 MiB fails with `UNSUPPORTED`. The page's content goes from the Broker to the MCP server compressed and does not pass through the extension. Refs are kept in the MCP server and start again when the tab shows a new document. The approval identifies a live Agent request and supplies the context matched to its managed tab. See the [tab command decision](adr/0004-firefox-tab-commands.md) and the [development build guide](Firefox%20development.md).
 
 ### CDP policy (checked in the extension, in this order)
 
@@ -1281,7 +1281,7 @@ One file per module, pure where possible. `tests/areas.ts` names the test files 
 - **Control transitions:** Every cell of the transition table.
 - **Executor:** Order, pause wait and timeout, deadlines that stand still during a pause, cancel, exclusive.
 - **Broker:** Auth, protocol, agentKey rules, size limits, events routing; runs the real broker against a fake extension over stdio.
-- **Firefox Session holder:** Launch, session exclusivity, startup errors, concurrent MCP starts, Broker authentication and reconnect, command forwarding and Firefox exit.
+- **Firefox Session holder:** Launch, session exclusivity, startup errors, concurrent MCP starts, Broker authentication and reconnect, command forwarding, reading a page only with approval and Firefox exit.
 - **Broker client:** Connection to the broker, matching replies, reconnect.
 - **Browser driver:** Chrome protocol commands and events stay in the Chrome driver and Chrome-only tools.
 - **Extension builds:** Both manifests and their bundles, browser-specific API behavior, sender validation, and checkpoint storage access.

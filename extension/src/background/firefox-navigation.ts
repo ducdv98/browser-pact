@@ -92,6 +92,37 @@ export class FirefoxNavigation {
     }
   }
 
+  async read(
+    tab: SpaceTab, op: 'tabs.snapshot' | 'tabs.frames', args: OperationArgs['tabs.snapshot'], current: chrome.tabs.Tab,
+    approve: SendFirefoxStep, inspect: () => Promise<chrome.tabs.Tab>,
+    mutate: <T>(run: () => T | Promise<T>) => Promise<T>, pauses: () => number, signal: AbortSignal,
+  ) {
+    const refuse = (url: string) => {
+      if (isLocalUrl(url)) throw failure('LOCAL_FILE', LOCAL_URL_MESSAGE);
+      if (!firefoxNavigationUrl(url)) throw failure('PROTECTED_PAGE', 'Firefox protects this page. Open a web page in a new tab.');
+    };
+    const url = current.url ?? '';
+    const onSeed = url.startsWith(chrome.runtime.getURL('firefox-tab.html') + '#');
+    let context = this.contexts.get(tab);
+    // A tab that has shown no page has nothing to read, and finding its context would change it.
+    if (onSeed || !context && url === 'about:blank') return { blank: true };
+    refuse(url);
+    if (!context) {
+      context = await this.fromFrames(tab, approve, mutate, signal);
+      this.contexts.set(tab, context);
+    }
+    for (;;) {
+      const before = pauses();
+      await approve(op === 'tabs.frames' ? { kind: 'frames', context } : { kind: 'snapshot', context, root: args.root }, signal);
+      // Waits while the Agent is paused. What was read before a pause is read again after it.
+      await mutate(() => undefined);
+      if (pauses() === before) break;
+    }
+    // The page can have gone elsewhere while it was read.
+    refuse((await inspect()).url ?? '');
+    return { blank: false };
+  }
+
   private async fromBlank(
     tab: SpaceTab, current: string, seedPage: string, approve: SendFirefoxStep, inspect: () => Promise<chrome.tabs.Tab>,
     mutate: <T>(run: () => T | Promise<T>) => Promise<T>, signal: AbortSignal,

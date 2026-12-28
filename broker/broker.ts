@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import packageInfo from '../package.json' with { type: 'json' };
 import { firefoxUnavailable, HOLDER_SECRET } from '../firefox/holder-wire.ts';
 import { cleanAgentName, resolveStateFolder } from '../shared/identity.ts';
+import { FIREFOX_STEPS } from '../shared/firefox-commands.ts';
 import type { FirefoxApproval } from '../shared/firefox-commands.ts';
 import { protocolError } from '../shared/protocol-error.ts';
 import { PROTOCOL_VERSION } from '../shared/protocol.ts';
@@ -50,6 +51,8 @@ const operations = {
   'tabs.activate': true,
   'tabs.adopt': true,
   'tabs.navigate': true,
+  'tabs.snapshot': true,
+  'tabs.frames': true,
   'downloads.list': true,
   cdp: true,
   'input.batch': true,
@@ -80,6 +83,8 @@ interface PendingRequest {
   clientId: number;
   operation: Operation;
   firefoxStep: number;
+  /** What Firefox read for this request, held back until the extension answers it. */
+  firefoxRead?: unknown;
   forwarding: boolean;
 }
 
@@ -259,9 +264,9 @@ export async function startBroker(options: BrokerOptions = {}) {
   async function forwardFirefox(message: FirefoxApproval) {
     const { requestId, id, step } = message;
     const request = pending.get(requestId);
-    if (!firefoxHolder || request?.operation !== 'tabs.navigate' || request.forwarding ||
+    if (!firefoxHolder || !request || request.forwarding ||
       id !== request.firefoxStep + 1 || !jsonObject(step) ||
-      typeof step.kind !== 'string' || !['context', 'navigate', 'reload', 'page'].includes(step.kind)) return;
+      !FIREFOX_STEPS[request.operation]?.some((kind) => kind === step.kind)) return;
     request.firefoxStep = id;
     request.forwarding = true;
     try {
@@ -271,8 +276,11 @@ export async function startBroker(options: BrokerOptions = {}) {
           () => !shutdown.signal.aborted && !request.agent.socket.destroyed && pending.get(requestId) === request),
         step,
       );
+      const read = step.kind === 'snapshot' || step.kind === 'frames';
+      // A page's content does not fit a native message to the extension, and the extension does not need it.
+      if (read) request.firefoxRead = result;
       if (pending.get(requestId) === request &&
-        !sendNativeMessage({ t: 'firefox.done', requestId, id, ok: true, result })) {
+        !sendNativeMessage({ t: 'firefox.done', requestId, id, ok: true, result: read ? null : result })) {
         sendNativeMessage({
           t: 'firefox.done', requestId, id, ok: false,
           error: { code: 'INTERNAL', message: 'The Firefox reply exceeds the native messaging limit (1 MiB).' },
@@ -329,7 +337,10 @@ export async function startBroker(options: BrokerOptions = {}) {
       pending.delete(reply.id);
       request.agent.pending.delete(reply.id);
       sendClient(request.agent.socket, reply.ok
-        ? { t: 'res', id: request.clientId, ok: true, result: reply.result }
+        ? {
+          t: 'res', id: request.clientId, ok: true,
+          result: request.firefoxRead === undefined ? reply.result : request.firefoxRead,
+        }
         : { t: 'res', id: request.clientId, ok: false, error: reply.error });
     } else if (message.t === 'evt' && jsonObject(message.event)) {
       const event = message.event as AgentEvent;
