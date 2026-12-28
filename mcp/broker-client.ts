@@ -51,10 +51,17 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
   private readonly run = new AsyncLocalStorage<RunContext>();
   private readonly call = new AsyncLocalStorage<ToolCallContext>();
   private readonly pausedSpaces = new Set<number>();
-  readonly home = resolveStateFolder(homedir(), process.env);
+  readonly home: string;
   readonly agentName = process.env.BROWSER_PACT_AGENT_NAME ?? `claude-code-${process.pid}`;
+  private readonly requiredBrowser?: 'firefox';
   private connection?: Connection;
   private nextId = 0;
+
+  constructor(options: { home?: string; browser?: 'firefox' } = {}) {
+    super();
+    this.home = options.home ?? resolveStateFolder(homedir(), process.env);
+    this.requiredBrowser = options.browser;
+  }
 
   get browser() {
     return this.connection?.welcome?.browser ?? { key: 'unknown' as const };
@@ -140,8 +147,14 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
       const abort = () => finish(undefined, cancellation?.reason);
       connection.pending.set(id, { finish, ...(pausable.has(op) ? { restart } : {}) });
       cancellation?.addEventListener('abort', abort, { once: true });
-      void connection.ready.then(() => {
+      void connection.ready.then((welcome) => {
         if (!connection.pending.has(id)) return;
+        if (this.requiredBrowser === 'firefox' && welcome.firefoxAgent !== true) {
+          finish(undefined, new ProtocolFailure({
+            code: 'EXTENSION_NOT_CONNECTED', message: 'The Broker does not support Firefox Agent commands. Restart the browser-pact profile.',
+          }));
+          return;
+        }
         try {
           connection.socket.write(JSON.stringify({ t: 'req', id, op, args: { ...args, ...(run ? { runId: run.id } : {}), cancelId } }) + '\n');
         } catch {
@@ -186,6 +199,7 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
       if (socket.destroyed) return;
       const hello: Hello = {
         t: 'hello', protocol: PROTOCOL_VERSION, token, agentKey, agentName: this.agentName, reconnectSecret,
+        ...(this.requiredBrowser ? { browser: this.requiredBrowser } : {}),
       };
       socket.write(JSON.stringify(hello) + '\n');
     });

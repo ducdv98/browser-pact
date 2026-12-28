@@ -20,6 +20,8 @@
     "test:ci": "npm test",
     "pretest:e2e": "npm run build",
     "test:e2e": "node scripts/e2e-ci.mjs",
+    "pretest:firefox": "npm run build",
+    "test:firefox": "bash tests/firefox/run.sh",
     "manual": "node tests/e2e/manual-script.ts",
     "test-site": "node test-site/server.ts",
     "demo-shop": "node demo/shop/server.ts",

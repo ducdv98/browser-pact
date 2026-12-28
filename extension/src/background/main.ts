@@ -1,4 +1,4 @@
-import { spaceFeaturesUnavailable } from '#extension-platform';
+import { debuggerAvailable, spaceFeaturesUnavailable } from '#extension-platform';
 import { NATIVE_HOST_NAME } from '../../../shared/identity.ts';
 import { shieldActive } from '../../../shared/control.ts';
 import { protocolError } from '../../../shared/protocol-error.ts';
@@ -33,6 +33,8 @@ import { createUpdatePreparation } from './update-prepare.ts';
 import { focusClient } from './focus-client.ts';
 import { GiveBackNotes } from './give-back-notes.ts';
 import { ElementPicker } from './element-picker.ts';
+import { FirefoxApprovals } from './firefox-navigation.ts';
+import type { SendFirefoxStep } from './firefox-navigation.ts';
 
 const giveBackNotes = new GiveBackNotes();
 const registry = new SpaceRegistry({
@@ -115,14 +117,20 @@ function disconnected(connection: chrome.runtime.Port) {
 
 type BrokerRequest = Extract<BrokerToExtension, { t: 'req' }>;
 const runRequests = new RunRequests();
+const firefoxApprovals = new FirefoxApprovals();
+const firefoxOperations = new Set([
+  'hello', 'spaces.list', 'spaces.create', 'spaces.close', 'spaces.switch', 'spaces.rename',
+  'tabs.list', 'tabs.create', 'tabs.close', 'tabs.activate', 'tabs.adopt', 'tabs.navigate',
+  'space.giveBackNote',
+]);
 
 function canDeliverGiveBackNotes(space: Space, agent: Agent) {
   return !space.closed && registry.owner(space) === agent && shieldActive(space.summary);
 }
 
-async function operate(agent: Agent, request: BrokerRequest, queuedSignal?: AbortSignal) {
+async function operate(agent: Agent, request: BrokerRequest, queuedSignal?: AbortSignal, approve?: SendFirefoxStep) {
   const { op, args } = request;
-  if (spaceFeaturesUnavailable && op !== 'hello' && !(op === 'spaces.list' && args.spaceId === undefined)) {
+  if (spaceFeaturesUnavailable && !firefoxOperations.has(op)) {
     throw failure('UNSUPPORTED', spaceFeaturesUnavailable);
   }
   switch (op) {
@@ -139,7 +147,7 @@ async function operate(agent: Agent, request: BrokerRequest, queuedSignal?: Abor
     case 'tabs.close': return tabs.close(agent, args.tabId);
     case 'tabs.adopt': return tabs.adopt(agent, args.tabId);
     case 'tabs.activate': return tabs.activate(agent, args.tabId);
-    case 'tabs.navigate': return tabs.navigate(agent, args, queuedSignal);
+    case 'tabs.navigate': return tabs.navigate(agent, args, queuedSignal, approve);
     case 'cdp': return recording.screencastCommand(agent, args) ?? tabs.cdp(agent, args, queuedSignal);
     case 'input.batch': return tabs.inputBatch(agent, args, queuedSignal);
     case 'screenshot': return tabs.screenshot(agent, args, queuedSignal);
@@ -200,7 +208,7 @@ async function operate(agent: Agent, request: BrokerRequest, queuedSignal?: Abor
                 if ((await chrome.windows.get(space.windowId).catch(() => undefined))?.focused) return { switched: true };
                 await new Promise((resolve) => setTimeout(resolve, 25));
               } while (performance.now() < deadline);
-              return { switched: false, note: 'Chrome did not focus the Space window.' };
+              return { switched: false, note: debuggerAvailable ? 'Chrome did not focus the Space window.' : 'Firefox did not focus the Space window.' };
             })(), signal);
           }
         }
@@ -251,11 +259,16 @@ async function handleRequest(connection: chrome.runtime.Port, request: BrokerReq
   inFlight += 1;
   try {
     const agent = registry.requireAgent(request.agentKey);
+    const approve = debuggerAvailable ? undefined : firefoxApprovals.forRequest(request.id, (message) => {
+      if (connection !== port) throw failure('EXTENSION_NOT_CONNECTED', 'The Broker disconnected.');
+      send(connection, message);
+    });
     const result = request.op === 'run.cancel'
       ? runRequests.cancel(agent, request.args.runId)
       : await runRequests.request(agent, request.args.runId, (run) =>
         // The MCP server can give up on one request, as well as end a whole run.
-        runRequests.request(agent, request.args.cancelId, (own) => operate(agent, request, run && own ? AbortSignal.any([run, own]) : run ?? own)));
+        runRequests.request(agent, request.args.cancelId, (own) =>
+          operate(agent, request, run && own ? AbortSignal.any([run, own]) : run ?? own, approve)));
     send(connection, { t: 'res', id: request.id, ok: true, result });
   } catch (error) {
     send(connection, { t: 'res', id: request.id, ok: false, error: protocolError(checkedFailure(error)) });
@@ -315,6 +328,9 @@ function connect() {
         break;
       case 'req':
         void handleRequest(connection, message);
+        break;
+      case 'firefox.done':
+        if (!debuggerAvailable) firefoxApprovals.receive(message);
         break;
       case 'ping':
         send(connection, { t: 'pong', n: message.n });

@@ -14,7 +14,8 @@ const firefoxManifest = {
   browser_specific_settings: {
     gecko: { id: FIREFOX_EXTENSION_ID, strict_min_version: '162.0' },
   },
-  permissions: ['tabs', 'storage', 'nativeMessaging'],
+  permissions: ['tabs', 'storage', 'nativeMessaging', 'webNavigation', 'scripting'],
+  host_permissions: ['<all_urls>'],
   background: { scripts: ['background.js'], persistent: false },
   sidebar_action: { default_panel: 'panel.html', default_title: 'browser-pact', open_at_install: false },
   action: manifestSource.action,
@@ -46,6 +47,7 @@ export async function buildExtension(directory?: string, browser: 'chrome' | 'fi
     await cp(new URL(`../extension/src/overview/${file}`, import.meta.url), join(directory, file));
   }
   await cp(new URL('../extension/src/panel/panel.css', import.meta.url), join(directory, 'panel.css'));
+  if (firefox) await cp(new URL('../extension/src/browser/firefox-tab.html', import.meta.url), join(directory, 'firefox-tab.html'));
   await writeFile(join(directory, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
   return metafile;
 }

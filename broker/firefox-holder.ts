@@ -1,6 +1,6 @@
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
-import { COMMAND_TIMEOUT_MESSAGE, firefoxUnavailable, HOLDER_SOCKET, writeHolder } from '../firefox/holder-wire.ts';
+import { commandDeadlineMs, COMMAND_TIMEOUT_MESSAGE, firefoxUnavailable, HOLDER_SOCKET, writeHolder } from '../firefox/holder-wire.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 import { readClientLines } from './client-io.ts';
 import { parseMessage } from './native-io.ts';
@@ -42,15 +42,19 @@ export function connectFirefoxHolder(home: string, secret: string) {
   });
 
   return {
+    get connected() { return connected && !socket.destroyed; },
     close: () => socket.destroy(),
-    async command<Result>(method: string, params: object): Promise<Result> {
+    async command<Result>(method: string, params: object, canSend?: () => boolean): Promise<Result> {
       await welcome.promise;
       if (socket.destroyed) throw unavailable();
+      if (canSend && !canSend()) throw new ProtocolFailure({
+        code: 'TIMEOUT', message: 'The Firefox request ended before dispatch.',
+      });
       const id = ++sequence;
       const reply = Promise.withResolvers<unknown>();
       const timer = setTimeout(() => reply.reject(new ProtocolFailure({
         code: 'TIMEOUT', message: COMMAND_TIMEOUT_MESSAGE,
-      })), 65_000);
+      })), commandDeadlineMs(method) + 5_000);
       pending.set(id, reply);
       try {
         writeHolder(socket, { t: 'command', id, method, params });

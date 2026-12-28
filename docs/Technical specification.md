@@ -964,6 +964,8 @@ The server looks up the batch at the outer reply boundary and rechecks authoriza
 
 The Session holder starts Firefox with the browser-pact profile and acquires the WebDriver BiDi session on loopback. It accepts commands only from a Broker that presents the secret inherited from Firefox. A replacement Broker that presents the secret can take over while the old socket is still open. Concurrent MCP requests share one startup attempt and its outcome. A failed attempt can be retried by a new request. The holder ends the process group it launched after Firefox exits or startup fails. A command deadline returns `TIMEOUT`. If a BiDi reply would exceed the socket’s 4 MiB limit, the holder returns a size error for that request and keeps the socket open. A hostile process running as the same user can read the secret from Firefox’s environment or race the holder for the session. See the [Session holder decision](adr/0003-firefox-session-holder.md).
 
+The extension approves each navigation step before the Broker may forward it. The approval identifies a live Agent request and supplies the context matched to its managed tab. See the [tab command decision](adr/0004-firefox-tab-commands.md) and the [development build guide](Firefox%20development.md).
+
 ### CDP policy (checked in the extension, in this order)
 
 1. Method name matches `^[A-Z][A-Za-z]{1,40}\.[a-z][A-Za-z]{1,60}$`; params is an object; `sessionId` is not inside params → else `BAD_REQUEST`.
@@ -1260,6 +1262,7 @@ Tarball `manifest.json`: `{"name": "browser-pact", "version": "X.Y.Z", "protocol
 | `npm run typecheck` | `tsc` over everything |
 | `npm test` | Unit tests, `node --test tests/unit/*.test.ts`, under a minute |
 | `npm run test:e2e` | End-to-end tests, one at a time, in real Chrome |
+| `npm run test:firefox` | Extension, Session holder and Agent tool tests in Firefox on Linux |
 | `npm run manual -- NAME` | One manual script, `tests/e2e/NAME.manual.ts`, for a person at a terminal: sets up each scene, asks for a verdict on each point and writes `evidence/manual-NAME.json`. `gnome-session` tries the focus guard, writes `evidence/gnome-session.json`, and runs only in a real GNOME Wayland session; it always gives the person’s setting back. `demo-video` also writes `demo.mp4`, `demo.jpg` and `demo.vtt` in `site/` and needs ffmpeg; `claude-session` needs a Claude login and may cost money |
 | `npm run install:host`, `npm run doctor`, `npm run mcp` | Install, diagnose, run the MCP server from the checkout |
 | `npm run test-site`, `npm run demo-shop` | Local test pages (127.0.0.1:8765) and demo shop (127.0.0.1:8790) |

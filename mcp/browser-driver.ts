@@ -1,4 +1,5 @@
 import type { Point } from '../shared/drag-paths.ts';
+import { isLocalUrl, LOCAL_URL_MESSAGE } from '../shared/local-url.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 import type { ElementPointerTarget, ErrorCode, JsonObject, SpaceSummary } from '../shared/protocol.ts';
 import type { Emulation, InterceptRule } from './emulation-settings.ts';
@@ -95,6 +96,11 @@ export interface NavigateOptions {
   waitUntil?: 'load' | 'commit' | 'none';
   timeoutMs: number;
   waitFor?: string;
+}
+
+export function validateNavigationTarget({ url, reload }: Pick<NavigateOptions, 'url' | 'reload'>) {
+  if ((url !== undefined) === (reload === true)) fail('BAD_REQUEST', 'Pass exactly one of url or reload.');
+  if (isLocalUrl(url)) fail('BAD_REQUEST', LOCAL_URL_MESSAGE);
 }
 
 export interface EvaluateOptions { frameId?: string; awaitPromise?: boolean; json?: boolean; deadlineMs?: number }

@@ -3,9 +3,10 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { serializeMessage } from '@modelcontextprotocol/sdk/shared/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import type { CallToolRequest, CallToolResult, JSONRPCMessage, RequestId } from '@modelcontextprotocol/sdk/types.js';
+import { homedir } from 'node:os';
 import { z } from 'zod';
 import pkg from '../package.json' with { type: 'json' };
-import { MCP_SERVER_NAME, cleanAgentName } from '../shared/identity.ts';
+import { MCP_SERVER_NAME, cleanAgentName, resolveStateFolder } from '../shared/identity.ts';
 import { ProtocolFailure, protocolError } from '../shared/protocol-error.ts';
 import type { GiveBackNoteScope, ProtocolError } from '../shared/protocol.ts';
 import { BrokerClient } from './broker-client.ts';
@@ -13,6 +14,7 @@ import { Blocks, json } from './blocks.ts';
 import { createCallLog } from './call-log.ts';
 import type { BrowserDriver } from './browser-driver.ts';
 import { ChromeDriver } from './chrome/driver.ts';
+import { FirefoxDriver, firefoxSelected } from './firefox/driver.ts';
 import { GiveBackNoteReplies } from './give-back-note.ts';
 import { lookForMore, takeLate } from './page-watch.ts';
 import { registerPhaseOne } from './phase-one-tools.ts';
@@ -24,7 +26,9 @@ import { cleanOldReplies, limitReply } from './reply-limit.ts';
 import { browserRun, createRunHandler } from './run-tool.ts';
 import { agentInstructions, tools } from './tool-schemas.ts';
 
-const broker = new BrokerClient();
+const home = resolveStateFolder(homedir(), process.env);
+const useFirefox = firefoxSelected(home);
+const broker = new BrokerClient({ home, browser: useFirefox ? 'firefox' : undefined });
 const logCall = createCallLog(broker.home, cleanAgentName(broker.agentName));
 const server = new Server(
   { name: MCP_SERVER_NAME, version: pkg.version },
@@ -42,7 +46,7 @@ function handle<Schema extends z.ZodType>(
 ) {
   handlers.set(tool.name, async (input, setNoteScope) => {
     const args = parseInput(tool.inputSchema, input);
-    const observe = reports.observeAction(tool.name, args);
+    const observe = reports?.observeAction(tool.name, args);
     const { tabId } = args as { tabId?: number };
     const execute = () => run(args, setNoteScope);
     const result = await (tabId === undefined ? execute() : engine.onPage(tool.name, tabId, execute));
@@ -59,25 +63,29 @@ function parseInput<Schema extends z.ZodType>(schema: Schema, input: unknown): z
   return parsed.data;
 }
 
-const recordings = createRecordingTools(broker, (tabId) => reports.recordingTimeline?.(tabId) ?? []);
-const chrome = new ChromeDriver(broker, {
-  freezeReport: () => reports.freezeReport(),
+const firefox = useFirefox ? new FirefoxDriver(broker) : undefined;
+const recordings: ReturnType<typeof createRecordingTools> | undefined =
+  firefox ? undefined : createRecordingTools(broker, (tabId) => reports?.recordingTimeline(tabId) ?? []);
+const chrome = recordings && new ChromeDriver(broker, {
+  freezeReport: () => reports?.freezeReport(),
   cancelPendingRecordingStart: recordings.cancelPendingRecordingStart,
   finalizeRecording: recordings.finalizeRecording,
 }, recordings);
-const engine: BrowserDriver = chrome;
-const reports = createReportTool(chrome, recordings.syncReport);
-broker.on('event', (event) => {
-  if (event.type === 'panel' && event.action === 'stop-recording') {
-    void recordings.stopRecordingFromPanel(event.tabId).catch((error) => console.warn('Panel recording export failed', error));
-  }
-});
+const engine: BrowserDriver = firefox ?? chrome!;
+const reports: ReturnType<typeof createReportTool> | undefined = chrome && createReportTool(chrome, recordings?.syncReport);
 registerPhaseOne(handle, broker, engine);
 registerPhaseTwo(handle, broker, engine);
-registerAdvanced(handle, chrome);
-handle(browserReport, reports.handle);
-handle(browserRecord, recordings.handle);
-handle(browserRun, createRunHandler(engine, broker, async (name, args) => handlers.get(name)!(args), { onStep: reports.stepFromScript }));
+if (chrome && recordings && reports) {
+  broker.on('event', (event) => {
+    if (event.type === 'panel' && event.action === 'stop-recording') {
+      void recordings.stopRecordingFromPanel(event.tabId).catch((error) => console.warn('Panel recording export failed', error));
+    }
+  });
+  registerAdvanced(handle, chrome);
+  handle(browserReport, reports.handle);
+  handle(browserRecord, recordings.handle);
+  handle(browserRun, createRunHandler(engine, broker, async (name, args) => handlers.get(name)!(args), { onStep: reports.stepFromScript }));
+}
 
 function toolError({ code, message }: ProtocolError): { reply: CallToolResult; code: string } {
   return { reply: { isError: true, content: [{ type: 'text', text: `${code}: ${message}` }] }, code };
@@ -142,7 +150,7 @@ async function callTool(params: CallToolRequest['params'], setNoteScope: SetNote
   if (!definition) return toolError({ code: 'BAD_REQUEST', message: `Tool ${params.name} not found.` });
 
   const tabId = params.arguments?.tabId;
-  const state = typeof tabId === 'number' ? engine.knownTab(tabId) : undefined;
+  const state = typeof tabId === 'number' ? chrome?.knownTab(tabId) : undefined;
   // An action looks for itself, right before its input.
   const looked = state && !looksItself(params.name) ? lookForMore(engine, state).catch(() => undefined) : undefined;
   const result = await runTool(definition, params, setNoteScope);
@@ -156,6 +164,7 @@ async function runTool(definition: (typeof tools)[number], params: CallToolReque
   setNoteScope: SetNoteScope): Promise<{ reply: CallToolResult; code?: string }> {
   try {
     const input = params.arguments ?? {};
+    if (firefox) await firefox.prepare(params.name, parseInput(definition.inputSchema, input) as Parameters<FirefoxDriver['prepare']>[1]);
     const run = handlers.get(params.name);
     if (!run) {
       parseInput(definition.inputSchema, input);

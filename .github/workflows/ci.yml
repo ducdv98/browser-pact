@@ -42,6 +42,48 @@ jobs:
       - run: npm ci
       - run: npm run ${{ matrix.script }}
 
+  firefox:
+    if: inputs.run != 'benchmark' && (github.event.action != 'labeled' || github.event.label.name == 'full-ci')
+    name: Firefox E2E (ubuntu-24.04-arm)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - name: Install browser and display dependencies
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2t64 libgtk-3-0t64 libnss3 libxtst6 openbox python3 x11-utils xauth xvfb
+      - name: Install Firefox 162.0.2
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/firefox-162.0.2.tar.xz"
+          curl -fsSL --retry 3 --max-time 120 \
+            https://archive.mozilla.org/pub/firefox/releases/162.0.2/linux-aarch64/en-US/firefox-162.0.2.tar.xz \
+            --output "$archive"
+          printf '%s  %s\n' de62283e2f965c2e25a55d51e65842b96da354445abaa22417a1eceee81d5dac "$archive" | sha256sum --check
+          tar -xJf "$archive" -C "$RUNNER_TEMP"
+          binary="$RUNNER_TEMP/firefox/firefox"
+          "$binary" --version
+          echo "BROWSER_PACT_FIREFOX=$binary" >> "$GITHUB_ENV"
+      - name: Run the Firefox suite
+        shell: bash
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          for attempt in {1..30}; do
+            if systemctl --user show-environment >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          systemctl --user show-environment >/dev/null
+          npm run test:firefox
+
   check-linux:
     if: github.event.action != 'labeled' || github.event.label.name == 'full-ci'
     name: typecheck (ubuntu-24.04)

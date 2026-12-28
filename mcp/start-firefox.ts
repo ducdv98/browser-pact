@@ -32,18 +32,22 @@ function checkStatus(reply: ReturnType<typeof parseMessage>) {
   );
 }
 
+const closedDuringStartup = firefoxUnavailable('The Firefox Session holder closed during startup.');
+
 async function waitForStartup(socket: Socket, signal: AbortSignal) {
   const status = Promise.withResolvers<ReturnType<typeof parseMessage>>();
-  socket.once('close', () => status.reject(firefoxUnavailable('The Firefox Session holder closed during startup.')));
+  const close = () => status.reject(closedDuringStartup);
   const abort = () => status.reject(signal.reason);
   try {
     signal.throwIfAborted();
+    socket.once('close', close);
     signal.addEventListener('abort', abort, { once: true });
     readClientLines(socket, (line) => status.resolve(parseMessage(line)));
     writeHolder(socket, { t: 'status' });
     checkStatus(await status.promise);
   } finally {
     signal.removeEventListener('abort', abort);
+    socket.off('close', close);
     socket.destroy();
   }
 }
@@ -84,7 +88,7 @@ async function waitForAttempt({ fd, pid }: NonNullable<ReturnType<typeof joinAtt
   }
 }
 
-async function startHolder(home: string, path: string, signal: AbortSignal): Promise<Socket> {
+async function startHolder(home: string, path: string, signal: AbortSignal) {
   const child = spawn(process.execPath, [fileURLToPath(new URL('../firefox/session-holder.ts', import.meta.url))], {
     detached: true, env: firefoxChildEnv(home), stdio: ['ignore', 'ignore', 'pipe'],
   });
@@ -93,13 +97,25 @@ async function startHolder(home: string, path: string, signal: AbortSignal): Pro
   child.stderr.setEncoding('utf8').on('data', (chunk: string) => { report = (report + chunk).slice(-4_096); });
   child.stderr.on('error', () => {});
   child.once('error', (error) => { failure = error.message; });
-  child.once('close', () => { failure ??= report.trim() || 'The Firefox Session holder exited before it could start.'; });
+  const exited = new Promise<void>((resolve) => child.once('close', () => {
+    failure ??= report.trim() || 'The Firefox Session holder exited before it could start.';
+    resolve();
+  }));
   child.unref();
   // Poll only for the private startup socket. Firefox chooses its own address inside the holder.
   try {
     for (;;) {
       const socket = await connect(path);
-      if (socket) return socket;
+      if (socket) {
+        try {
+          return await waitForStartup(socket, signal);
+        } catch (error) {
+          if (error !== closedDuringStartup) throw error;
+          // A fast exit can close the socket before the holder reads the status request.
+          await Promise.race([exited, delay(500, undefined, { signal, ref: false })]);
+          throw failure ? firefoxUnavailable(failure) : error;
+        }
+      }
       if (failure) throw firefoxUnavailable(failure);
       await delay(20, undefined, { signal });
     }
@@ -132,8 +148,9 @@ export async function ensureFirefox(state = resolveStateFolder(homedir(), proces
       try {
         let status: { t: 'status'; ready: boolean; error?: string } = { t: 'status', ready: true };
         try {
-          const socket = await connect(paths.socket) ?? await startHolder(paths.home, paths.socket, deadline);
-          await waitForStartup(socket, deadline);
+          const socket = await connect(paths.socket);
+          if (socket) await waitForStartup(socket, deadline);
+          else await startHolder(paths.home, paths.socket, deadline);
         } catch (error) {
           const failure = startupFailure(error, deadline);
           status = { t: 'status', ready: false, error: failure.message };

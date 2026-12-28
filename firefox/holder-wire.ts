@@ -5,6 +5,10 @@ import { ProtocolFailure } from '../shared/protocol-error.ts';
 export const HOLDER_SOCKET = 'firefox-holder.sock';
 export const HOLDER_SECRET = 'BROWSER_PACT_FIREFOX_HOLDER_SECRET';
 export const STARTUP_TIMEOUT_MS = 30_000;
+/** How long the holder waits for Firefox. A navigation may take as long as `browser_navigate` allows. */
+export function commandDeadlineMs(method: string) {
+  return method === 'browsingContext.navigate' || method === 'browsingContext.reload' ? 125_000 : 60_000;
+}
 export const COMMAND_TIMEOUT_MESSAGE = 'Firefox did not answer before the deadline.';
 
 export function firefoxChildEnv(home: string): NodeJS.ProcessEnv {

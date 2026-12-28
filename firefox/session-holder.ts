@@ -13,7 +13,7 @@ import { jsonObject, parseMessage } from '../broker/native-io.ts';
 import { brokerPaths, listenPrivately } from '../broker/paths.ts';
 import { resolveStateFolder } from '../shared/identity.ts';
 import { openBiDi } from './bidi.ts';
-import { COMMAND_TIMEOUT_MESSAGE, firefoxChildEnv, HOLDER_SECRET, HOLDER_SOCKET, STARTUP_TIMEOUT_MS, writeHolder } from './holder-wire.ts';
+import { commandDeadlineMs, COMMAND_TIMEOUT_MESSAGE, firefoxChildEnv, HOLDER_SECRET, HOLDER_SOCKET, STARTUP_TIMEOUT_MS, writeHolder } from './holder-wire.ts';
 
 function firefoxPath(home: string) {
   const override = process.env.BROWSER_PACT_FIREFOX;
@@ -118,7 +118,7 @@ async function main() {
   }
 
   async function forward(socket: Socket, id: number, method: string, params: object, signal: AbortSignal) {
-    const deadline = AbortSignal.timeout(60_000);
+    const deadline = AbortSignal.timeout(commandDeadlineMs(method));
     try {
       const status = await startup.promise;
       if (!status.ready) throw new Error(status.error);

@@ -5,6 +5,8 @@ import { homedir } from 'node:os';
 import packageInfo from '../package.json' with { type: 'json' };
 import { firefoxUnavailable, HOLDER_SECRET } from '../firefox/holder-wire.ts';
 import { cleanAgentName, resolveStateFolder } from '../shared/identity.ts';
+import type { FirefoxApproval } from '../shared/firefox-commands.ts';
+import { protocolError } from '../shared/protocol-error.ts';
 import { PROTOCOL_VERSION } from '../shared/protocol.ts';
 import type {
   AgentEvent, BrokerToExtension, ExtensionToBroker, Operation, ProtocolError, Request,
@@ -12,6 +14,7 @@ import type {
 import { parentBrowser } from './browser.ts';
 import { MAX_LINE_BYTES, readClientLines, sendClient } from './client-io.ts';
 import { connectFirefoxHolder } from './firefox-holder.ts';
+import { executeFirefoxStep } from './firefox-commands.ts';
 import { createFocusGuard, runCommand } from './focus-guard.ts';
 import type { FocusGuard } from './focus-guard.ts';
 import { jsonObject, parseMessage, readNative, sendNative } from './native-io.ts';
@@ -68,7 +71,16 @@ interface Agent {
   agentKey: string;
   agentName: string;
   reconnectProof: string;
+  requiresFirefox: boolean;
   pending: Set<number>;
+}
+
+interface PendingRequest {
+  agent: Agent;
+  clientId: number;
+  operation: Operation;
+  firefoxStep: number;
+  forwarding: boolean;
 }
 
 const switchingMessage = {
@@ -120,7 +132,7 @@ export async function startBroker(options: BrokerOptions = {}) {
   const native = options.native ?? stdioLink;
   const { updater, focusGuard } = options;
   const agents = new Map<string, Agent>();
-  const pending = new Map<number, { agent: Agent; clientId: number }>();
+  const pending = new Map<number, PendingRequest>();
   const sockets = new Set<Socket>();
   const shutdown = new AbortController();
   const browser = parentBrowser();
@@ -138,7 +150,7 @@ export async function startBroker(options: BrokerOptions = {}) {
   let firefoxHolder: ReturnType<typeof connectFirefoxHolder> | undefined;
   const broker = {
     close: stop,
-    // Only broker code can issue a command. Neither incoming message handler dispatches here.
+    // Only broker code can issue a command. Agent approvals use the scoped step handler below.
     async firefoxCommand<Result = unknown>(method: string, params: object): Promise<Result> {
       if (!firefoxHolder) throw firefoxUnavailable('This Broker has no Firefox session.');
       return firefoxHolder.command<Result>(method, params);
@@ -202,11 +214,12 @@ export async function startBroker(options: BrokerOptions = {}) {
     const agentName = cleanAgentName(typeof message.agentName === 'string' ? message.agentName : '');
     const agent: Agent = {
       socket, agentKey, agentName,
-      reconnectProof: reconnectProof(message.reconnectSecret), pending: new Set(),
+      reconnectProof: reconnectProof(message.reconnectSecret), requiresFirefox: message.browser === 'firefox', pending: new Set(),
     };
     agents.set(agentKey, agent);
     sendClient(socket, {
       t: 'welcome', agentKey, extensionReady, extensionVersion: extensionInfo?.version ?? null, browser, version,
+      ...(agent.requiresFirefox && browser.key === 'firefox' ? { firefoxAgent: true } : {}),
       protocol: message.protocol, brokerProtocol: PROTOCOL_VERSION, update: updater?.status(),
     });
     if (extensionReady) announceAgent(agent, true);
@@ -227,17 +240,51 @@ export async function startBroker(options: BrokerOptions = {}) {
       return fail({ code: 'BAD_REQUEST', message: 'Unknown operation.' });
     }
     if (switching) return fail(switchingMessage);
+    if ((agent.requiresFirefox || browser.key === 'firefox') && (browser.key !== 'firefox' || !firefoxHolder?.connected)) {
+      return fail({ code: 'EXTENSION_NOT_CONNECTED', message: 'The Broker is not connected to the browser-pact Firefox profile.' });
+    }
     if (!extensionReady) return fail(extensionUnavailable);
 
     // The extension validates operation arguments and decides whether the request may run.
     const request = { t: 'req', id: ++nextRequestId, op: message.op, args: message.args } as Request;
     if (!sendNativeMessage({ ...request, agentKey: agent.agentKey })) return fail(requestTooLarge);
-    pending.set(request.id, { agent, clientId });
+    pending.set(request.id, { agent, clientId, operation: request.op, firefoxStep: 0, forwarding: false });
     agent.pending.add(request.id);
   }
 
   function broadcast(event: AgentEvent) {
     for (const { socket } of agents.values()) sendClient(socket, { t: 'evt', event });
+  }
+
+  async function forwardFirefox(message: FirefoxApproval) {
+    const { requestId, id, step } = message;
+    const request = pending.get(requestId);
+    if (!firefoxHolder || request?.operation !== 'tabs.navigate' || request.forwarding ||
+      id !== request.firefoxStep + 1 || !jsonObject(step) ||
+      typeof step.kind !== 'string' || !['context', 'navigate', 'reload', 'page'].includes(step.kind)) return;
+    request.firefoxStep = id;
+    request.forwarding = true;
+    try {
+      const holder = firefoxHolder;
+      const result = await executeFirefoxStep(
+        (method, params) => holder.command(method, params,
+          () => !shutdown.signal.aborted && !request.agent.socket.destroyed && pending.get(requestId) === request),
+        step,
+      );
+      if (pending.get(requestId) === request &&
+        !sendNativeMessage({ t: 'firefox.done', requestId, id, ok: true, result })) {
+        sendNativeMessage({
+          t: 'firefox.done', requestId, id, ok: false,
+          error: { code: 'INTERNAL', message: 'The Firefox reply exceeds the native messaging limit (1 MiB).' },
+        });
+      }
+    } catch (error) {
+      if (pending.get(requestId) === request) sendNativeMessage({
+        t: 'firefox.done', requestId, id, ok: false, error: protocolError(error),
+      });
+    } finally {
+      request.forwarding = false;
+    }
   }
 
   function receiveNative(message: Record<string, unknown>) {
@@ -272,6 +319,8 @@ export async function startBroker(options: BrokerOptions = {}) {
         .then((ok) => sendNativeMessage({ t: 'quietDone', id, ok }), () => sendNativeMessage({ t: 'quietDone', id, ok: false }));
     } else if (message.t === 'quietRelease' && typeof message.id === 'number') {
       void focusGuard?.release(message.id);
+    } else if (message.t === 'firefox.step' && typeof message.requestId === 'number' && typeof message.id === 'number') {
+      void forwardFirefox(message as FirefoxApproval);
     } else if (message.t === 'res' && typeof message.id === 'number' &&
         (message.ok === true || (message.ok === false && jsonObject(message.error)))) {
       const reply = message as Extract<ExtensionToBroker, { t: 'res' }>;

@@ -4,7 +4,7 @@ import { ProtocolFailure } from '../shared/protocol-error.ts';
 import type { JsonObject } from '../shared/protocol.ts';
 import type { BrokerClient } from './broker-client.ts';
 import { Blocks, json, text } from './blocks.ts';
-import { fail } from './browser-driver.ts';
+import { fail, validateNavigationTarget } from './browser-driver.ts';
 import type { BrowserDriver, DocumentHandle, RemoteHandle, Resolved, TabState } from './browser-driver.ts';
 import { declaration, elementState, expression, fieldValue, focusDeps, focusedField, focusReport, placeAfterFrames, readScroll, trackScroll, type ScrollReport, type Toggles } from './page-scripts.ts';
 import { countNavigations, forgetText, isTimeout, lookAtPage, newPage, noteLate, pageReaction, REACTION_MS, settlePage, textAppeared, TOGGLE_MS, UNSEEN, type PageReaction, type Reaction } from './page-watch.ts';
@@ -16,7 +16,6 @@ import { stat } from 'node:fs/promises';
 import { checkHostPath } from './evaluation-file.ts';
 import { saveCapture, saveHostFile } from './host-file.ts';
 import { isAbsolute, resolve as resolvePath } from 'node:path';
-import { isLocalUrl, LOCAL_URL_MESSAGE } from '../shared/local-url.ts';
 
 type Register = <Schema extends z.ZodType>(
   tool: { name: string; inputSchema: Schema }, run: (args: z.output<Schema>) => Promise<unknown>,
@@ -515,8 +514,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
   }));
 
   handle(definition('browser_navigate'), async ({ snapshot, snapshotScope, ...args }) => {
-    if ((args.url !== undefined) === (args.reload === true)) fail('BAD_REQUEST', 'Pass exactly one of url or reload.');
-    if (isLocalUrl(args.url)) fail('BAD_REQUEST', LOCAL_URL_MESSAGE);
+    validateNavigationTarget(args);
     const result = await engine.navigate(args);
     const state = engine.tab(args.tabId);
     if (typeof result.url === 'string') { state.lastUrl = result.url; }

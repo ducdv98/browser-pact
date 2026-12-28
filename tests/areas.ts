@@ -9,13 +9,22 @@ export const unitAreas: Record<string, readonly string[]> = {
   'Control transitions': ['control'],
   Executor: ['executor'],
   Broker: ['broker'],
-  'Broker client': ['broker-client'],
+  'Broker client': [
+    'broker-client',
+    'firefox-approval',
+  ],
   'Firefox Session holder': [
+    'firefox-approval',
     'firefox-broker',
+    'firefox-forwarding',
     'firefox-holder',
     'start-firefox',
   ],
-  'Browser driver': ['browser-driver-boundary'],
+  'Browser driver': [
+    'browser-driver-boundary',
+    'firefox-navigation',
+    'firefox-settings',
+  ],
   'Extension builds': [
     'extension-build',
     'extension-platform',

@@ -1,3 +1,5 @@
+import type { FirefoxApproval, FirefoxReply } from './firefox-commands.ts';
+
 export const PROTOCOL_VERSION = 2;
 
 export const ERROR_CODES = [
@@ -124,6 +126,7 @@ export interface Hello {
   agentKey: string;
   agentName: string;
   reconnectSecret?: string;
+  browser?: 'firefox';
 }
 
 export interface UpdateStatus {
@@ -138,6 +141,7 @@ export interface Welcome {
   extensionReady: boolean;
   extensionVersion?: string | null;
   browser: BrowserIdentity;
+  firefoxAgent?: true;
   version: string;
   protocol?: number;
   brokerProtocol?: number;
@@ -259,7 +263,7 @@ export type BrokerToClient = Welcome | Response
 
 type Liveness = { t: 'ping' | 'pong'; n: number };
 
-export type BrokerToExtension = Liveness | (Request & { agentKey: string })
+export type BrokerToExtension = Liveness | (Request & { agentKey: string }) | FirefoxReply
   | { t: 'features'; focusGuard: boolean; display?: 'x11' | 'wayland' | 'other' }
   | ({ t: 'update' } & UpdateStatus)
   | { t: 'agent'; agentKey: string; agentName: string; connected: boolean; reconnectProof?: string }
@@ -269,7 +273,7 @@ export type BrokerToExtension = Liveness | (Request & { agentKey: string })
   | { t: 'unreserve' }
   | { t: 'reload'; reason: string };
 
-export type ExtensionToBroker = Liveness | Response
+export type ExtensionToBroker = Liveness | Response | FirefoxApproval
   | { t: 'ready'; extensionVersion: string; protocol: number; layout: 'release' | 'dev' }
   | { t: 'evt'; agentKey: string | null; event: AgentEvent }
   | { t: 'quiet'; id: number; ms: number; expires?: number }

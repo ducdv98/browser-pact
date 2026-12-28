@@ -23,13 +23,7 @@ npm run typecheck
 
 `npm run build` puts the extension in `dist/extension`. To use your checkout in your own browser, install it with `npm run install:host -- --dev --browser chrome` and load that folder at `chrome://extensions`. The [Architecture design](docs/Architecture%20design.md) says where everything is, and the [glossary](GLOSSARY.md) has the words we use in code and documents.
 
-The Firefox development build goes into `dist/extension-firefox`. It bundles the shared background as an event page and uses the shared Overview and sidebar. The background connects to the native host when it is installed. The overlay is bundled for the upcoming Firefox Shield support. Spaces, Agent controls, captures and recovery are unavailable in this build. Firefox stores checkpoints in extension-only session storage.
-
-Build the extension before running the Firefox smoke tests with Firefox 162 or later on Linux. Set `BROWSER_PACT_FIREFOX` to the executable path. The Session holder also accepts `firefoxPath` in the state folder’s `settings.json`. The environment variable takes precedence.
-
-```sh
-systemd-run --user --scope -q -p MemoryMax=6G xvfb-run -a node --test tests/firefox/*.smoke.ts
-```
+See [Firefox development](docs/Firefox%20development.md) for the Firefox build and test suite.
 
 ## Unit tests
 

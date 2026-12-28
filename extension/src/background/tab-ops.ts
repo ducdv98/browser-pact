@@ -1,4 +1,5 @@
-import { pendingTabUrl } from '#extension-platform';
+import { debuggerAvailable, pendingTabUrl } from '#extension-platform';
+import { firefoxNavigationUrl } from '../../../shared/firefox-commands.ts';
 import { isLocalUrl, LOCAL_URL_MESSAGE } from '../../../shared/local-url.ts';
 import { CUT_SHORT, pausableTimer } from '../../../shared/executor.ts';
 import { inputOutcome, inputPaused, isInputPaused, isPointerMove } from '../../../shared/input-deadline.ts';
@@ -12,13 +13,18 @@ import { localFailure } from './local-file-guard.ts';
 import type { Agent, Space, SpaceRegistry, SpaceTab } from './spaces.ts';
 import type { InputGate } from './input-gate.ts';
 import type { Capture } from './capture.ts';
+import { FirefoxNavigation } from './firefox-navigation.ts';
+import type { SendFirefoxStep } from './firefox-navigation.ts';
 
 function assertNavigationUrl(url: unknown) {
   string(url, 'URL');
   if (isLocalUrl(url)) throw failure('BAD_REQUEST', LOCAL_URL_MESSAGE);
 }
 
-function topNavigation(tab: SpaceTab, signal: AbortSignal, waitUntil: 'commit' | 'load') {
+function topNavigation(
+  tab: SpaceTab, signal: AbortSignal, waitUntil: 'commit' | 'load',
+  fromError: (error: string) => ProtocolFailure | undefined = navigationError,
+) {
   const settled = Promise.withResolvers<void>();
   const { tabId } = tab;
   let committed = false;
@@ -36,7 +42,8 @@ function topNavigation(tab: SpaceTab, signal: AbortSignal, waitUntil: 'commit' |
   };
   const error = (details: chrome.webNavigation.WebNavigationFramedErrorCallbackDetails) => {
     if (details.tabId !== tabId || details.frameId !== 0 || details.error === 'net::ERR_ABORTED') return;
-    settled.reject(navigationError(details.error));
+    const failure = fromError(details.error);
+    if (failure) settled.reject(failure);
   };
   chrome.webNavigation.onCommitted.addListener(commit);
   chrome.webNavigation.onCompleted.addListener(complete);
@@ -64,6 +71,7 @@ function navigationError(error: string) {
 }
 
 export class TabOperations {
+  private readonly firefox = debuggerAvailable ? undefined : new FirefoxNavigation();
   private readonly registry: SpaceRegistry;
   private readonly debuggerSessions: DebuggerSessions;
 
@@ -252,11 +260,11 @@ export class TabOperations {
     }, { deadlineMs: 60_000, queuedSignal });
   }
 
-  navigate(agent: Agent, args: OperationArgs['tabs.navigate'], queuedSignal?: AbortSignal) {
+  navigate(agent: Agent, args: OperationArgs['tabs.navigate'], queuedSignal?: AbortSignal, approve?: SendFirefoxStep) {
     const { url, reload, ignoreCache, tabId, waitUntil = 'load', timeoutMs = 30_000, waitFor } = args;
     if (url !== undefined) {
       assertNavigationUrl(url);
-      if (args.waitUntil === undefined && !/^https?:\/\//i.test(url)) {
+      if (!this.firefox && args.waitUntil === undefined && !/^https?:\/\//i.test(url)) {
         throw failure('BAD_REQUEST', 'The tab navigation fallback accepts only HTTP or HTTPS URLs.');
       }
     }
@@ -268,6 +276,13 @@ export class TabOperations {
     integer(timeoutMs, 'timeoutMs');
     if (timeoutMs < 0 || timeoutMs > 120_000) throw failure('BAD_REQUEST', 'timeoutMs must be between 0 and 120000.');
     if (waitFor !== undefined) string(waitFor, 'waitFor');
+    if (this.firefox) {
+      if (!approve) throw failure('EXTENSION_NOT_CONNECTED', 'Firefox navigation needs the Broker.');
+      if (url !== undefined && !firefoxNavigationUrl(url)) {
+        throw failure('PROTECTED_PAGE', 'Firefox protects this URL. Navigate to a web page.');
+      }
+      return this.navigateFirefox(this.firefox, agent, args, timeoutMs, approve, queuedSignal);
+    }
     if (url !== undefined && protectedPage(url)) throw failure('PROTECTED_PAGE', 'Chrome protects this page. Navigate to a web page.');
 
     return this.onTab(agent, tabId, async (tab, commandSignal) => {
@@ -324,6 +339,37 @@ export class TabOperations {
         timeout.clear();
       }
     }, { deadlineMs: timeoutMs + 1_000, recoverLocal: true, queuedSignal });
+  }
+
+  private navigateFirefox(
+    firefox: FirefoxNavigation, agent: Agent, args: OperationArgs['tabs.navigate'], timeoutMs: number,
+    approve: SendFirefoxStep, queuedSignal?: AbortSignal,
+  ) {
+    return this.onTab(agent, args.tabId, async (tab, commandSignal) => {
+      const { space } = tab;
+      const deadline = new AbortController();
+      const timeout = pausableTimer(timeoutMs, () => deadline.abort(
+        failure('TIMEOUT', 'Navigation did not finish before the deadline. Check the tab before retrying.')));
+      const followPause = () => { if (space.queue.executor.paused) timeout.pause(); else timeout.resume(); };
+      followPause();
+      space.controlChanges.addEventListener('change', followPause);
+      const signal = AbortSignal.any([deadline.signal, commandSignal]);
+      const inspect = () => this.debuggerSessions.inspect(tab);
+      const mutate = <T>(run: () => T | Promise<T>) => this.registry.mutate(space, agent, signal, run);
+      const approved: SendFirefoxStep = async (step) => {
+        await inspect();
+        return mutate(() => approve(step, signal));
+      };
+      const observe = (wait: 'commit' | 'load') => topNavigation(tab, signal, wait,
+        (error) => /NS_BINDING_ABORTED|\b2152398850\b/.test(error)
+          ? undefined : failure('INTERNAL', `Firefox could not navigate the tab: ${error}.`));
+      try {
+        return await firefox.navigate(tab, args, await inspect(), approved, inspect, mutate, signal, observe);
+      } finally {
+        timeout.clear();
+        space.controlChanges.removeEventListener('change', followPause);
+      }
+    }, { deadlineMs: timeoutMs + 1_000, queuedSignal });
   }
 
   private async waitForSelector(tab: SpaceTab, agent: Agent, selector: string, signal: AbortSignal) {
