@@ -770,7 +770,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     'Input.dispatchMouseEvent', 'Input.dispatchKeyEvent', 'Input.insertText', 'Input.dispatchTouchEvent', 'Input.imeSetComposition',
     'Input.emulateTouchFromMouseEvent', 'Input.synthesizeScrollGesture', 'Input.synthesizePinchGesture', 'Input.synthesizeTapGesture',
   ]);
-  handle(definition('browser_cdp'), async ({ method, params, tabId, sessionId, ...rest }) => {
+  handle(definition('browser_cdp'), async ({ method, params, tabId, sessionId }) => {
     if (method === 'Page.navigate' && isLocalUrl(params.url)) fail('BAD_REQUEST', LOCAL_URL_MESSAGE);
     if (GATED.has(method)) {
       await engine.inputBatch(tabId, [{ method: method as InputStep['method'], params: params as JsonObject, ...(sessionId ? { sessionId } : {}) }]);
@@ -782,7 +782,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       // The browser gets the places that were checked, not the links that led there.
       params = { ...params, files: await Promise.all(files.map((file) => checkHostPath(String(file), 'read'))) };
     }
-    return engine.mask(await broker.request('cdp', { ...rest, tabId, sessionId, method, params: params as JsonObject }));
+    return engine.mask(await broker.request('cdp', { tabId, sessionId, method, params: params as JsonObject }));
   });
 
   handle(definition('browser_network'), async ({ tabId, action, requestId, urlIncludes, type, status, failedOnly, includeBody, limit }) => {

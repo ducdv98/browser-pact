@@ -61,6 +61,8 @@ export async function openPage(harness: Harness, name: string, url: string, wait
 
 export type ToolReply = Awaited<ReturnType<Harness['callToolReply']>>;
 
+export const savedReplyNotice = /^Reply truncated: (\d+) characters omitted\. Full result saved to (".*")\.$/;
+
 export function content(reply: ToolReply) {
   assert.ok(Array.isArray(reply.content), 'The tool should return MCP content blocks');
   if (reply.isError) {

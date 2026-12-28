@@ -23,6 +23,7 @@ export const unitAreas: Record<string, readonly string[]> = {
   Snapshot: ['snapshot'],
   'Selector errors': ['selector-errors'],
   Receipts: ['receipt'],
+  'Reply limit': ['reply-limit'],
   Reports: [
     'report',
     'report-tool',
@@ -128,7 +129,11 @@ export const e2eAreas: Record<string, readonly string[]> = {
     'acceptance', // A ref from an older snapshot.
     'iframes',
   ],
-  Results: ['results'],
+  Results: [
+    'reply-limit',
+    'reply-sizes',
+    'results',
+  ],
   'CDP scope': [
     'cdp-scope',
     'isolated-profile',

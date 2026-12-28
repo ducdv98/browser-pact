@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Dispatch queue</title>
+<main>
+  <h1>Dispatch queue</h1>
+  <table>
+    <thead><tr><th>Order</th><th>Destination</th><th>Status</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</main>
+<script>
+  document.querySelector('tbody').innerHTML = Array.from({ length: 500 }, (_, index) =>
+    `<tr><th scope="row">Order ${index + 1}</th><td>North warehouse</td><td>Ready for dispatch</td></tr>`
+  ).join('');
+</script>

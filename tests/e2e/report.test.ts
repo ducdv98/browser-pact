@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { mkdir, readFile, readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expectToolError, waitFor } from './g1-tools.ts';
-import { pngSize } from './g2-tools.ts';
+import { pngSize, textBlock } from './g2-tools.ts';
 import { hook, textAt } from './g3-tools.ts';
 import { demoShop, navigate, openG4Page, requestByPath, stateFolder, waitForRequest } from './g4-tools.ts';
 import { withHarness } from './harness.ts';
@@ -81,10 +81,12 @@ test('exports a masked repro bundle with the four demo shop bugs backed by captu
     const draft = await report.get();
     const evidence = join(harness.directory, 'evidence');
     await mkdir(evidence);
-    assert.equal((await report.export(evidence)).dir, await realpath(evidence));
+    const exported = textBlock(await tab.reply('report', { action: 'export', dir: evidence }));
+    assert.equal(exported, JSON.stringify({ dir: await realpath(evidence) }));
 
     const markdown = await readFile(join(evidence, 'report.md'), 'utf8');
     const json = await readFile(join(evidence, 'report.json'), 'utf8');
+    assert.equal(json, JSON.stringify(JSON.parse(json), null, 2) + '\n');
     const paths = ['/api/cart/add', '/api/cart/quantity', '/api/shipping', '/api/cart/remove'];
     for (const output of [draft.markdown, markdown]) {
       assert.match(output, /\*\*Reproduced 1\/1\*\*/);

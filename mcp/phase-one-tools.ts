@@ -126,9 +126,9 @@ export function registerPhaseOne(handle: Register, broker: BrokerClient, onTab: 
       : { exceptionDetails: result.exceptionDetails };
   });
 
-  handle(definition('browser_cdp'), async ({ method, params, ...args }) => {
+  handle(definition('browser_cdp'), async ({ tabId, method, params, sessionId }) => {
     if (method === 'Page.navigate') rejectLocal(params.url);
-    return maskCredentials(await broker.request('cdp', { ...args, method, params: params as JsonObject }));
+    return maskCredentials(await broker.request('cdp', { tabId, sessionId, method, params: params as JsonObject }));
   });
   handle(definition('browser_capabilities'), request('capabilities'));
 }

@@ -1,0 +1,89 @@
+[
+  {
+    "scenario": "MCP setup",
+    "call": "initialize (instructions)",
+    "characters": 3994
+  },
+  {
+    "scenario": "MCP setup",
+    "call": "tools/list",
+    "characters": 31816
+  },
+  {
+    "scenario": "MCP setup",
+    "call": "spaces_create",
+    "characters": 416
+  },
+  {
+    "scenario": "Long table",
+    "call": "browser_navigate",
+    "characters": 92
+  },
+  {
+    "scenario": "Long table",
+    "call": "browser_snapshot",
+    "characters": 3092,
+    "snapshotCharacters": 3092
+  },
+  {
+    "scenario": "App page",
+    "call": "browser_navigate",
+    "characters": 94
+  },
+  {
+    "scenario": "App page",
+    "call": "browser_snapshot",
+    "characters": 19920,
+    "snapshotCharacters": 29316
+  },
+  {
+    "scenario": "Noisy console",
+    "call": "browser_navigate",
+    "characters": 100
+  },
+  {
+    "scenario": "Noisy console",
+    "call": "browser_evaluate",
+    "characters": 4
+  },
+  {
+    "scenario": "Noisy console",
+    "call": "browser_console",
+    "characters": 19892
+  },
+  {
+    "scenario": "Large API response",
+    "call": "browser_network clear",
+    "characters": 16
+  },
+  {
+    "scenario": "Large API response",
+    "call": "browser_evaluate",
+    "characters": 20000
+  },
+  {
+    "scenario": "Large API response",
+    "call": "browser_network list",
+    "characters": 137
+  },
+  {
+    "scenario": "Large API response",
+    "call": "browser_network get",
+    "characters": 19992
+  },
+  {
+    "scenario": "Form flow",
+    "call": "browser_navigate",
+    "characters": 82
+  },
+  {
+    "scenario": "Form flow",
+    "call": "browser_select",
+    "characters": 704
+  },
+  {
+    "scenario": "Form flow",
+    "call": "browser_click",
+    "characters": 1041
+  }
+]

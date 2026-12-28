@@ -82,20 +82,30 @@ const TRI_STATE = ['checked', 'pressed', 'expanded', 'selected'] as const;
 const MAX_NAME = 160;
 const MAX_VALUE = 120;
 const MAX_TEXT = 200;
-const DEFAULT_MAX_LINES = 1500;
+const MAX_HREF = 80;
+export const DEFAULT_SNAPSHOT_MAX_LINES = 1500;
+const DEFAULT_ROOTED_MAX_LINES = 5000;
+const RUN_ROLES = new Map([
+  ['row', 'rows'], ['listitem', 'list items'], ['option', 'options'], ['treeitem', 'tree items'],
+]);
+const CELL_ROLES = new Set(['cell', 'gridcell', 'columnheader', 'rowheader']);
+const ACTIVE_PROPERTIES = new Set(['focused', 'selected', 'checked']);
 
 interface Item {
-  frameId?: string;
+  document: SnapshotDocument;
   role: string;
   name: string;
   value?: string;
   sessionId: string;
   backendNodeId?: number;
   props: string[];
+  shortenedHref?: boolean;
   wantsRef: boolean;
   inViewport: boolean;
   children: Item[];
   isText: boolean;
+  transparent?: boolean;
+  active: boolean;
   keep?: boolean;
 }
 
@@ -104,14 +114,30 @@ function str(value: AXValue | undefined): string {
   return typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '';
 }
 
-function cut(text: string, max: number): string {
-  const chars = Array.from(text.replace(/\s+/g, ' ').trim());
-  return chars.length > max ? `${chars.slice(0, max).join('')}…` : chars.join('');
+function prefix(characters: Iterable<string>, max: number, suffix = '…'): string {
+  let result = '';
+  let count = 0;
+  for (const character of characters) {
+    if (count === max) return result + suffix;
+    result += character;
+    count += 1;
+  }
+  return result;
 }
 
-function cutExact(text: string, max: number): string {
-  const chars = Array.from(text.replace(/\s+/g, ' ').trim());
-  return chars.slice(0, max).join('');
+function* normalizedCharacters(text: string): Generator<string> {
+  let started = false;
+  let space = false;
+  for (const character of text) {
+    if (/\s/.test(character)) {
+      space = started;
+    } else {
+      if (space) yield ' ';
+      yield character;
+      space = false;
+      started = true;
+    }
+  }
 }
 
 function truthy(value: AXValue | undefined): boolean {
@@ -129,7 +155,7 @@ function linkHref(href: string | undefined, pageUrl: string): string | undefined
   return `${target.pathname}${target.search}${target.hash === '#' ? '' : target.hash}`;
 }
 
-function properties(node: AXNode, role: string, dom: DomInfo | undefined, pageUrl: string): { props: string[]; draggable: boolean } {
+function properties(node: AXNode, role: string, dom: DomInfo | undefined, pageUrl: string, compact: boolean) {
   const byName = new Map((node.properties ?? []).map((property) => [property.name, property.value]));
   const props: string[] = [];
   const level = byName.get('level');
@@ -143,29 +169,27 @@ function properties(node: AXNode, role: string, dom: DomInfo | undefined, pageUr
   }
   if (truthy(byName.get('disabled'))) props.push('disabled');
   if (truthy(byName.get('focused'))) props.push('focused');
+  let shortenedHref = false;
   if (role === 'link') {
     const href = linkHref(dom?.attributes?.href ?? (typeof byName.get('url')?.value === 'string' ? String(byName.get('url')!.value) : undefined), pageUrl);
-    if (href) props.push(`href=${href}`);
+    if (href) {
+      const displayed = compact ? prefix(href, MAX_HREF) : href;
+      shortenedHref = displayed !== href;
+      props.push(`href=${displayed}`);
+    }
   }
   const draggable = dom?.attributes?.draggable === 'true';
   if (draggable) props.push('draggable');
-  return { props, draggable };
+  return { props, draggable, shortenedHref };
 }
 
 function secretValue(dom: DomInfo | undefined, value: string): boolean {
   return dom?.attributes?.type === 'password' || /^[•●*·]+$/.test(value);
 }
 
-function buildItems(tree: SnapshotTree): Item[] {
-  const nodeIndex = new Map<string, { doc: SnapshotDocument; node: AXNode; byId: Map<string, AXNode> }>();
+function buildItems(tree: SnapshotTree, compact: boolean): Item[] {
   const owners = new Map<string, SnapshotDocument[]>();
   tree.documents.forEach((doc) => {
-    const byId = new Map(doc.nodes.map((node) => [node.nodeId, node]));
-    for (const node of doc.nodes) {
-      if (node.backendDOMNodeId !== undefined) {
-        nodeIndex.set(`${doc.sessionId ?? ''}:${node.backendDOMNodeId}`, { doc, node, byId });
-      }
-    }
     if (doc.ownerBackendNodeId !== undefined) {
       const ownerKey = `${doc.ownerSessionId ?? ''}:${doc.ownerBackendNodeId}`;
       owners.set(ownerKey, [...(owners.get(ownerKey) ?? []), doc]);
@@ -200,28 +224,33 @@ function buildItems(tree: SnapshotTree): Item[] {
       return children;
     };
 
-    if (node.ignored || SKIP_ROLES.has(role) || role === '') return childrenOf(parentName);
-    if (role === 'StaticText') {
+    const skipped = node.ignored || SKIP_ROLES.has(role) || role === '';
+    if (!skipped && role === 'StaticText') {
       if (fieldAncestor) return [];
-      const text = name.replace(/\s+/g, ' ').trim();
-      if (!text || (parentName && parentName.replace(/\s+/g, ' ').includes(text))) return [];
+      if (!compact && parentName && parentName.replace(/\s+/g, ' ').includes(name.replace(/\s+/g, ' ').trim())) return [];
+      const text = prefix(normalizedCharacters(name), MAX_TEXT, '');
+      if (!text) return [];
       return [{
-        role: 'text', name: cutExact(text, MAX_TEXT), sessionId, frameId: doc.frameId, props: [], wantsRef: false,
-        inViewport: dom?.inViewport !== false, children: [], isText: true,
+        role: 'text', name: text, sessionId, document: doc, props: [], wantsRef: false,
+        inViewport: dom?.inViewport !== false, children: [], isText: true, active: false,
       }];
     }
     const printedRole = role === 'Iframe' ? 'iframe' : role;
-    const { props, draggable } = properties(node, printedRole, dom, tree.url);
-    if (COLLAPSE_ROLES.has(role) && !name && !draggable) return childrenOf(parentName);
+    const { props, draggable, shortenedHref } = skipped ? { props: [], draggable: false, shortenedHref: false }
+      : properties(node, printedRole, dom, tree.url, compact);
+    const transparent = skipped || (COLLAPSE_ROLES.has(role) && !name && !draggable);
+    const children = childrenOf(transparent ? parentName : name || parentName);
+    const active = children.some((child) => child.active) || (node.properties ?? []).some(({ name, value }) =>
+      ACTIVE_PROPERTIES.has(name) && (truthy(value) || value.value === 'mixed'));
 
     let value: string | undefined;
     const rawValue = str(node.value);
-    if (rawValue && !secretValue(dom, rawValue) && rawValue !== name) value = cut(rawValue, MAX_VALUE);
-    const children = childrenOf(name || parentName);
+    if (rawValue && !secretValue(dom, rawValue) && rawValue !== name) value = prefix(normalizedCharacters(rawValue), MAX_VALUE);
     const wantsRef = REF_ROLES.has(printedRole) || (NAMED_REF_ROLES.has(printedRole) && !!name) || draggable;
     return [{
-      role: printedRole, name: printedRole === 'iframe' ? '' : cut(name, MAX_NAME), value, sessionId, frameId: doc.frameId, backendNodeId: node.backendDOMNodeId,
-      props, wantsRef, inViewport: dom?.inViewport !== false, children, isText: false,
+      role: printedRole, name: printedRole === 'iframe' ? '' : prefix(normalizedCharacters(name), MAX_NAME),
+      value, sessionId, document: doc, backendNodeId: node.backendDOMNodeId,
+      props, shortenedHref, wantsRef, inViewport: dom?.inViewport !== false, children, isText: false, transparent, active,
     }];
   }
 
@@ -235,7 +264,7 @@ function markKept(items: Item[], viewportOnly: boolean): boolean {
   let any = false;
   for (const item of items) {
     const childKept = markKept(item.children, viewportOnly);
-    item.keep = !viewportOnly || item.inViewport || childKept;
+    item.keep = childKept || (!item.transparent && (!viewportOnly || item.inViewport));
     any ||= item.keep;
   }
   return any;
@@ -251,13 +280,60 @@ function findRoot(items: Item[], sessionId: string, backendNodeId: number): Item
 }
 
 function anyOmitted(items: Item[]): boolean {
-  return items.some((item) => !item.keep || anyOmitted(item.children));
+  return items.some((item) => (!item.transparent && !item.keep) || anyOmitted(item.children));
+}
+
+type AddressableItem = Item & { backendNodeId: number };
+interface OmittedRun { count: number; label: string; container: AddressableItem }
+
+function isAddressable(item: Item): item is AddressableItem {
+  return item.backendNodeId !== undefined;
+}
+
+function* condenseRuns(items: Item[], container: AddressableItem): Generator<Item | OmittedRun> {
+  for (let start = 0; start < items.length;) {
+    const { role, transparent } = items[start];
+    const label = transparent ? undefined : RUN_ROLES.get(role);
+    let end = start + 1;
+    if (label) {
+      while (end < items.length && items[end].role === role && !items[end].transparent) end += 1;
+    }
+    if (label && end - start > 30) {
+      const middle = items.slice(start + 20, end - 3);
+      const count = middle.filter((item) => !item.active).length;
+      yield* items.slice(start, start + 20);
+      let summary = count ? { count, label: count === 1 ? label.slice(0, -1) : label, container } : undefined;
+      for (const item of middle) {
+        if (item.active) yield item;
+        else if (summary) {
+          yield summary;
+          summary = undefined;
+        }
+      }
+      yield* items.slice(end - 3, end);
+    } else {
+      yield* items.slice(start, end);
+    }
+    start = end;
+  }
+}
+
+function printedChildren(items: Item[], document: SnapshotDocument): Item[] {
+  return items.flatMap((item) => !item.keep || item.document !== document ? []
+    : item.transparent ? printedChildren(item.children, document) : [item]);
+}
+
+function nameRepeatsCells(item: Item): boolean {
+  if (item.role !== 'row' || !item.name) return false;
+  const names = printedChildren(item.children, item.document).filter((child) => CELL_ROLES.has(child.role)).map((cell) => cell.name);
+  return names.filter(Boolean).join(' ') === item.name;
 }
 
 export function buildSnapshot(tree: SnapshotTree, options: SnapshotOptions): string {
-  const maxLines = options.maxLines ?? DEFAULT_MAX_LINES;
+  const maxLines = options.maxLines ?? (options.root === undefined ? DEFAULT_SNAPSHOT_MAX_LINES : DEFAULT_ROOTED_MAX_LINES);
+  const compact = options.root === undefined && options.maxLines === undefined;
   const viewportOnly = options.scope === 'viewport';
-  let items = buildItems(tree);
+  let items = buildItems(tree, compact);
   if (options.root !== undefined) {
     const entry = /^@(\d+)$/.test(options.root) ? options.refs.get(Number(options.root.slice(1))) : undefined;
     const found = entry && findRoot(items, entry.sessionId, entry.backendNodeId);
@@ -267,24 +343,49 @@ export function buildSnapshot(tree: SnapshotTree, options: SnapshotOptions): str
   const omitted = viewportOnly && anyOmitted(items);
 
   const lines: string[] = [];
+  const expansionScope = viewportOnly ? '' : ' and scope: "full_page"';
   let truncated = false;
-  function emit(list: Item[], depth: number) {
-    for (const item of list) {
-      if (!item.keep) continue;
-      if (lines.length >= maxLines) { truncated = true; return; }
-      let line = `${'  '.repeat(depth)}- ${item.role}`;
-      if (item.isText) line += ` ${JSON.stringify(item.name)}`;
-      else {
-        if (item.name) line += ` ${JSON.stringify(item.name)}`;
-        if (item.wantsRef && item.backendNodeId !== undefined) {
-          line += ` @${options.refs.allocate(item.sessionId, item.backendNodeId, item.role, item.name, item.frameId)}`;
-        }
-        if (item.value !== undefined) line += ` value=${JSON.stringify(item.value)}`;
-        for (const prop of item.props) line += ` [${prop}]`;
+  let shortenedHref = false;
+  function ref(item: AddressableItem): string {
+    return `@${options.refs.allocate(item.sessionId, item.backendNodeId, item.role, item.name, item.document.frameId)}`;
+  }
+  function emit(list: Item[], depth: number, container?: AddressableItem, namedAncestor?: Item) {
+    const visible = list.filter((item) => item.keep);
+    const entries = compact && container ? condenseRuns(visible, container) : visible;
+    const indent = '  '.repeat(depth);
+    for (const item of entries) {
+      if ('count' in item) {
+        if (lines.length >= maxLines) { truncated = true; return; }
+        lines.push(`${indent}… ${item.count} ${item.label} omitted (pass root="${ref(item.container)}"${expansionScope} to expand)`);
+        continue;
       }
-      lines.push(line);
-      emit(item.children, depth + 1);
+      const addressable = isAddressable(item) ? item : undefined;
+      const localAncestor = item.document === namedAncestor?.document ? namedAncestor : undefined;
+      if (item.transparent) {
+        emit(item.children, depth, addressable ?? container, localAncestor);
+        if (truncated) return;
+        continue;
+      }
+      if (compact && item.isText && localAncestor?.name.includes(item.name)) continue;
+      if (lines.length >= maxLines) { truncated = true; return; }
+      const prefix = `${indent}- ${item.role}`;
+      if (item.isText) {
+        lines.push(`${prefix} ${JSON.stringify(item.name)}`);
+        continue;
+      }
+      let details = '';
+      if (item.wantsRef && addressable) details += ` ${ref(addressable)}`;
+      if (item.value !== undefined) details += ` value=${JSON.stringify(item.value)}`;
+      for (const prop of item.props) details += ` [${prop}]`;
+      const lineIndex = lines.length;
+      const name = item.name ? ` ${JSON.stringify(item.name)}` : '';
+      lines.push(`${prefix}${name}${details}`);
+      shortenedHref ||= item.shortenedHref === true;
+      const repeatsCells = compact && nameRepeatsCells(item);
+      const childAncestor = item.role === 'iframe' ? undefined : repeatsCells || !item.name ? localAncestor : item;
+      emit(item.children, depth + 1, addressable ?? container, childAncestor);
       if (truncated) return;
+      if (repeatsCells) lines[lineIndex] = `${prefix}${details}`;
     }
   }
   emit(items, 0);
@@ -292,5 +393,6 @@ export function buildSnapshot(tree: SnapshotTree, options: SnapshotOptions): str
   const out = [`url: ${tree.url}`, `title: ${tree.title}`, ...lines];
   if (truncated) out.push(`(output truncated at ${maxLines} lines; pass a root or a larger maxLines)`);
   if (omitted) out.push('(content below the viewport or outside it was omitted; use snapshotScope full_page to include it)');
+  if (shortenedHref) out.push('(some hrefs were shortened. Pass root or maxLines to see them in full.)');
   return out.join('\n');
 }

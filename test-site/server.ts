@@ -15,6 +15,7 @@ const pageNames = [
   'drag.html', 'files.html', 'popup.html', 'console.html', 'blocked-input.html',
   'render-blocked.html', 'waits.html',
   'control.html', 'notes.html', 'visuals.html', 'no-webgl.html', 'modal-fullscreen.html', 'small-viewport.html',
+  'reply-size-table.html', 'reply-size-app.html', 'reply-size-console.html',
 ];
 
 export const downloadText = 'This is the fixture receipt.\n';
@@ -22,6 +23,15 @@ export const downloadText = 'This is the fixture receipt.\n';
 const resources = new Map([
   ['/order-api', { headers: { 'Content-Type': 'application/json' }, body: '{"saved":true}', delayMs: 110 }],
   ['/wait-api', { headers: { 'Content-Type': 'application/json' }, body: '{"ready":true}', delayMs: 200 }],
+  ['/reply-size-api', {
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ orders: Array.from({ length: 250 }, (_, index) => ({
+      order: `Order ${index + 1}`,
+      status: 'Ready for dispatch',
+      destination: 'North warehouse, loading bay 4',
+      instructions: 'Keep the package upright and include the signed dispatch receipt.',
+    })) }),
+  }],
   ['/render-blocking.css', { headers: { 'Content-Type': 'text/css' }, body: 'button { color: darkgreen; }', delayMs: 1800 }],
   ['/fixture-pixel.svg', {
     headers: { 'Content-Type': 'image/svg+xml' },
