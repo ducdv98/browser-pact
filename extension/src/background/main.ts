@@ -18,6 +18,7 @@ import { registerDockPrefs } from './dock-prefs.ts';
 import { InputGate } from './input-gate.ts';
 import { FirefoxInputGate } from './firefox-input.ts';
 import { reportNavigations } from './firefox-events.ts';
+import { FirefoxObservation } from './firefox-observation.ts';
 import { Capture } from './capture.ts';
 import { Downloads } from './downloads.ts';
 import { OverlayChannel } from './overlay-channel.ts';
@@ -40,10 +41,12 @@ import { FirefoxApprovals } from './firefox-navigation.ts';
 import type { SendFirefoxStep } from './firefox-navigation.ts';
 
 const giveBackNotes = new GiveBackNotes();
-const registry = new SpaceRegistry({
+let observation: FirefoxObservation | undefined;
+const registry: SpaceRegistry = new SpaceRegistry({
   send: (agentKey, event) => { if (port) send(port, { t: 'evt', agentKey, event }); },
   detach: (tabId, reason) => debuggerSessions.detach(tabId, reason),
   changed: () => {
+    observation?.sync();
     checkpoint.changed();
     overviewFeed.changed();
     badge.changed();
@@ -56,6 +59,7 @@ const registry = new SpaceRegistry({
 const badge = toolbarBadge(function* () {
   for (const space of registry.liveSpaces()) yield space.summary;
 });
+if (!debuggerAvailable) observation = new FirefoxObservation(registry, (message) => { if (port) send(port, message); });
 const debuggerSessions = new DebuggerSessions(registry);
 const checkpoint = new Checkpoint(registry);
 const recording = recordMode(registry, (tabId, mode) => channel.setRecordingMode(tabId, mode), badge.setRecording);
@@ -65,7 +69,7 @@ const downloads = new Downloads(registry);
 debuggerSessions.downloadListener = (tab, params) => downloads.begin(tab, params as { url?: string });
 const capture = new Capture(debuggerSessions, channel);
 const tabs = new TabOperations(registry, debuggerSessions, new InputGate(registry, debuggerSessions, channel), capture,
-  debuggerAvailable ? undefined : new FirefoxInputGate(registry, channel));
+  debuggerAvailable ? undefined : new FirefoxInputGate(registry, channel), observation);
 if (!debuggerAvailable) reportNavigations(registry);
 let port: chrome.runtime.Port | undefined;
 let inFlight = 0;
@@ -113,6 +117,8 @@ function disconnected(connection: chrome.runtime.Port) {
   connection.disconnect();
   cleaningUp = true;
   panelCapture.clear();
+  // Without the Broker nothing is lifted from here: the Session holder does that.
+  observation?.reset();
   registry.disconnectAgents();
   void debuggerSessions.connectionLost().finally(() => {
     cleaningUp = false;
@@ -126,7 +132,7 @@ const firefoxApprovals = new FirefoxApprovals();
 const firefoxOperations = new Set([
   'hello', 'spaces.list', 'spaces.create', 'spaces.close', 'spaces.switch', 'spaces.rename',
   'tabs.list', 'tabs.create', 'tabs.close', 'tabs.activate', 'tabs.adopt', 'tabs.navigate',
-  'tabs.snapshot', 'tabs.frames', 'page.script', 'input.batch', 'space.giveBackNote', 'space.authorizeGiveBackNotes', 'space.readGiveBackNote',
+  'tabs.snapshot', 'tabs.frames', 'page.script', 'page.watch', 'page.settings', 'page.body', 'input.batch', 'space.giveBackNote', 'space.authorizeGiveBackNotes', 'space.readGiveBackNote',
   'space.claim', 'space.release', 'space.resume', 'space.handoff', 'space.setStatus', 'space.markError',
 ]);
 
@@ -159,6 +165,9 @@ async function operate(agent: Agent, request: BrokerRequest, queuedSignal?: Abor
     case 'cdp': return recording.screencastCommand(agent, args) ?? tabs.cdp(agent, args, queuedSignal);
     case 'input.batch': return tabs.inputBatch(agent, args, queuedSignal, approve);
     case 'page.script': return tabs.pageScript(agent, args, queuedSignal, approve);
+    case 'page.watch': return tabs.watchPage(agent, args.tabId, queuedSignal, approve);
+    case 'page.settings': return tabs.pageSettings(agent, args, queuedSignal, approve);
+    case 'page.body': return tabs.pageBody(agent, args, queuedSignal, approve);
     case 'screenshot': return tabs.screenshot(agent, args, queuedSignal);
     case 'record.state': return recording.set(agent, args, queuedSignal);
     case 'panel.report': return panel.publish(agent, args);

@@ -69,6 +69,10 @@ export interface TabState extends NavigationCount {
   ruleCounter: number;
   pausedAt?: number;
   pauses: number;
+  /** Why the rules and the emulation are not in force, although they are kept. */
+  notInForce?: string;
+  /** What the last emulation asked for and this browser cannot do. */
+  emulationUnavailable?: string[];
   windowOpens: number;
   watcher?: Promise<RemoteHandle>;
   topDocument?: DocumentHandle;
@@ -160,6 +164,8 @@ export interface BrowserDriver {
   tab(tabId: number): TabState;
   knownTab(tabId: number): TabState | undefined;
   ensureTab(tabId: number): Promise<TabState>;
+  /** For a tool that reads what the tab has done: starts collecting it, where `ensureTab` does not. */
+  observe?(tabId: number): Promise<TabState>;
   /** Runs the tool under the Space's control state and tracks its work on the page. */
   onPage<T>(name: string, tabId: number, run: () => Promise<T>): Promise<T>;
   spaceOfTab(tabId: number): Promise<SpaceSummary | undefined>;

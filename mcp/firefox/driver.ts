@@ -9,7 +9,7 @@ import { ProtocolFailure } from '../../shared/protocol-error.ts';
 import type { JsonObject, SpaceSummary } from '../../shared/protocol.ts';
 import { fail, validateNavigationTarget } from '../browser-driver.ts';
 import type {
-  BrowserDriver, ClickOptions, EvaluateOptions, CallOptions, DocumentHandle, InputOptions, NavigateOptions, RemoteHandle,
+  BrowserDriver, ClickOptions, ConsoleEntry, NetRecord, ResponseBody, EvaluateOptions, CallOptions, DocumentHandle, InputOptions, NavigateOptions, RemoteHandle,
   Resolved, SnapshotOptions, TabState, TypeOptions,
 } from '../browser-driver.ts';
 import { frameContentBox, transformOf } from '../../extension/src/frame-box.ts';
@@ -23,6 +23,9 @@ import type { Actionable, MatchInfo, TargetSpec } from '../page-scripts.ts';
 import type { BrokerClient } from '../broker-client.ts';
 import { ambiguousTarget, coveredTarget, fromTargetError, notFoundTarget, parseTarget, removedTarget, staleRef } from '../selector-errors.ts';
 import { buildSnapshot, createSnapshotRefs } from '../snapshot.ts';
+import {
+  CONSOLE_LIMIT, inFlight, lastActivity, NETWORK_LIMIT, requestedSince, requestSummary,
+} from '../request-log.ts';
 import { agentTime, followPause, goOn, resumed, runOnPage, sendInput, watchControl } from '../control-watch.ts';
 import type { SnapshotDocument, SnapshotRefs } from '../snapshot.ts';
 import { ensureFirefox } from '../start-firefox.ts';
@@ -33,8 +36,12 @@ const tools = new Set([
   'space_claim', 'space_release', 'space_handoff', 'space_resume', 'space_wait_for_control', 'space_status',
   'space_mark_error',
   'browser_click', 'browser_type', 'browser_press', 'browser_hover', 'browser_scroll', 'browser_select',
+  'browser_network', 'browser_console', 'browser_intercept', 'browser_emulate',
 ]);
 
+/** The tools that act on a page, which must not happen while its rules and emulation are not in force. */
+const ACTING_TOOLS = new Set(['click', 'type', 'press', 'select', 'drag', 'hover', 'scroll', 'upload', 'navigate']
+  .map((name) => `browser_${name}`));
 const SEARCHED_FRAMES = 50;
 /** How long a page that asked for another document may show no sign of loading it before that is given up. */
 const NAVIGATION_LIMIT_MS = 1_000;
@@ -50,7 +57,7 @@ function refuseSpecialKeys(text: string) {
 
 interface FirefoxHandle extends RemoteHandle { handle: string; frameId?: string }
 interface FirefoxDocument extends DocumentHandle { frameId: string; loaderId: string }
-type FirefoxTab = TabState & { pausedMs: number; control?: string; actedAt: number };
+type FirefoxTab = TabState & { pausedMs: number; control?: string; actedAt: number; changing?: Promise<unknown> };
 
 /** A `root` selector, parsed. A point selects no element. */
 function specOf(root: string) {
@@ -133,6 +140,7 @@ export class FirefoxDriver implements BrowserDriver {
   private readonly tabs = new Map<number, FirefoxTab>();
   private readonly refs = new Map<number, Refs>();
   private startup?: Promise<void>;
+  private consoleSeq = 0;
 
   constructor(broker: BrokerClient) {
     this.broker = broker;
@@ -151,8 +159,19 @@ export class FirefoxDriver implements BrowserDriver {
     } else if (event.type === 'control') {
       for (const { tabId } of event.space.tabs) {
         const state = this.tabs.get(tabId);
-        if (state) followPause(state, event.space.control);
+        if (!state) continue;
+        const returned = event.space.control === 'AGENT_CONTROL' && state.control !== undefined && state.control !== 'AGENT_CONTROL';
+        followPause(state, event.space.control);
+        // Emulation and interception are lifted while the Person drives; put them back when control returns.
+        if (returned && (state.emulation || state.rules.length)) {
+          void this.restore(state).catch(() => undefined);
+        }
       }
+    } else if (event.type === 'firefox-page') {
+      // What a tab does while a tool opens its page is heard before any tool has asked about the tab. A lift can
+      // follow the tab's close, and leaves nothing to start.
+      const state = event.method === 'lifted' ? this.tabs.get(event.tabId) : this.tab(event.tabId);
+      if (state) this.onPageEvent(state, event.method, event.params as Record<string, any>);
     } else if (event.type === 'navigation') {
       const state = this.tabs.get(event.tabId);
       if (state) this.navigation(state, event);
@@ -173,7 +192,44 @@ export class FirefoxDriver implements BrowserDriver {
     }
   }
 
-  prepare(name: string, args: Partial<NavigateOptions> & { snapshot?: boolean }) {
+  private onPageEvent(state: FirefoxTab, method: string, params: Record<string, any>) {
+    const now = performance.now();
+    if (method === 'console') {
+      state.console.push({ seq: ++this.consoleSeq, ...params as Omit<ConsoleEntry, 'seq'> });
+      if (state.console.length > CONSOLE_LIMIT) state.console.shift();
+    } else if (method === 'lifted') {
+      // Nothing more is heard of what had not ended.
+      for (const record of state.net.values()) record.finishedAt ??= now;
+    } else if (method === 'request') {
+      const previous = state.net.get(params.id);
+      if (previous && params.redirected) {
+        state.net.delete(params.id);
+        state.net.set(`${params.id}#${now}`, previous);
+      }
+      state.net.set(params.id, {
+        id: params.id, method: params.method, url: params.url, type: params.type, headers: params.headers,
+        hasPostData: params.hasPostData, startedAt: now, startedMs: Date.now(),
+      });
+      while (state.net.size > NETWORK_LIMIT) state.net.delete(state.net.keys().next().value!);
+    } else {
+      const record = state.net.get(params.id);
+      if (!record) return;
+      if (method === 'response') {
+        Object.assign(record, {
+          status: params.status, statusText: params.statusText, mimeType: params.mimeType,
+          responseHeaders: params.headers, respondedAt: now, ms: Math.round(now - record.startedAt),
+        });
+      } else {
+        record.finishedAt = now;
+        record.failure = params.failure;
+        record.postData = params.postData;
+        if (params.failure) record.ms = Math.round(now - record.startedAt);
+        else record.ms ??= Math.round(now - record.startedAt);
+      }
+    }
+  }
+
+  prepare(name: string, args: Partial<NavigateOptions> & { snapshot?: boolean; touch?: boolean; mobile?: boolean }) {
     if (!tools.has(name)) fail('UNSUPPORTED', `${name} is unavailable in Firefox.`);
     if (name === 'browser_navigate') {
       validateNavigationTarget(args);
@@ -182,6 +238,10 @@ export class FirefoxDriver implements BrowserDriver {
         fail('PROTECTED_PAGE', 'Firefox protects this URL. Navigate to a web page.');
       }
       if (args.snapshot) fail('UNSUPPORTED', 'A navigation snapshot is unavailable in Firefox.');
+    }
+    if (name === 'browser_emulate') {
+      const refused = (['touch', 'mobile'] as const).filter((option) => args[option]);
+      if (refused.length) fail('UNSUPPORTED', `Emulating ${refused.join(' and ')} is unavailable in Firefox. Nothing was changed.`);
     }
     return this.startup ??= this.start().finally(() => { this.startup = undefined; });
   }
@@ -221,7 +281,32 @@ export class FirefoxDriver implements BrowserDriver {
     const state = this.tabs.get(tabId);
     // The page to come has nothing to do with the last action.
     if (state && name === 'browser_navigate') state.lastReceipt = undefined;
-    return runOnPage(this.broker, name, tabId, run);
+    return runOnPage(this.broker, name, tabId, async () => {
+      if (ACTING_TOOLS.has(name)) await this.putBack(tabId);
+      return run();
+    });
+  }
+
+  /** Puts a tab's rules and emulation in force again, and notes why if Firefox does not take them. */
+  private restore(state: FirefoxTab) {
+    return this.changeSettings(state, () => ({ emulation: state.emulation, rules: state.rules })).catch((error: unknown) => {
+      state.notInForce = error instanceof Error ? error.message : String(error);
+      throw error;
+    });
+  }
+
+  private async putBack(tabId: number) {
+    const state = this.tabs.get(tabId);
+    await state?.changing;
+    if (state?.notInForce === undefined) return;
+    await this.restore(state).catch((error: unknown) => {
+      if (!(error instanceof ProtocolFailure)) throw error;
+      throw new ProtocolFailure({
+        code: error.code,
+        message: 'The interception rules and emulation of this tab are not in force, because they could not be put back '
+          + `after the Person had control. Nothing was done. ${error.message}`,
+      });
+    });
   }
 
   async spaceOfTab(tabId: number) {
@@ -279,6 +364,12 @@ export class FirefoxDriver implements BrowserDriver {
   }
 
   async ensureTab(tabId: number) { return this.tab(tabId); }
+
+  async observe(tabId: number) {
+    const state = this.tab(tabId);
+    await this.broker.request('page.watch', { tabId }, 70_000);
+    return state;
+  }
 
   private async read(op: 'tabs.snapshot' | 'tabs.frames', args: { tabId: number; root?: ReturnType<typeof specOf> }) {
     const reply = await this.broker.request<{ blank?: true; packed?: string }>(op, args, 70_000);
@@ -492,12 +583,43 @@ export class FirefoxDriver implements BrowserDriver {
     while (this.leaving(state)) await sleep(25);
   }
 
-  // Requests are not observed in Firefox.
-  inFlight() { return 0; }
-  async requestsDone() {}
-  requestedSince() { return false; }
-  lastActivity(state: TabState) { return (state as FirefoxTab).actedAt; }
-  requestSummary() { return { requests: [], telemetry: 0 }; }
+  inFlight(state: TabState) { return inFlight(state); }
+  async requestsDone(state: TabState, limitMs: number) {
+    const deadline = performance.now() + limitMs;
+    while (inFlight(state) > 0 && performance.now() < deadline) await sleep(25);
+  }
+  requestedSince(state: TabState, since: number) { return requestedSince(state, since); }
+  lastActivity(state: TabState) { return lastActivity(state, (state as FirefoxTab).actedAt); }
+  requestSummary(state: TabState, since: number, until?: number) { return requestSummary(state, since, until); }
+
+  private body(tabId: number, request: NetRecord, data: 'request' | 'response') {
+    return this.broker.request<ResponseBody>('page.body', { tabId, requestId: request.id, data }, 70_000);
+  }
+
+  responseBody(tabId: number, request: NetRecord) { return this.body(tabId, request, 'response'); }
+  async requestBody(tabId: number, request: NetRecord) {
+    const { body, base64Encoded } = await this.body(tabId, request, 'request');
+    return { postData: body, base64Encoded };
+  }
+
+  /** One change after the other. A change that Firefox does not take is not kept. */
+  changeSettings(state: TabState, change: () => Partial<Pick<TabState, 'emulation' | 'rules'>>): Promise<void> {
+    const tab = state as FirefoxTab;
+    const done = (tab.changing ?? Promise.resolve()).then(async () => {
+      const next = { emulation: state.emulation, rules: state.rules, ...change() };
+      // Firefox has no way to emulate these. A device preset asks for them among other things.
+      const { touch, mobile, ...emulation } = next.emulation ?? {};
+      const unavailable = Object.entries({ touch, mobile }).flatMap(([name, asked]) => asked ? [name] : []);
+      next.emulation = next.emulation && emulation;
+      await this.broker.request('page.settings',
+        { tabId: state.tabId, emulation: next.emulation ?? null, rules: next.rules }, 70_000);
+      Object.assign(state, next);
+      state.notInForce = undefined;
+      state.emulationUnavailable = unavailable.length ? unavailable : undefined;
+    });
+    tab.changing = done.catch(() => undefined);
+    return done;
+  }
 
   frames = unsupported;
   evaluateForTool = unsupported;
@@ -513,8 +635,5 @@ export class FirefoxDriver implements BrowserDriver {
   capabilities = unsupported;
   pageEnvironment = unsupported;
   onRequestFinished = unsupported;
-  responseBody = unsupported;
-  requestBody = unsupported;
-  changeSettings = unsupported;
   mask<T>(value: T) { return maskCredentials(value) as T; }
 }

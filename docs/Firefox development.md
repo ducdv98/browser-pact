@@ -4,6 +4,8 @@ The Firefox development build runs on Linux with Firefox 162 or later. An Agent 
 
 The MCP server selects Firefox when the state folder's `settings.json` contains `"browser": "firefox"`. The first supported tool starts the Session holder and the browser-pact profile. Set `BROWSER_PACT_FIREFOX` or `firefoxPath` in `settings.json` to choose the executable. The environment variable takes precedence. A matching native host must be registered for the Firefox extension. The development build is in `dist/extension-firefox`.
 
+It can list and read a tab's requests and console messages, mock and block requests, and emulate a part of what Chrome emulates.
+
 Other tools, navigation snapshots, captures, the side panel, the Overview's actions and Saved Space recovery are unavailable in this build. A tab whose context Firefox cannot identify fails with a tool error. Local files and protected browser pages are unavailable to navigation. A hostile process running as the same user can access the Session holder's secret through Firefox's environment. See the [Session holder decision](adr/0003-firefox-session-holder.md) and the [tab command decision](adr/0004-firefox-tab-commands.md).
 
 ## Control
@@ -68,10 +70,16 @@ Where it differs from Chrome:
 - A line break in typed text is `Shift+Enter`. In a single-line `input` it is left out.
 - Text with a tab character is refused. Press `Tab` with `browser_press` to move the focus.
 - A JavaScript dialog is not reported and cannot be answered. In testing Firefox closed an `alert` by itself.
-- Receipts list no network requests, and nothing waits for them.
+- Receipts list network requests and wait for them as in Chrome, from the Agent's first command on the tab.
 - Text and keys with a private use character (U+E000 to U+F8FF) are refused, because Firefox takes these for special keys.
 - The tools' own scripts run with the page's origin. A timer or a request that one has started can still run after Take over or Stop.
 - `browser_drag`, captures and recordings are unavailable.
+
+## Network, console, interception and emulation
+
+`browser_network`, `browser_console`, `browser_intercept` and `browser_emulate` work on tabs of the Agent's Space, with credentials masked as in Chrome. Take over, Stop, hand-off and release lift interception and emulation and end the collecting; Give back and resume put the rules and the emulation back. Nothing of the Person's time is collected, and only what happens after the Agent's first command on a tab, or its first after control returns, is listed. If the rules or emulation cannot be put back, the tools that act on the page fail until they can. A lost Broker lifts them too. If the Session holder is lost, they cannot be lifted: paused requests and emulation last until Firefox restarts, and a tab that had interception rules can load nothing more. The Dock says to restart Firefox.
+
+Firefox cannot emulate touch or a mobile viewport. The [Technical specification](Technical%20specification.md#network-console-interception-and-emulation-in-firefox) lists what emulation does and the other limits.
 
 ## Run the Firefox suite
 

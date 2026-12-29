@@ -187,6 +187,7 @@ The client times out a request after 60 s by default (per-call override), failin
 | `tab-closed` | `tabId`, `spaceId`, `code?`, `reason?` | A tab is gone |
 | `tab-removed` | `tabId`, `spaceId`, `reason` | A tab left its Space |
 | `navigation` | `tabId`, `phase` (`start`, `commit`, `done`, `same-document`, `popup`), `url` | Firefox only: what the top document of a managed tab does |
+| `firefox-page` | `tabId`, `method` (`request`, `response`, `done`, `console`, `lifted`), `params` | Firefox only: a request or console message of a tab that the Agent drives; `lifted` when nothing more of the tab is collected |
 | `debugger-detached` | `tabId`, `reason` | CDP session ended |
 | `debugger-attached` | `tabId` | A fresh CDP session: the engine must rebuild domain state |
 | `extension` | `connected` | Extension link up or down |
@@ -220,6 +221,9 @@ The client times out a request after 60 s by default (per-call override), failin
 | `cdp` | `tabId`, `method`, `params`, `sessionId?`, `frameId?` (only for `Runtime.evaluate`; the answer has `frameSession`, the session that the frame is in, or null for the page’s own), `deadlineMs?` | every CDP command (`deadlineMs` clamped to 1–300 s) |
 | `input.batch` | `tabId`, `steps[]`, `label?`, `deadlineMs?`, `documents?` (up to 3 of `{frameId, loaderId, sessionId?}`: where the input may go), `typing?` (the action whose noted focus counts) | every input action |
 | `page.script` | `tabId`, `frameId?`, `script` | Firefox only: a tool's script in one frame |
+| `page.watch` | `tabId` | Firefox only: collect the tab's requests and console messages for its Owner |
+| `page.settings` | `tabId`, `emulation` (object or null), `rules[]` | Firefox only: the whole of the emulation and interception that the tab should have |
+| `page.body` | `tabId`, `requestId`, `data` (`request`, `response`) | Firefox only: the body of one of the tab's requests |
 | `screenshot` | `tabId`, capture options | `browser_screenshot`, reports |
 | `record.state` | `tabId`, `mode` (`live`, `clean`, null), `startedAt?` | recordings: hide effects, REC marks |
 | `panel.report` | `tabId`, `report?`, `recording?` | push report and recording data to the side panel |
@@ -247,6 +251,8 @@ The extension connects with `chrome.runtime.connectNative("dev.browser_pact.brok
 | broker → ext | `{t:"prepare", id}` / ext `{t:"prepared", id, ok, reason?}` | Get ready for an update reload |
 | broker → ext | `{t:"unreserve"}` | The update switch ended |
 | broker → ext | `{t:"reload", reason}` / ext `{t:"reloadDeclined", reason}` | Reload the extension onto the new release |
+| ext → broker | `{t:"firefox.watch", context, tabId, agentKey}` | Firefox only: the Agent drives this tab; collect its requests and console messages |
+| ext → broker | `{t:"firefox.lift", context}` | Firefox only: the Agent does not drive the tab any more; stop, and lift its interception and emulation |
 | broker → ext | `{t:"firefox.lost"}` | Firefox only: the Broker cannot reach the Session holder. Sent when that happens, and after `ready` from a Broker that could not reach it |
 
 **One broker per machine user.** If the socket already exists and answers, a newly started broker logs that another browser owns it, keeps its native port open (so the extension can show why) and serves nothing. A stale socket file is removed. The socket is `chmod 0600` after listening; its folder is `0700`. On stdin end, SIGTERM or SIGINT the broker tells clients the extension is gone, releases the focus guard (at most 800 ms), closes and deletes the socket.
@@ -971,6 +977,34 @@ The extension approves each navigation step before the Broker may forward it. Fi
 
 Input and the scripts of the tools are approved the same way. The Broker performs one `input.performActions` command for one approved step, and runs a script in the `browser-pact` sandbox of one frame. The extension drives the Shield for each step: it arms every document on the way to the target, leaves a hole in the top document's blocker at the Agent's pointer, installs a permit for exactly the events of the step, sends the step, and judges what the permit saw. A step for a frame of another origin goes to that frame's context with the frame's own coordinates. See the [tab command decision](adr/0004-firefox-tab-commands.md) and the [development build guide](Firefox%20development.md).
 
+#### Network, console, interception and emulation in Firefox
+
+`browser_network`, `browser_console`, `browser_intercept` and `browser_emulate` use BiDi state that is bound to one tab's context: an event subscription, a data collector (2 MB for one body), an intercept and overrides. The extension decides for which tab it exists. When a request of the Agent first uses the context of a tab, it sends `firefox.watch`; `page.watch` (for the two reading tools) and `page.settings` do the same. As soon as the Space is not under the Agent's control (Take over, Stop, hand-off, release, a lost Agent) or the tab leaves it, the extension sends `firefox.lift`. Pause lifts nothing. A blank tab is prepared through the private setup page and left on `about:blank`, so rules set on it hold for its first page.
+
+The Broker keeps the rules, and answers every request that Firefox pauses at once: `network.continueRequest`, `network.failRequest` for a blocking rule, or `network.provideResponse` for a mocking one. A rule that cannot be carried out fails the request. Events of a context that no Agent watches are dropped. Events pass from the holder to the Broker and to the Owner's MCP server, not through the extension. A request's or response's body is read only for an approved `page.body` step, of a request that the watched tab made. Only what happens during the current watch reaches the Agent: a console message or request from before it (before the Agent's first command on the tab, during the Person's time, or before the Broker started) is dropped, also when Firefox sends an old message again to a new subscription. So what a page logs between Give back and the Agent's next command on the tab is not listed, unless rules or emulation are put back first. A subscription that Firefox refuses fails the call that would add rules, so no request is paused that nobody hears of. While an intercept cannot be removed, its events stay subscribed and what it pauses is let go. If rules or emulation cannot be put back after the Person had control, the tools that act on the page try again and fail until it works, and `browser_intercept` `list` says `notInForce`. A page written into a blank tab is not navigated away to set rules or emulation on it. Credentials are masked by the same code as in Chrome.
+
+The holder remembers what a Broker changed (intercepts and the requests they paused, subscriptions, collectors, overrides) and undoes it when that Broker's connection ends or another takes its place, since Firefox keeps all of it otherwise. If the holder itself is lost, nothing can undo it, and the tabs are left as they are, with what the Person has typed in them: paused requests and emulation last until Firefox restarts, and a tab that had interception rules gets no answer to any further request. The Dock tells the Person to restart Firefox.
+
+Emulation in Firefox:
+
+| `browser_emulate` option | In Firefox |
+| --- | --- |
+| `width` with `height`, `deviceScaleFactor` | Emulated. Scrollbars are not hidden, and `screen` keeps the real size |
+| `userAgent`, `colorScheme`, `offline` | Emulated |
+| `touch: true` | Not available: `UNSUPPORTED`, nothing is changed |
+| `mobile: true` (mobile viewport, `<meta name=viewport>`, overlay scrollbars) | Not available: `UNSUPPORTED`, nothing is changed |
+| `device` | Size, scale factor and user agent are applied. The reply lists `"unavailable": ["touch"]` for the presets that have touch |
+
+Other limits:
+
+- A tab is collected from the Agent's first command on it, so the first requests of a popup or of a tab that the Person opened can be missing. Console messages that Firefox still holds for the page from before that command are listed.
+- Requests and messages of workers, service workers among them, are neither listed nor intercepted.
+- A request's `postData` appears once the request has ended, and only up to 64 KiB.
+- A request type comes from Firefox's destination and initiator, so it can differ from Chrome's, and a blocked or failed request shows Firefox's error name.
+- A console message's text is Firefox's own: an object appears as `Object(1)` or similar.
+- A request that is running when the Space is lifted stays `pending` in the list.
+- Firefox is slower while a tab's requests are collected. On a test page that sends a request for every input event, typing 400 characters took about 27 s, against 20 s without collecting.
+
 ### CDP policy (checked in the extension, in this order)
 
 1. Method name matches `^[A-Z][A-Za-z]{1,40}\.[a-z][A-Za-z]{1,60}$`; params is an object; `sessionId` is not inside params → else `BAD_REQUEST`.
@@ -1295,7 +1329,7 @@ One file per module, pure where possible. `tests/areas.ts` names the test files 
 - **Control transitions:** Every cell of the transition table.
 - **Executor:** Order, pause wait and timeout, deadlines that stand still during a pause, cancel, exclusive.
 - **Broker:** Auth, protocol, agentKey rules, size limits, events routing; runs the real broker against a fake extension over stdio.
-- **Firefox Session holder:** Launch, session exclusivity, startup errors, concurrent MCP starts, Broker authentication and reconnect, command forwarding, reading a page only with approval and Firefox exit.
+- **Firefox Session holder:** Launch, session exclusivity, startup errors, concurrent MCP starts, Broker authentication and reconnect, command forwarding, reading a page only with approval, what an Agent sees of a tab's requests and console, undoing what a lost Broker changed and Firefox exit.
 - **Broker client:** Connection to the broker, matching replies, reconnect.
 - **Browser driver:** Chrome protocol commands and events stay in the Chrome driver and Chrome-only tools.
 - **Extension builds:** Both manifests and their bundles, browser-specific API behavior, sender validation, and checkpoint storage access.

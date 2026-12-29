@@ -1,4 +1,5 @@
 import { isLocalUrl } from './local-url.ts';
+import type { Emulation, InterceptRule } from './page-settings.ts';
 import type { ProtocolError } from './protocol.ts';
 import type { MatchInfo, TargetSpec } from './target.ts';
 
@@ -9,6 +10,9 @@ export type FirefoxStep =
   | { kind: 'page'; context: string; selector?: string }
   | { kind: 'snapshot'; context: string; root?: TargetSpec }
   | { kind: 'frames'; context: string }
+  /** The whole of the emulation and interception that the tab should have. */
+  | { kind: 'settings'; context: string; emulation: Emulation | null; rules: InterceptRule[] }
+  | { kind: 'body'; context: string; request: string; data: 'request' | 'response' }
   | { kind: 'script'; context: string; frame?: string; script: PageScript }
   /** `frame`: a frame of another origin, which takes no input sent to the tab. The points are then its own. */
   | { kind: 'input'; context: string; frame?: string; input: FirefoxInput; documents?: { frameId: string; loaderId: string }[] };
@@ -39,6 +43,9 @@ export const FIREFOX_STEPS: Partial<Record<string, readonly FirefoxStep['kind'][
   'tabs.frames': ['context', 'frames'],
   'page.script': ['context', 'script'],
   'input.batch': ['context', 'input'],
+  'page.watch': ['context'],
+  'page.settings': ['context', 'navigate', 'settings'],
+  'page.body': ['context', 'body'],
 };
 
 /** A node as the walker writes it. */

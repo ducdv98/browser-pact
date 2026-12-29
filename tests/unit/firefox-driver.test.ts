@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { CONSOLE_LIMIT, NETWORK_LIMIT } from '../../mcp/chrome/driver.ts';
+import type { BrokerClient } from '../../mcp/broker-client.ts';
+import { FirefoxDriver } from '../../mcp/firefox/driver.ts';
+import { ProtocolFailure } from '../../shared/protocol-error.ts';
+
+function fixture() {
+  const events = new EventEmitter();
+  const broker = {
+    refuse: false,
+    on: events.on.bind(events),
+    off: events.off.bind(events),
+    async request(op: string) {
+      if (op === 'page.settings' && broker.refuse) throw new ProtocolFailure({ code: 'INTERNAL', message: 'Firefox said no.' });
+      return {};
+    },
+    inCall: <T>(_: unknown, run: () => T) => run(),
+  };
+  const driver = new FirefoxDriver(broker as unknown as BrokerClient);
+  const control = (value: string) => events.emit('event', { type: 'control', space: { control: value, tabs: [{ tabId: 1 }] } });
+  const page = (method: string, params: object) => events.emit('event', { type: 'firefox-page', tabId: 1, method, params });
+  return { broker, driver, control, page };
+}
+
+test('as many requests and console messages are kept for a tab as in Chrome', () => {
+  const { driver, page } = fixture();
+  for (let id = 0; id <= Math.max(NETWORK_LIMIT, CONSOLE_LIMIT); id += 1) {
+    page('request', { id: String(id), method: 'GET', url: 'https://page.test/', type: 'Fetch', headers: {} });
+    page('console', { kind: 'console', level: 'log', text: 'x' });
+  }
+  assert.equal(driver.tab(1).net.size, NETWORK_LIMIT);
+  assert.equal(driver.tab(1).console.length, CONSOLE_LIMIT);
+});
+
+test('rules that could not be put back are said not to be in force, and nothing acts on the page until they are', async () => {
+  const { broker, driver, control } = fixture();
+  const state = driver.tab(1);
+  await driver.changeSettings(state, () => ({ rules: [{ id: 'rule-1', urlPattern: '*', block: true }] }));
+  control('AGENT_CONTROL');
+  control('USER_CONTROL');
+  broker.refuse = true;
+  control('AGENT_CONTROL');
+  await delay(10);
+  assert.match(state.notInForce ?? '', /Firefox said no/);
+  let ran = 0;
+  for (const name of ['browser_click', 'browser_navigate']) {
+    await assert.rejects(driver.onPage(name, 1, async () => { ran += 1; }), /not in force.*Firefox said no/);
+  }
+  assert.equal(ran, 0);
+  broker.refuse = false;
+  await driver.onPage('browser_click', 1, async () => { ran += 1; });
+  assert.equal(ran, 1);
+  assert.equal(state.notInForce, undefined);
+});

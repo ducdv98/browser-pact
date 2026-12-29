@@ -5,7 +5,6 @@ import { maskCredentials } from '../../shared/credential-mask.ts';
 import type { BrokerClient } from '../broker-client.ts';
 import { actionability, checkMatches, declaration, elementState, expression, fieldDeps, findElements } from '../page-scripts.ts';
 import type { Actionable, MatchInfo, TargetSpec } from '../page-scripts.ts';
-import { summarizeRequests } from '../receipt.ts';
 import { buildDragPaths } from '../../shared/drag-paths.ts';
 import type { Point } from '../../shared/drag-paths.ts';
 import { ambiguousTarget, coveredTarget, fromTargetError, notFoundTarget, parseTarget, removedTarget, staleRef } from '../selector-errors.ts';
@@ -21,14 +20,13 @@ import type {
   Screenshot, ScreenshotOptions, TabState as BrowserTabState, TypeOptions,
 } from '../browser-driver.ts';
 import { emulationCommands } from './emulation.ts';
+import { inFlight, lastActivity, requestedSince, requestSummary, CONSOLE_LIMIT, NETWORK_LIMIT } from '../request-log.ts';
 import { clickSteps, moveStep, pressSteps, typingSteps, wheelStep } from '../../shared/input-steps.ts';
 import { agentTime, followPause, goOn, PAGE_TOOLS, resumed, runOnPage, sendInput, watchControl } from '../control-watch.ts';
 import type { SendOptions } from '../control-watch.ts';
 
-export const NETWORK_LIMIT = 400;
-export const CONSOLE_LIMIT = 400;
+export { CONSOLE_LIMIT, NETWORK_LIMIT };
 export const EVENT_LIMIT = 1500;
-const IN_FLIGHT_GRACE_MS = 150;
 const SEARCHED_FRAMES = 50;
 /** How Chrome says that the document a command was meant for is not there any more. */
 export const CONTEXT_GONE = /cannot find context|could not find object|no frame (?:for|with) given id|navigated or closed|context was destroyed|promise was collected|same javascript world/i;
@@ -1144,18 +1142,7 @@ export class ChromeDriver implements BrowserDriver {
     await sleep(ms);
   }
 
-  /** Requests that have started and not finished, counted finished 150 ms after their response. */
-  inFlight(state: TabState): number {
-    const now = performance.now();
-    let count = 0;
-    for (const record of state.net.values()) {
-      if (record.finishedAt !== undefined || record.failure !== undefined) continue;
-      if (record.respondedAt !== undefined && now - record.respondedAt >= IN_FLIGHT_GRACE_MS) continue;
-      if (/^(data|blob):/.test(record.url) || record.type === 'WebSocket' || record.type === 'EventSource') continue;
-      count += 1;
-    }
-    return count;
-  }
+  inFlight(state: TabState): number { return inFlight(state); }
 
   /** Resolves with the next browser event, or after `ms`. */
   private nextEvent(ms: number) {
@@ -1176,20 +1163,11 @@ export class ChromeDriver implements BrowserDriver {
     return this.until(limitMs, () => this.inFlight(state) === 0);
   }
 
-  requestedSince(state: TabState, since: number) {
-    return [...state.net.values()].some((record) => record.startedAt >= since);
-  }
+  requestedSince(state: TabState, since: number) { return requestedSince(state, since); }
 
-  /** When a tool last acted on the page, or its last request started, answered or ended. */
-  lastActivity(state: TabState): number {
-    let last = state.actedAt;
-    for (const { startedAt, respondedAt = 0, finishedAt = 0 } of state.net.values()) last = Math.max(last, startedAt, respondedAt, finishedAt);
-    return last;
-  }
+  lastActivity(state: TabState): number { return lastActivity(state, state.actedAt); }
 
-  requestSummary(state: TabState, since: number, until = Infinity) {
-    return summarizeRequests([...state.net.values()].filter((record) => record.startedAt < until), { startedAt: since });
-  }
+  requestSummary(state: TabState, since: number, until?: number) { return requestSummary(state, since, until); }
 
   state(tabId: number) { return this.tab(tabId); }
 

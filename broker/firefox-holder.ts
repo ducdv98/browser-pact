@@ -6,7 +6,9 @@ import { readClientLines } from './client-io.ts';
 import { parseMessage } from './native-io.ts';
 
 /** `lost` is called once, when the holder cannot be reached or a session with it ends. */
-export function connectFirefoxHolder(home: string, secret: string, lost: () => void = () => {}) {
+export function connectFirefoxHolder(
+  home: string, secret: string, lost: () => void = () => {}, event: (method: string, params: unknown) => void = () => {},
+) {
   const socket = createConnection(join(home, 'run', HOLDER_SOCKET));
   const welcome = Promise.withResolvers<void>();
   const pending = new Map<number, ReturnType<typeof Promise.withResolvers<unknown>>>();
@@ -31,6 +33,8 @@ export function connectFirefoxHolder(home: string, secret: string, lost: () => v
       connected = true;
       clearTimeout(handshake);
       welcome.resolve();
+    } else if (connected && message?.t === 'event' && typeof message.method === 'string') {
+      event(message.method, message.params);
     } else if (connected && message?.t === 'result' && typeof message.id === 'number') {
       const reply = pending.get(message.id);
       if (message.ok === true) reply?.resolve(message.result);

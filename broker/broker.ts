@@ -16,6 +16,7 @@ import { parentBrowser } from './browser.ts';
 import { MAX_LINE_BYTES, readClientLines, sendClient } from './client-io.ts';
 import { connectFirefoxHolder } from './firefox-holder.ts';
 import { executeFirefoxStep } from './firefox-commands.ts';
+import { createFirefoxObserver } from './firefox-observe.ts';
 import { createFocusGuard, runCommand } from './focus-guard.ts';
 import type { FocusGuard } from './focus-guard.ts';
 import { jsonObject, parseMessage, readNative, sendNative } from './native-io.ts';
@@ -54,6 +55,9 @@ const operations = {
   'tabs.snapshot': true,
   'tabs.frames': true,
   'page.script': true,
+  'page.watch': true,
+  'page.settings': true,
+  'page.body': true,
   'downloads.list': true,
   cdp: true,
   'input.batch': true,
@@ -156,6 +160,17 @@ export async function startBroker(options: BrokerOptions = {}) {
   let firefoxHolder: ReturnType<typeof connectFirefoxHolder> | undefined;
   /** The Session holder went away while this Broker ran. Only a Firefox restart brings it back. */
   let firefoxLost = false;
+  /** What an Agent sees and changes of its tabs beside the steps that the extension approves one by one. */
+  const observer = createFirefoxObserver({
+    command: async <Result>(method: string, params: object) => {
+      if (!firefoxHolder) throw firefoxUnavailable('This Broker has no Firefox session.');
+      return firefoxHolder.command<Result>(method, params);
+    },
+    deliver(agentKey, event) {
+      const agent = agents.get(agentKey);
+      if (agent) sendClient(agent.socket, { t: 'evt', event });
+    },
+  });
   const broker = {
     close: stop,
     // Only broker code can issue a command. Agent approvals use the scoped step handler below.
@@ -278,13 +293,16 @@ export async function startBroker(options: BrokerOptions = {}) {
     request.forwarding = true;
     try {
       const holder = firefoxHolder;
-      const result = await executeFirefoxStep(
-        (method, params) => holder.command(method, params,
-          () => !shutdown.signal.aborted && !request.agent.socket.destroyed && pending.get(requestId) === request),
-        step,
-        (method, params) => holder.command(method, params),
-      );
-      const read = step.kind === 'snapshot' || step.kind === 'frames' || step.kind === 'script';
+      const live = () => !shutdown.signal.aborted && !request.agent.socket.destroyed && pending.get(requestId) === request;
+      if ('context' in step) await observer.ready(step.context);
+      const result = step.kind === 'settings' ? await observer.settings(step.context, step)
+        : step.kind === 'body' ? await observer.body(step.context, step.request, step.data)
+          : await executeFirefoxStep(
+            (method, params) => holder.command(method, params, live),
+            step,
+            (method, params) => holder.command(method, params),
+          );
+      const read = step.kind === 'snapshot' || step.kind === 'frames' || step.kind === 'script' || step.kind === 'body';
       // A page's content does not fit a native message to the extension, and the extension does not need it.
       if (read) request.firefoxRead = result;
       if (pending.get(requestId) === request &&
@@ -316,6 +334,8 @@ export async function startBroker(options: BrokerOptions = {}) {
         display: process.platform !== 'linux' ? 'other'
           : process.env.XDG_SESSION_TYPE === 'x11' ? 'x11' : process.env.XDG_SESSION_TYPE === 'wayland' ? 'wayland' : 'other',
       });
+      // An extension that starts anew knows of no tab that it had watched.
+      observer.liftAll();
       for (const agent of agents.values()) announceAgent(agent, true);
       if (firefoxLost) sendNativeMessage({ t: 'firefox.lost' });
       if (!extensionReady) {
@@ -336,6 +356,13 @@ export async function startBroker(options: BrokerOptions = {}) {
         .then((ok) => sendNativeMessage({ t: 'quietDone', id, ok }), () => sendNativeMessage({ t: 'quietDone', id, ok: false }));
     } else if (message.t === 'quietRelease' && typeof message.id === 'number') {
       void focusGuard?.release(message.id);
+    } else if (message.t === 'firefox.watch' && typeof message.context === 'string' && typeof message.tabId === 'number' &&
+        typeof message.agentKey === 'string') {
+      if (firefoxHolder && agents.has(message.agentKey)) {
+        observer.watch({ context: message.context, tabId: message.tabId, agentKey: message.agentKey });
+      }
+    } else if (message.t === 'firefox.lift' && typeof message.context === 'string') {
+      observer.lift(message.context);
     } else if (message.t === 'firefox.step' && typeof message.requestId === 'number' && typeof message.id === 'number') {
       void forwardFirefox(message as FirefoxApproval);
     } else if (message.t === 'res' && typeof message.id === 'number' &&
@@ -375,6 +402,7 @@ export async function startBroker(options: BrokerOptions = {}) {
       sockets.delete(socket);
       if (!agent) return;
       agents.delete(agent.agentKey);
+      observer.liftAgent(agent.agentKey);
       for (const id of agent.pending) pending.delete(id);
       if (extensionReady) announceAgent(agent, false);
     });
@@ -443,7 +471,7 @@ export async function startBroker(options: BrokerOptions = {}) {
     if (shutdown.signal.aborted) return;
     firefoxLost = true;
     if (extensionReady) sendNativeMessage({ t: 'firefox.lost' });
-  });
+  }, (method, params) => observer.event(method, params));
   unsubscribe = native.subscribe(receiveNative, () => fail(new Error('Invalid native message frame.')));
   if (updater) {
     const detach = updater.attach({

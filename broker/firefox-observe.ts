@@ -1,0 +1,290 @@
+import { matchRule } from '../mcp/emulation-settings.ts';
+import type { Emulation, InterceptRule } from '../mcp/emulation-settings.ts';
+import { ProtocolFailure } from '../shared/protocol-error.ts';
+import type { FirefoxPageEvent, JsonObject } from '../shared/protocol.ts';
+
+type Command = <Result = unknown>(method: string, params: object) => Promise<Result>;
+type Settings = { emulation: Emulation | null; rules: InterceptRule[] };
+type Context = { context: string; children?: Context[] | null };
+type Header = { name: string; value: { type: string; value: string } };
+
+const EVENTS = ['network.beforeRequestSent', 'network.responseStarted', 'network.responseCompleted', 'network.fetchError',
+  'log.entryAdded', 'browsingContext.contextCreated'];
+/** The most that Firefox keeps of one body, and the most of a request's body that goes to the Agent unasked. */
+const BODY_BYTES = 2_000_000;
+const POST_DATA_BYTES = 65_536;
+const TEXT_LENGTH = 100_000;
+const REMEMBERED_REQUESTS = 2_000;
+
+interface Watch {
+  context: string;
+  tabId: number;
+  agentKey: string;
+  /** The tab's own context and those of its frames. */
+  frames: Set<string>;
+  requests: Set<string>;
+  rules: InterceptRule[];
+  /** The rules from before a change that Firefox has not taken yet. They still answer, and first. */
+  replaced: InterceptRule[];
+  emulation: Emulation | null;
+  emulated: boolean;
+  lifted: boolean;
+  /** When this watch began. Nothing from before it reaches the Agent. */
+  since: number;
+  intercept?: string;
+  subscription?: string;
+  collector?: string;
+  /** Keeps what is delivered in the order it happened. */
+  outbox: Promise<unknown>;
+}
+
+const headers = (list: Header[] = []) => {
+  const result: Record<string, string> = {};
+  for (const { name, value } of list) {
+    const text = value.type === 'base64' ? Buffer.from(value.value, 'base64').toString('latin1') : value.value;
+    result[name] = name in result ? `${result[name]}\n${text}` : text;
+  }
+  return result;
+};
+
+/** Firefox names requests by their destination, and script requests by what started them. */
+function resourceType(destination: string, initiator: string | null, navigation: boolean) {
+  if (navigation || /^(?:document|i?frame)$/.test(destination)) return 'Document';
+  if (destination === 'style') return 'Stylesheet';
+  if (destination === 'script' || destination.endsWith('worker')) return 'Script';
+  if (destination === 'image') return 'Image';
+  if (destination === 'font') return 'Font';
+  if (destination === 'audio' || destination === 'video') return 'Media';
+  if (destination === 'manifest') return 'Manifest';
+  if (initiator === 'fetch') return 'Fetch';
+  if (initiator === 'xmlhttprequest') return 'XHR';
+  if (initiator === 'beacon') return 'Ping';
+  return 'Other';
+}
+
+function emulationCommands(context: string, emulation: Emulation | null): [string, object][] {
+  const { width, height, deviceScaleFactor, userAgent, colorScheme, offline } = emulation ?? {};
+  const contexts = [context];
+  return [
+    ['browsingContext.setViewport', {
+      context, viewport: width !== undefined && height !== undefined ? { width, height } : null,
+      devicePixelRatio: deviceScaleFactor ?? null,
+    }],
+    ['emulation.setUserAgentOverride', { contexts, userAgent: userAgent || null }],
+    ['emulation.setMediaFeaturesOverride', { contexts, features: colorScheme ? { 'prefers-color-scheme': colorScheme } : null }],
+    ['emulation.setNetworkConditions', { contexts, networkConditions: offline ? { type: 'offline' } : null }],
+  ];
+}
+
+/**
+ * The network, console, interception and emulation of the tabs that the extension says an Agent may work on. Nothing
+ * of another tab reaches an Agent, and every request that Firefox pauses is answered or let go at once.
+ */
+export function createFirefoxObserver({ command, deliver }: {
+  command: Command;
+  deliver(agentKey: string, event: FirefoxPageEvent): void;
+}) {
+  const watches = new Map<string, Watch>();
+  /** What Firefox changes for one context, one change after the other, also over a lift and a new watch. */
+  const turns = new Map<string, Promise<unknown>>();
+
+  function inTurn<T>(context: string, work: () => Promise<T>): Promise<T> {
+    const done = (turns.get(context) ?? Promise.resolve()).then(work);
+    turns.set(context, done.catch(() => undefined));
+    return done;
+  }
+
+  const send = (watch: Watch, method: FirefoxPageEvent['method'], params: () => JsonObject | Promise<JsonObject>) => {
+    watch.outbox = watch.outbox.then(async () => {
+      const value = await params();
+      if (!watch.lifted) deliver(watch.agentKey, { type: 'firefox-page', tabId: watch.tabId, method, params: value });
+    }).catch(() => undefined);
+  };
+
+  const frameWatch = (context: unknown) => typeof context === 'string'
+    ? watches.get(context) ?? [...watches.values()].find((watch) => watch.frames.has(context)) : undefined;
+
+  /** Has Firefox report a tab's events and keep its bodies. Does what is still missing of that. */
+  async function collect(entry: Watch) {
+    const contexts = [entry.context];
+    entry.subscription ??= (await command<{ subscription: string }>('session.subscribe', { events: EVENTS, contexts })).subscription;
+    if (entry.collector) return;
+    ({ collector: entry.collector } = await command<{ collector: string }>('network.addDataCollector',
+      { dataTypes: ['request', 'response'], maxEncodedDataSize: BODY_BYTES, contexts }));
+    const add = (nodes: Context[]) => nodes.forEach((node) => { entry.frames.add(node.context); add(node.children ?? []); });
+    add((await command<{ contexts: Context[] }>('browsingContext.getTree', { root: entry.context })).contexts);
+  }
+
+  function watch({ context, tabId, agentKey }: { context: string; tabId: number; agentKey: string }) {
+    const current = watches.get(context);
+    if (current?.agentKey === agentKey) {
+      void inTurn(context, () => collect(current)).catch(() => undefined);
+      return;
+    }
+    if (current) lift(context);
+    const entry: Watch = {
+      context, tabId, agentKey, frames: new Set([context]), requests: new Set(), rules: [], replaced: [],
+      emulation: null, emulated: false, lifted: false, since: Date.now(), outbox: Promise.resolve(),
+    };
+    watches.set(context, entry);
+    void inTurn(context, () => collect(entry)).catch(() => undefined);
+  }
+
+  function lift(context: string) {
+    const entry = watches.get(context);
+    if (!entry) return;
+    send(entry, 'lifted', () => ({}));
+    watches.delete(context);
+    // Delivered before the flag, which holds back everything that comes after.
+    entry.outbox = entry.outbox.then(() => { entry.lifted = true; });
+    void inTurn(context, async () => {
+      const quietly = (method: string, params: object) => command(method, params).catch(() => undefined);
+      const remove = () => command('network.removeIntercept', { intercept: entry.intercept });
+      const removed = !entry.intercept || await remove().catch(remove).then(() => true, () => false);
+      if (entry.emulated) for (const [method, params] of emulationCommands(context, null)) await quietly(method, params);
+      // While the intercept may still pause requests, their events must still be heard, to let them go.
+      if (entry.subscription && removed) await quietly('session.unsubscribe', { subscriptions: [entry.subscription] });
+      if (entry.collector) await quietly('network.removeDataCollector', { collector: entry.collector });
+    });
+  }
+
+  function settings(context: string, next: Settings) {
+    const entry = watches.get(context);
+    const gone = () => new ProtocolFailure({ code: 'USER_IN_CONTROL', message: 'The Agent does not control this tab any more.' });
+    if (!entry) return Promise.reject(gone());
+    return inTurn(context, async () => {
+      const apply = async ({ emulation, rules }: Settings) => {
+        const run = async <T>(method: string, params: object) => {
+          if (watches.get(context) !== entry) throw gone();
+          return command<T>(method, params);
+        };
+        if (JSON.stringify(emulation) !== JSON.stringify(entry.emulation)) {
+          entry.emulated = true;
+          for (const [method, params] of emulationCommands(context, emulation)) await run(method, params);
+          entry.emulation = emulation;
+        }
+        entry.rules = rules;
+        if (rules.length && !entry.intercept) {
+          ({ intercept: entry.intercept } = await run<{ intercept: string }>('network.addIntercept',
+            { phases: ['beforeRequestSent'], contexts: [context] }));
+        } else if (!rules.length && entry.intercept) {
+          await run('network.removeIntercept', { intercept: entry.intercept });
+          entry.intercept = undefined;
+        }
+      };
+      // No request may be paused unless its event is reported.
+      await collect(entry);
+      const before = { emulation: entry.emulation, rules: entry.rules };
+      entry.replaced = before.rules;
+      try {
+        await apply(next);
+      } catch (error) {
+        // Firefox may have taken a part of it.
+        entry.emulation = next.emulation;
+        await apply(before).catch(() => undefined);
+        throw error;
+      } finally {
+        entry.replaced = [];
+      }
+    });
+  }
+
+  async function answer(entry: Watch | undefined, request: { request: string; url: string }) {
+    const id = { request: request.request };
+    let rule: InterceptRule | undefined;
+    let matched = false;
+    try {
+      rule = entry && matchRule([...entry.replaced, ...entry.rules], request.url.split('#')[0]);
+      matched = true;
+      if (!rule) await command('network.continueRequest', id);
+      else if (rule.block) await command('network.failRequest', id);
+      else {
+        const sent = { ...(rule.contentType ? { 'Content-Type': rule.contentType } : {}), ...rule.headers };
+        await command('network.provideResponse', {
+          ...id, statusCode: rule.status ?? 200,
+          headers: Object.entries(sent).map(([name, value]) => ({ name, value: { type: 'string', value } })),
+          body: { type: 'base64', value: Buffer.from(rule.body ?? '').toString('base64') },
+        });
+      }
+    } catch {
+      // A rule that cannot be read or carried out must not let the request reach its server.
+      await command(rule || !matched ? 'network.failRequest' : 'network.continueRequest', id).catch(() => undefined);
+    }
+  }
+
+  async function body(context: string, requestId: string, dataType: 'request' | 'response') {
+    const entry = watches.get(context);
+    if (!entry?.requests.has(requestId)) {
+      throw new ProtocolFailure({ code: 'BAD_REQUEST', message: 'No body of this request is kept for the tab.' });
+    }
+    const { bytes } = await command<{ bytes: { type: string; value: string } }>('network.getData',
+      { dataType, request: requestId, collector: entry.collector });
+    return { body: bytes.value, base64Encoded: bytes.type === 'base64' };
+  }
+
+  function log(entry: Watch, params: any) {
+    if (params.timestamp <= entry.since) return;
+    const thrown = params.type === 'javascript' && params.level === 'error';
+    const [top] = params.stackTrace?.callFrames ?? [];
+    send(entry, 'console', () => ({
+      kind: thrown ? 'exception' : params.type === 'console' ? 'console' : 'log',
+      level: params.type !== 'console' ? (params.level === 'warn' ? 'warning' : params.level)
+        : params.method === 'warn' ? 'warning' : params.method,
+      text: String(params.text ?? '').slice(0, TEXT_LENGTH),
+      ...(params.stackTrace ? { stack: params.stackTrace } : {}),
+      ...(thrown && top?.url ? { url: top.url } : {}),
+    }));
+  }
+
+  return {
+    watch,
+    lift,
+    liftAgent(agentKey: string) {
+      for (const entry of [...watches.values()]) if (entry.agentKey === agentKey) lift(entry.context);
+    },
+    liftAll() {
+      for (const context of [...watches.keys()]) lift(context);
+    },
+    /** Waits for what was asked of Firefox for a context. */
+    ready: (context: string) => turns.get(context) ?? Promise.resolve(),
+    settings,
+    body,
+    event(method: string, params: any) {
+      if (method === 'browsingContext.contextCreated') {
+        frameWatch(params.parent)?.frames.add(params.context);
+        return;
+      }
+      if (method === 'log.entryAdded') {
+        const entry = frameWatch(params.source?.context);
+        if (entry) log(entry, params);
+        return;
+      }
+      if (!method.startsWith('network.') || !params.request) return;
+      const entry = frameWatch(params.context)
+        ?? [...watches.values()].find(({ intercept }) => intercept && params.intercepts?.includes(intercept));
+      const { request: id, url, headers: sent, bodySize, destination, initiatorType } = params.request;
+      if (method === 'network.beforeRequestSent') {
+        if (params.isBlocked) void answer(entry, { request: id, url });
+        if (!entry) return;
+        entry.requests.add(id);
+        if (entry.requests.size > REMEMBERED_REQUESTS) entry.requests.delete(entry.requests.values().next().value!);
+        send(entry, 'request', () => ({
+          id, url, method: params.request.method, type: resourceType(destination ?? '', initiatorType, !!params.navigation),
+          headers: headers(sent), redirected: params.redirectCount > 0, hasPostData: bodySize > 0,
+        }));
+      } else if (!entry?.requests.has(id)) {
+        return;
+      } else if (method === 'network.responseStarted') {
+        const { status, statusText, mimeType } = params.response;
+        send(entry, 'response', () => ({ id, status, statusText, mimeType, headers: headers(params.response.headers) }));
+      } else {
+        const failure = method === 'network.fetchError' ? String(params.errorText || 'failed') : undefined;
+        const post = bodySize > 0 && bodySize <= POST_DATA_BYTES ? body(entry.context, id, 'request').catch(() => undefined) : undefined;
+        send(entry, 'done', async () => {
+          const data = await post;
+          return { id, ...(failure ? { failure } : {}), ...(data && !data.base64Encoded ? { postData: data.body } : {}) };
+        });
+      }
+    },
+  };
+}

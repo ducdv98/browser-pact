@@ -14,6 +14,7 @@ import { localFailure } from './local-file-guard.ts';
 import type { Agent, Space, SpaceRegistry, SpaceTab } from './spaces.ts';
 import type { InputGate } from './input-gate.ts';
 import type { FirefoxInputGate, SendInput } from './firefox-input.ts';
+import type { FirefoxObservation } from './firefox-observation.ts';
 import type { Capture } from './capture.ts';
 import { FirefoxNavigation } from './firefox-navigation.ts';
 import type { SendFirefoxStep } from './firefox-navigation.ts';
@@ -73,7 +74,8 @@ function navigationError(error: string) {
 }
 
 export class TabOperations {
-  private readonly firefox = debuggerAvailable ? undefined : new FirefoxNavigation();
+  private readonly firefox = debuggerAvailable ? undefined
+    : new FirefoxNavigation((tab, context) => this.observation?.watch(tab, context));
   private readonly registry: SpaceRegistry;
   private readonly debuggerSessions: DebuggerSessions;
 
@@ -81,9 +83,12 @@ export class TabOperations {
   private readonly capture: Capture;
 
   private readonly firefoxInput?: FirefoxInputGate;
+  private readonly observation?: FirefoxObservation;
 
-  constructor(registry: SpaceRegistry, debuggerSessions: DebuggerSessions, gate: InputGate, capture: Capture, firefoxInput?: FirefoxInputGate) {
+  constructor(registry: SpaceRegistry, debuggerSessions: DebuggerSessions, gate: InputGate, capture: Capture, firefoxInput?: FirefoxInputGate,
+    observation?: FirefoxObservation) {
     this.firefoxInput = firefoxInput;
+    this.observation = observation;
     this.gate = gate;
     this.capture = capture;
     this.registry = registry;
@@ -349,17 +354,23 @@ export class TabOperations {
     }, { deadlineMs: timeoutMs + 1_000, recoverLocal: true, queuedSignal });
   }
 
-  /** The browsing context of a tab, and steps to it for as long as the Agent may work on it. */
-  private async firefoxTarget(
-    firefox: FirefoxNavigation, agent: Agent, tab: SpaceTab, signal: AbortSignal, approve: SendFirefoxStep | undefined,
-  ) {
-    if (!approve) throw failure('EXTENSION_NOT_CONNECTED', 'Working on a Firefox page needs the Broker.');
+  /** A look at a tab, a change to it and a step to Firefox, each only for as long as the Agent may work on it. */
+  private firefoxSteps(agent: Agent, tab: SpaceTab, signal: AbortSignal, approve: SendFirefoxStep) {
     const inspect = () => this.debuggerSessions.inspect(tab);
     const mutate = <T>(run: () => T | Promise<T>) => this.registry.mutate(tab.space, agent, signal, run);
     const approved: SendFirefoxStep = async (step) => {
       await inspect();
       return mutate(() => approve(step, signal));
     };
+    return { inspect, mutate, approved };
+  }
+
+  /** The browsing context of a tab, and steps to it for as long as the Agent may work on it. */
+  private async firefoxTarget(
+    firefox: FirefoxNavigation, agent: Agent, tab: SpaceTab, signal: AbortSignal, approve: SendFirefoxStep | undefined,
+  ) {
+    if (!approve) throw failure('EXTENSION_NOT_CONNECTED', 'Working on a Firefox page needs the Broker.');
+    const { inspect, mutate, approved } = this.firefoxSteps(agent, tab, signal, approve);
     return { context: await firefox.context(tab, await inspect(), approved, mutate, signal), approved };
   }
 
@@ -386,6 +397,44 @@ export class TabOperations {
     }, { deadlineMs: 60_000, queuedSignal });
   }
 
+  /** Has the Broker collect what a Firefox tab does. A tab that shows no web page has done nothing to collect. */
+  watchPage(agent: Agent, tabId: number, queuedSignal?: AbortSignal, approve?: SendFirefoxStep) {
+    const firefox = this.firefox;
+    if (!firefox) throw failure('UNSUPPORTED', 'This operation collects page events in Firefox.');
+    return this.onTab(agent, tabId, async (tab, signal) => {
+      if (firefox.shows(await this.debuggerSessions.inspect(tab))) await this.firefoxTarget(firefox, agent, tab, signal, approve);
+      return {};
+    }, { deadlineMs: 60_000, queuedSignal });
+  }
+
+  pageSettings(agent: Agent, args: OperationArgs['page.settings'], queuedSignal?: AbortSignal, approve?: SendFirefoxStep) {
+    const firefox = this.firefox;
+    if (!firefox) throw failure('UNSUPPORTED', 'This operation changes a page in Firefox.');
+    if (!approve) throw failure('EXTENSION_NOT_CONNECTED', 'Working on a Firefox page needs the Broker.');
+    const { emulation, rules } = args;
+    if (!Array.isArray(rules) || rules.some((rule) => typeof rule?.urlPattern !== 'string') || typeof emulation !== 'object') {
+      throw failure('BAD_REQUEST', 'Invalid page settings.');
+    }
+    return this.onTab(agent, args.tabId, async (tab, signal) => {
+      const { inspect, mutate, approved } = this.firefoxSteps(agent, tab, signal, approve);
+      const context = await firefox.contextToSet(tab, await inspect(), approved, inspect, mutate, signal);
+      await approved({ kind: 'settings', context, emulation, rules }, signal);
+      return {};
+    }, { deadlineMs: 60_000, queuedSignal });
+  }
+
+  pageBody(agent: Agent, args: OperationArgs['page.body'], queuedSignal?: AbortSignal, approve?: SendFirefoxStep) {
+    const firefox = this.firefox;
+    if (!firefox) throw failure('UNSUPPORTED', 'This operation reads a request in Firefox.');
+    string(args.requestId, 'requestId');
+    if (args.data !== 'request' && args.data !== 'response') throw failure('BAD_REQUEST', 'Invalid body.');
+    return this.onTab(agent, args.tabId, async (tab, signal) => {
+      const { context, approved } = await this.firefoxTarget(firefox, agent, tab, signal, approve);
+      await approved({ kind: 'body', context, request: args.requestId, data: args.data }, signal);
+      return {};
+    }, { deadlineMs: 60_000, queuedSignal });
+  }
+
   /** Reads a tab's page or frames in Firefox. What is read goes from the Broker to the Agent. */
   read(
     agent: Agent, op: 'tabs.snapshot' | 'tabs.frames', args: OperationArgs['tabs.snapshot'], queuedSignal?: AbortSignal,
@@ -395,12 +444,7 @@ export class TabOperations {
     if (!firefox) throw failure('UNSUPPORTED', 'This operation reads pages in Firefox.');
     if (!approve) throw failure('EXTENSION_NOT_CONNECTED', 'Reading a Firefox page needs the Broker.');
     return this.onTab(agent, args.tabId, async (tab, signal) => {
-      const inspect = () => this.debuggerSessions.inspect(tab);
-      const mutate = <T>(run: () => T | Promise<T>) => this.registry.mutate(tab.space, agent, signal, run);
-      const approved: SendFirefoxStep = async (step) => {
-        await inspect();
-        return mutate(() => approve(step, signal));
-      };
+      const { inspect, mutate, approved } = this.firefoxSteps(agent, tab, signal, approve);
       return firefox.read(tab, op, args, await inspect(), approved, inspect, mutate,
         () => tab.space.queue.executor.pauses, signal);
     }, { deadlineMs: 60_000, queuedSignal });
@@ -419,12 +463,7 @@ export class TabOperations {
       followPause();
       space.controlChanges.addEventListener('change', followPause);
       const signal = AbortSignal.any([deadline.signal, commandSignal]);
-      const inspect = () => this.debuggerSessions.inspect(tab);
-      const mutate = <T>(run: () => T | Promise<T>) => this.registry.mutate(space, agent, signal, run);
-      const approved: SendFirefoxStep = async (step) => {
-        await inspect();
-        return mutate(() => approve(step, signal));
-      };
+      const { inspect, mutate, approved } = this.firefoxSteps(agent, tab, signal, approve);
       const observe = (wait: 'commit' | 'load') => topNavigation(tab, signal, wait,
         (error) => /NS_BINDING_ABORTED|\b2152398850\b/.test(error)
           ? undefined : failure('INTERNAL', `Firefox could not navigate the tab: ${error}.`));

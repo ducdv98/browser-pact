@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { dockView } from '../../extension/src/dock.ts';
 import { SpaceRegistry } from '../../extension/src/background/spaces.ts';
 import type { Agent } from '../../extension/src/background/spaces.ts';
 import { initialControl } from '../../shared/control.ts';
@@ -40,6 +41,30 @@ test('after the Session holder is lost no Space can go back to an Agent, and eve
   await assert.rejects(registry.claim(2, agent), /restart Firefox/);
   await assert.rejects(registry.assign(2, agent.agentKey), /restart Firefox/);
   assert.equal(free.summary.control, 'USER_CONTROL');
+});
+
+test('the Dock of a Space tells the Person to restart Firefox once the Session holder is lost', (t) => {
+  const idle = { addListener: () => {} };
+  Object.defineProperty(globalThis, 'chrome', {
+    configurable: true,
+    value: {
+      windows: { onRemoved: idle },
+      tabs: { onCreated: idle, onAttached: idle, onDetached: idle, onRemoved: idle, onUpdated: idle, onActivated: idle },
+      webNavigation: { onCreatedNavigationTarget: idle },
+    },
+  });
+  t.after(() => Reflect.deleteProperty(globalThis, 'chrome'));
+  const summary: SpaceSummary = {
+    ...initialControl(null), spaceId: 1, windowId: 2, groupId: null, name: 'Space', createdBy: 'agent', createdAt: 0,
+    ownerName: null, statusText: '', error: null, tabs: [], isolation: 'shared-profile',
+  };
+  const registry = new SpaceRegistry({ send: () => {}, detach: async () => {}, changed: () => {}, overlayChanged: () => {} });
+  const space = registry.register(summary, 2);
+
+  registry.browserLost();
+  const shown = dockView(space.summary);
+  assert.equal(shown.line2, 'browser-pact lost its connection to Firefox. Close and restart Firefox.');
+  assert.equal(shown.canTuck, false);
 });
 
 test('a Broker that cannot reach the Session holder tells the extension that Firefox is lost', linux, async (t) => {

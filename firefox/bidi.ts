@@ -1,6 +1,6 @@
 import { jsonObject } from '../broker/native-io.ts';
 
-export async function openBiDi(address: URL, signal: AbortSignal) {
+export async function openBiDi(address: URL, signal: AbortSignal, event: (method: string, params: unknown) => void = () => {}) {
   signal.throwIfAborted();
   const socket = new WebSocket(address);
   const ready = Promise.withResolvers<void>();
@@ -22,6 +22,9 @@ export async function openBiDi(address: URL, signal: AbortSignal) {
       message = JSON.parse(String(data));
     } catch {
       socket.close();
+    }
+    if (jsonObject(message) && message.type === 'event' && typeof message.method === 'string') {
+      return event(message.method, message.params);
     }
     if (!jsonObject(message) || typeof message.id !== 'number') return;
     const reply = pending.get(message.id);

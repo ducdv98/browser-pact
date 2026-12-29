@@ -39,6 +39,12 @@ export class FirefoxApprovals {
 
 export class FirefoxNavigation {
   private readonly contexts = new WeakMap<SpaceTab, string>();
+  /** Told each time a tab's context is about to be used. */
+  private readonly found: (tab: SpaceTab, context: string) => void;
+
+  constructor(found: (tab: SpaceTab, context: string) => void = () => {}) {
+    this.found = found;
+  }
 
   async navigate(
     tab: SpaceTab, args: OperationArgs['tabs.navigate'], current: chrome.tabs.Tab,
@@ -62,6 +68,8 @@ export class FirefoxNavigation {
         : await this.fromFrames(tab, approve, mutate, signal);
       this.contexts.set(tab, context);
     }
+    if (needsSeed || onSeed) await this.leaveSetup(context, approve, signal);
+    this.found(tab, context);
     const destination = url ?? (needsSeed || onSeed ? 'about:blank' : undefined);
     const bypassCache = destination === undefined && ignoreCache;
     // Register the wait after setup, so the setup page cannot satisfy it.
@@ -111,6 +119,7 @@ export class FirefoxNavigation {
       context = await this.fromFrames(tab, approve, mutate, signal);
       this.contexts.set(tab, context);
     }
+    this.found(tab, context);
     for (;;) {
       const before = pauses();
       await approve(op === 'tabs.frames' ? { kind: 'frames', context } : { kind: 'snapshot', context, root: args.root }, signal);
@@ -139,7 +148,59 @@ export class FirefoxNavigation {
       context = await this.fromFrames(tab, approve, mutate, signal);
       this.contexts.set(tab, context);
     }
+    this.found(tab, context);
     return context;
+  }
+
+  /** As `context`, but a blank tab gets one too, so that what is set on it holds for its first page. */
+  async contextToSet(
+    tab: SpaceTab, current: chrome.tabs.Tab, approve: SendFirefoxStep, inspect: () => Promise<chrome.tabs.Tab>,
+    mutate: <T>(run: () => T | Promise<T>) => Promise<T>, signal: AbortSignal,
+  ) {
+    const url = current.url ?? '';
+    const seedPage = chrome.runtime.getURL('firefox-tab.html');
+    const onSeed = url.startsWith(seedPage + '#');
+    if (!onSeed && url !== 'about:blank') return this.context(tab, current, approve, mutate, signal);
+    let context = this.contexts.get(tab);
+    // A page written into a blank tab would be lost on the way to the setup page.
+    if (!context && !onSeed && await this.written(tab, current, mutate, signal)) {
+      context = await this.fromFrames(tab, approve, mutate, signal);
+      this.contexts.set(tab, context);
+    }
+    const needsSeed = !context;
+    if (!context) {
+      context = await this.fromBlank(tab, url, seedPage, approve, inspect, mutate, signal);
+      this.contexts.set(tab, context);
+    }
+    if (needsSeed || onSeed) await this.leaveSetup(context, approve, signal);
+    this.found(tab, context);
+    return context;
+  }
+
+  private async written(
+    tab: SpaceTab, current: chrome.tabs.Tab, mutate: <T>(run: () => T | Promise<T>) => Promise<T>, signal: AbortSignal,
+  ) {
+    try {
+      const [found] = await mutate(() => chrome.scripting.executeScript({
+        target: { tabId: tab.tabId },
+        func: () => !!(document.head?.hasChildNodes() || document.body?.hasChildNodes()),
+      }));
+      return found?.result === true;
+    } catch {
+      signal.throwIfAborted();
+      // A page that another one opened may hold what this cannot see.
+      return current.openerTabId !== undefined;
+    }
+  }
+
+  /** Firefox refuses to collect or intercept on the private setup page, which is one of the extension's own. */
+  private async leaveSetup(context: string, approve: SendFirefoxStep, signal: AbortSignal) {
+    await approve({ kind: 'navigate', context, url: 'about:blank', wait: 'complete' }, signal);
+  }
+
+  /** Whether the tab shows a web page. */
+  shows(current: chrome.tabs.Tab) {
+    return firefoxNavigationUrl(current.url ?? '') && current.url !== 'about:blank';
   }
 
   private async fromBlank(

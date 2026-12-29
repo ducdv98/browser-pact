@@ -1,4 +1,5 @@
 import type { Socket } from 'node:net';
+import { MAX_BUFFER_BYTES } from '../broker/client-io.ts';
 import { STATE_FOLDER_ENV } from '../shared/identity.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 
@@ -17,6 +18,26 @@ export function firefoxChildEnv(home: string): NodeJS.ProcessEnv {
   // Node reads NODE_DEBUG at startup, and wildcard selectors can enable spawn logging.
   delete env.NODE_DEBUG;
   return env;
+}
+
+/**
+ * The line that tells the Broker of an event, if it fits. A request that Firefox has paused and that the Broker cannot
+ * be told of is to be failed.
+ */
+export function eventLine(method: string, params: any): { line?: string; fail?: string } {
+  const fit = (value: unknown) => {
+    const line = JSON.stringify({ t: 'event', method, params: value });
+    return Buffer.byteLength(line) <= MAX_BUFFER_BYTES ? line : undefined;
+  };
+  let line = fit(params);
+  // Only a log message can be that large by its arguments, which are not needed.
+  if (!line && method === 'log.entryAdded') line = fit({ ...params, args: undefined, text: String(params.text).slice(0, 100_000) });
+  if (!line && method === 'network.beforeRequestSent' && params.isBlocked) {
+    // The rules need only the URL.
+    line = fit({ ...params, request: { ...params.request, headers: [], cookies: undefined } });
+    if (!line) return { fail: params.request.request };
+  }
+  return line ? { line } : {};
 }
 
 export function firefoxUnavailable(message: string) {

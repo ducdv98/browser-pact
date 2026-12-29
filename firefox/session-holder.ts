@@ -13,7 +13,8 @@ import { jsonObject, parseMessage } from '../broker/native-io.ts';
 import { brokerPaths, listenPrivately } from '../broker/paths.ts';
 import { resolveStateFolder } from '../shared/identity.ts';
 import { openBiDi } from './bidi.ts';
-import { commandDeadlineMs, COMMAND_TIMEOUT_MESSAGE, firefoxChildEnv, HOLDER_SECRET, HOLDER_SOCKET, STARTUP_TIMEOUT_MS, writeHolder } from './holder-wire.ts';
+import { createLeases } from './holder-leases.ts';
+import { commandDeadlineMs, eventLine, COMMAND_TIMEOUT_MESSAGE, firefoxChildEnv, HOLDER_SECRET, HOLDER_SOCKET, STARTUP_TIMEOUT_MS, writeHolder } from './holder-wire.ts';
 
 function firefoxPath(home: string) {
   const override = process.env.BROWSER_PACT_FIREFOX;
@@ -112,6 +113,19 @@ async function main() {
   let bidi: Awaited<ReturnType<typeof openBiDi>> | undefined;
   let browser: ReturnType<typeof startFirefox> | undefined;
   let waitingForAddress = true;
+  const leases = createLeases((method, params) => bidi!.command(method, params, AbortSignal.timeout(commandDeadlineMs(method))));
+
+  function forwardEvent(method: string, params: any) {
+    leases.event(method, params);
+    if (!broker || broker.destroyed) return;
+    const { line, fail } = eventLine(method, params);
+    if (line) broker.write(line + '\n');
+    if (fail) {
+      leases.sent('network.failRequest', { request: fail });
+      void bidi!.command('network.failRequest', { request: fail }, AbortSignal.timeout(commandDeadlineMs('network.failRequest')))
+        .catch(() => undefined);
+    }
+  }
 
   function describe(error: unknown) {
     return error instanceof Error ? error.message.replaceAll(secret, '<secret>').slice(0, 2_000) : 'Firefox failed.';
@@ -122,7 +136,15 @@ async function main() {
     try {
       const status = await startup.promise;
       if (!status.ready) throw new Error(status.error);
-      const result = await bidi!.command(method, params, AbortSignal.any([signal, deadline]));
+      // Firefox carries out what it has been sent, whether the Broker waits for it or not, so the answer is taken
+      // also when the Broker has gone, to know what there is to undo.
+      signal.throwIfAborted();
+      const releases = leases.released;
+      const sent = bidi!.command(method, params, deadline);
+      leases.sent(method, params);
+      const result = await sent;
+      const change = leases.remember(method, params, result);
+      if (releases !== leases.released) return void leases.undo(change);
       if (socket.destroyed) return;
       const reply = JSON.stringify({ t: 'result', id, ok: true, result });
       if (Buffer.byteLength(reply) > MAX_BUFFER_BYTES) throw new Error('Firefox command reply exceeds 4 MiB.');
@@ -147,7 +169,10 @@ async function main() {
     socket.once('close', () => {
       clearTimeout(timer);
       sockets.delete(socket);
-      if (broker === socket) broker = undefined;
+      if (broker === socket) {
+        broker = undefined;
+        void leases.release();
+      }
       lifetime.abort();
     });
     readClientLines(socket, (line) => {
@@ -173,6 +198,7 @@ async function main() {
         if (supplied.length !== secretBytes.length || !timingSafeEqual(supplied, secretBytes)) return socket.destroy();
         // A replacement can authenticate before the old broker's close event arrives.
         broker?.destroy();
+        if (broker) void leases.release();
         broker = socket;
         writeHolder(socket, { t: 'welcome' });
         return;
@@ -211,7 +237,7 @@ async function main() {
       });
       const endpoint = await Promise.race([browser.address, aborted.promise]);
       waitingForAddress = false;
-      bidi = await openBiDi(endpoint, deadline);
+      bidi = await openBiDi(endpoint, deadline, forwardEvent);
       await bidi.command('session.new', { capabilities: {} }, deadline);
       await bidi.command('webExtension.install', {
         extensionData: { type: 'path', path: fileURLToPath(new URL('../dist/extension-firefox', import.meta.url)) },

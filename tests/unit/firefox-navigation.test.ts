@@ -67,3 +67,15 @@ test('a navigation may take as long as browser_navigate allows', () => {
   assert.ok(commandDeadlineMs('browsingContext.reload') > 120_000);
   assert.equal(commandDeadlineMs('script.callFunction'), 60_000);
 });
+
+test('a blank tab whose page has written content is not navigated away to set something on it', async (t) => {
+  const browser = browserApi(t, {});
+  Object.assign(chrome.scripting, { executeScript: async () => [{ result: true }] });
+  const steps: FirefoxStep[] = [];
+  const context = await new FirefoxNavigation().contextToSet(tab, { url: 'about:blank' } as chrome.tabs.Tab,
+    (async (step: FirefoxStep) => { steps.push(step); return 'context'; }) as SendFirefoxStep,
+    async () => ({ url: browser.url }) as chrome.tabs.Tab, mutate, new AbortController().signal);
+  assert.equal(context, 'context');
+  assert.equal(browser.url, 'about:blank');
+  assert.deepEqual(steps.map(({ kind }) => kind), ['context']);
+});

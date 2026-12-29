@@ -204,6 +204,15 @@ export interface OperationArgs {
   'tabs.snapshot': TabIdArgs & { root?: import('./target.ts').TargetSpec };
   /** Firefox only. */
   'tabs.frames': TabIdArgs;
+  /** Firefox only: has the tab's requests and console messages collected for its Owner. */
+  'page.watch': TabIdArgs;
+  /** Firefox only: the whole of the emulation and interception that the tab should have. */
+  'page.settings': TabIdArgs & {
+    emulation: import('./page-settings.ts').Emulation | null;
+    rules: import('./page-settings.ts').InterceptRule[];
+  };
+  /** Firefox only: the body of one of the tab's requests. */
+  'page.body': TabIdArgs & { requestId: string; data: 'request' | 'response' };
   /** Firefox only: runs a tool's script in a sandbox of one frame. */
   'page.script': TabIdArgs & { frameId?: string; script: import('./firefox-commands.ts').PageScript };
   'tabs.navigate': TabIdArgs & {
@@ -252,8 +261,12 @@ export type Response<Result = unknown> = { t: 'res'; id: number } & (
 /** Firefox only: what a managed tab's top document does, which the Agent has no other way to hear of. */
 export type NavigationEvent = { type: 'navigation'; tabId: number; phase: 'start' | 'commit' | 'done' | 'same-document' | 'popup'; url: string };
 
+export interface FirefoxPageEvent {
+  type: 'firefox-page'; tabId: number; method: 'request' | 'response' | 'done' | 'console' | 'lifted'; params: JsonObject;
+}
 export type AgentEvent =
   | NavigationEvent
+  | FirefoxPageEvent
   | { type: 'cdp'; tabId: number; sessionId?: string; method: string; params: JsonObject }
   | { type: 'control'; space: SpaceSummary }
   | { type: 'space-closed'; spaceId: number; reason?: string }
@@ -286,6 +299,9 @@ export type BrokerToExtension = Liveness | (Request & { agentKey: string }) | Fi
   | { t: 'firefox.lost' };
 
 export type ExtensionToBroker = Liveness | Response | FirefoxApproval
+  /** Firefox only: what an Agent may see and change of a tab starts and ends. */
+  | { t: 'firefox.watch'; context: string; tabId: number; agentKey: string }
+  | { t: 'firefox.lift'; context: string }
   | { t: 'ready'; extensionVersion: string; protocol: number; layout: 'release' | 'dev' }
   | { t: 'evt'; agentKey: string | null; event: AgentEvent }
   | { t: 'quiet'; id: number; ms: number; expires?: number }

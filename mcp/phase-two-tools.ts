@@ -587,12 +587,17 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       try { return { emulation: mergeEmulation(state.emulation, request) }; } catch (error) { return fail('BAD_REQUEST', (error as Error).message); }
     });
     await engine.evaluate(tabId, 'new Promise((resolve) => { scheduler.postTask(resolve, { delay: 500 }); requestAnimationFrame(() => requestAnimationFrame(resolve)); })', { awaitPromise: true, deadlineMs: FRAME_WAIT_MS }).catch(() => undefined);
-    return { emulation: (state.emulation ?? null) as Emulation | null as unknown as JsonObject };
+    return {
+      emulation: (state.emulation ?? null) as Emulation | null as unknown as JsonObject,
+      ...(state.emulationUnavailable ? { unavailable: state.emulationUnavailable } : {}),
+    };
   });
 
   handle(definition('browser_intercept'), async (args) => {
     const state = await engine.ensureTab(args.tabId);
-    if (args.action === 'list') return { rules: state.rules as unknown as JsonObject[] };
+    if (args.action === 'list') {
+      return { rules: state.rules as unknown as JsonObject[], ...(state.notInForce ? { notInForce: state.notInForce } : {}) };
+    }
     await engine.changeSettings(state, () => {
       if (args.action === 'add') {
         if (!args.urlPattern) fail('BAD_REQUEST', 'Pass urlPattern to add a rule.');
@@ -660,14 +665,16 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
 
   handle(definition('browser_dialog'), ({ tabId, accept, promptText }) => engine.answerDialog(tabId, accept, promptText));
 
+  const observed = (tabId: number) => engine.observe?.(tabId) ?? engine.ensureTab(tabId);
+
   handle(definition('browser_console'), async ({ tabId, level, sinceSeq, limit }) => {
-    const state = await engine.ensureTab(tabId);
+    const state = await observed(tabId);
     const entries = state.console.filter((entry) => entry.seq > (sinceSeq ?? 0) && (!level || entry.level === level)).slice(-limit);
     return engine.mask({ entries: entries as unknown as JsonObject[], latestSeq: state.console.at(-1)?.seq ?? 0 });
   });
 
   handle(definition('browser_network'), async ({ tabId, action, requestId, urlIncludes, type, status, failedOnly, includeBody, limit }) => {
-    const state = await engine.ensureTab(tabId);
+    const state = await observed(tabId);
     if (action === 'clear') { state.net.clear(); return { cleared: true }; }
     const summarize = (record: (typeof state.net extends Map<string, infer R> ? R : never)) => ({
       requestId: record.id, method: record.method, url: record.url, type: record.type, status: record.failure ? `failed: ${record.failure}` : record.status ?? 'pending',

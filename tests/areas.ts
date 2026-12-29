@@ -16,10 +16,13 @@ export const unitAreas: Record<string, readonly string[]> = {
   'Firefox Session holder': [
     'firefox-approval',
     'firefox-broker',
+    'firefox-driver',
     'firefox-forwarding',
     'firefox-holder',
+    'firefox-leases',
     'firefox-lost',
     'firefox-navigate-step',
+    'firefox-observe',
     'firefox-read',
     'start-firefox',
   ],

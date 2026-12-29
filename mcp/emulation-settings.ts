@@ -1,13 +1,6 @@
-export interface Emulation {
-  width?: number;
-  height?: number;
-  deviceScaleFactor?: number;
-  mobile?: boolean;
-  userAgent?: string;
-  touch?: boolean;
-  colorScheme?: 'light' | 'dark';
-  offline?: boolean;
-}
+import type { Emulation, InterceptRule } from '../shared/page-settings.ts';
+
+export type { Emulation, InterceptRule } from '../shared/page-settings.ts';
 
 const IPHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1';
 const PIXEL_UA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36';
@@ -35,16 +28,6 @@ export function mergeEmulation(previous: Emulation | undefined, request: Emulati
     merged.touch = explicit.mobile;
   }
   return merged;
-}
-
-export interface InterceptRule {
-  id: string;
-  urlPattern: string;
-  block?: boolean;
-  status?: number;
-  body?: string;
-  contentType?: string;
-  headers?: Record<string, string>;
 }
 
 /** URL glob: `*` matches any run of characters and `?` any one character. */
