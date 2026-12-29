@@ -1,8 +1,13 @@
 import { ProtocolFailure } from '../../../shared/protocol-error.ts';
 
-export const spaceFeaturesUnavailable = 'Captures, recovery and the Overview actions are unavailable in Firefox.';
+export const recoveryUnavailable = 'Restoring Saved Spaces is unavailable in Firefox.';
 export const debuggerAvailable = false;
-export const panelAvailable = false;
+/** Firefox opens a sidebar only for its own button or a shortcut, so no button of a page can. */
+export const panelOpensByClick = false;
+/** Commands whose key Firefox itself must get, because only that opens the side panel. */
+export const gestureCommands: readonly string[] = ['open-panel'];
+/** The build asks for no permission to show notifications. */
+export const noticesAvailable = false;
 /** A page key that the overlay cancels does not reach Firefox's own command shortcuts. */
 export const cancelledKeysStopShortcuts = true;
 /**
@@ -66,12 +71,32 @@ export function debuggerApi(): never {
   throw new ProtocolFailure({ code: 'UNSUPPORTED', message: 'The debugger is unavailable in Firefox.' });
 }
 
+/** Firefox needs no canvas for a preview: it captures the tab at the preview's size. */
 export function createPreviewCanvas(_width: number, _height: number): never {
   throw new ProtocolFailure({ code: 'UNSUPPORTED', message: 'Previews are unavailable in Firefox.' });
 }
 
+export interface CaptureOptions {
+  format: 'png' | 'jpeg';
+  quality?: number;
+  /** Image pixels for each CSS pixel. */
+  scale: number;
+  /** In CSS pixels of the page, also outside the view. Without it, the view. */
+  rect?: { x: number; y: number; width: number; height: number };
+}
+
+/** A data URL of what the tab shows, also when another tab or window is in front of it. */
+export function captureTab(tabId: number, options: CaptureOptions): Promise<string> {
+  return (chrome.tabs as unknown as { captureTab(id: number, options: CaptureOptions): Promise<string> }).captureTab(tabId, options);
+}
+
 export async function openPanel(_tabId: number): Promise<void> {
   throw new ProtocolFailure({ code: 'UNSUPPORTED', message: 'The Space panel is unavailable in Firefox.' });
+}
+
+/** Opens the sidebar of the window in front. It works only while the Person's own shortcut is being handled. */
+export function openPanelByShortcut(_tabId: number): Promise<void> {
+  return (chrome as unknown as { sidebarAction: { open(): Promise<void> } }).sidebarAction.open();
 }
 
 export function openOrClosedShadowRoot(element: HTMLElement) {

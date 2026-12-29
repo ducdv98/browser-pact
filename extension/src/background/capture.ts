@@ -1,7 +1,10 @@
-import { createPreviewCanvas, pendingTabUrl } from '#extension-platform';
-import type { JsonObject, OperationArgs } from '../../../shared/protocol.ts';
+import { createPreviewCanvas, debuggerAvailable, pendingTabUrl } from '#extension-platform';
+import type { JsonObject } from '../../../shared/protocol.ts';
 import type { DebuggerSessions, PreviewCommand } from './debugger-sessions.ts';
+import { PREVIEW_QUALITY, PREVIEW_WIDTH } from './capture-args.ts';
+import type { CaptureArgs } from './capture-args.ts';
 import { failure } from './failure.ts';
+import { firefoxShot } from './firefox-capture.ts';
 import type { OverlayChannel } from './overlay-channel.ts';
 import { interruptible } from './space-queue.ts';
 import type { SpaceTab } from './spaces.ts';
@@ -17,19 +20,6 @@ interface LayoutMetrics {
   cssContentSize?: Size;
   contentSize: Size;
 }
-
-type CaptureArgs = OperationArgs['screenshot'] & {
-  format?: 'png' | 'jpeg' | 'webp';
-  quality?: number;
-  fullPage?: boolean;
-  clip?: { x: number; y: number; width: number; height: number };
-  hiDpi?: boolean;
-  includeOverlay?: boolean;
-  preview?: boolean;
-};
-
-const PREVIEW_WIDTH = 320;
-const PREVIEW_QUALITY = 0.55;
 
 async function encodePreview(data: string, viewportWidth: number) {
   const source = await fetch(`data:image/png;base64,${data}`);
@@ -98,7 +88,8 @@ export class Capture {
     // The image does not wait for the overlay to come back, but the next capture does.
     const overlay = { restored: Promise.resolve() };
     try {
-      if (temporaryPreview) {
+      // Firefox captures a tab without a session, so a preview is no different.
+      if (temporaryPreview && debuggerAvailable) {
         return await this.sessions.withPreview(tab, signal, (command) => this.screenshot(tabId, args, signal, command, overlay));
       }
       const command: PreviewCommand = (method, params = {}) => this.sessions.gate(tab, method, params, signal);
@@ -114,7 +105,13 @@ export class Capture {
   private async screenshot(tabId: number, args: CaptureArgs, signal: AbortSignal, command: PreviewCommand, overlay: { restored: Promise<void> }) {
     const preview = args.preview === true;
     let restoreOverlay = false;
+    const hideOverlay = async () => {
+      if (preview || args.includeOverlay === true || !this.channel.frameIds(tabId).includes(0)) return;
+      restoreOverlay = true;
+      await this.channel.request(tabId, 0, { type: 'capture-visibility', hidden: true }, 1_000, signal);
+    };
     try {
+      if (!debuggerAvailable) return await firefoxShot(tabId, args, hideOverlay, signal);
       const [metrics, evaluated] = await Promise.all([
         command<LayoutMetrics>('Page.getLayoutMetrics'),
         command<{ result?: { value?: [number, number, number] } }>('Runtime.evaluate', {
@@ -154,10 +151,7 @@ export class Capture {
       }
       // Chrome multiplies `scale` by the ratio this session emulates, so divide it out to get the size asked for.
       if (!preview) params.clip = { ...clip, scale: outputScale / dpr };
-      if (!preview && args.includeOverlay !== true && this.channel.frameIds(tabId).includes(0)) {
-        restoreOverlay = true;
-        await this.channel.request(tabId, 0, { type: 'capture-visibility', hidden: true }, 1_000, signal);
-      }
+      await hideOverlay();
       const shot = await command<{ data?: string }>('Page.captureScreenshot', params);
       if (typeof shot?.data !== 'string') throw failure('CDP_ERROR', 'Chrome returned no image.');
       const data = preview ? await interruptible(encodePreview(shot.data, viewport.width), signal) : shot.data;

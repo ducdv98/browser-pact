@@ -1,4 +1,4 @@
-import { getLastFocusedNormalWindow, pendingTabUrl, spaceFeaturesUnavailable } from '#extension-platform';
+import { getLastFocusedNormalWindow, pendingTabUrl, recoveryUnavailable } from '#extension-platform';
 import { gate, initialControl, shieldActive, transition } from '../../../shared/control.ts';
 import type { ControlEvent, ControlSnapshot, GateDecision } from '../../../shared/control.ts';
 import { isLocalUrl, LOCAL_URL_MESSAGE } from '../../../shared/local-url.ts';
@@ -323,7 +323,7 @@ export class SpaceRegistry {
       if (space.summary.owner !== agentKey || space.ownerProof !== reconnectProof) continue;
       this.apply(space, { type: connected ? 'AGENT_RECONNECTED' : 'AGENT_DISCONNECTED', agent: agentKey }, notice);
     }
-    if (connected && !spaceFeaturesUnavailable) {
+    if (connected && !recoveryUnavailable) {
       for (const { id, reclaim } of this.dormant.values()) {
         if (mayReclaim(reclaim, agentKey, reconnectProof)) void this.restoreSaved(id, false).catch(() => undefined);
       }

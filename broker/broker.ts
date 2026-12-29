@@ -5,15 +5,15 @@ import { homedir } from 'node:os';
 import packageInfo from '../package.json' with { type: 'json' };
 import { firefoxUnavailable, HOLDER_SECRET } from '../firefox/holder-wire.ts';
 import { cleanAgentName, resolveStateFolder } from '../shared/identity.ts';
-import { FIREFOX_STEPS } from '../shared/firefox-commands.ts';
+import { FIREFOX_PERSON_STEPS, FIREFOX_STEPS } from '../shared/firefox-commands.ts';
 import type { FirefoxApproval } from '../shared/firefox-commands.ts';
-import { protocolError } from '../shared/protocol-error.ts';
+import { ProtocolFailure, protocolError } from '../shared/protocol-error.ts';
 import { PROTOCOL_VERSION } from '../shared/protocol.ts';
 import type {
   AgentEvent, BrokerToExtension, ExtensionToBroker, Operation, ProtocolError, Request,
 } from '../shared/protocol.ts';
 import { parentBrowser } from './browser.ts';
-import { MAX_LINE_BYTES, readClientLines, sendClient } from './client-io.ts';
+import { MAX_LINE_BYTES, readClientLines, sendClient, sendClientInParts } from './client-io.ts';
 import { connectFirefoxHolder } from './firefox-holder.ts';
 import { executeFirefoxStep } from './firefox-commands.ts';
 import { createFirefoxObserver } from './firefox-observe.ts';
@@ -287,6 +287,21 @@ export async function startBroker(options: BrokerOptions = {}) {
     for (const { socket } of agents.values()) sendClient(socket, { t: 'evt', event });
   }
 
+  /** A step that the extension asks for on the Person's behalf. No Agent gets what it returns. */
+  async function forwardPerson({ requestId, id, step }: FirefoxApproval) {
+    const holder = firefoxHolder;
+    try {
+      if (!jsonObject(step) || !FIREFOX_PERSON_STEPS.includes(step.kind)) {
+        throw new ProtocolFailure({ code: 'BAD_REQUEST', message: 'Firefox takes no such step for the Person.' });
+      }
+      if (!holder) throw new ProtocolFailure({ code: 'EXTENSION_NOT_CONNECTED', message: 'Firefox is not connected.' });
+      const result = await executeFirefoxStep((method, params) => holder.command(method, params), step);
+      sendNativeMessage({ t: 'firefox.done', requestId, id, ok: true, result });
+    } catch (error) {
+      sendNativeMessage({ t: 'firefox.done', requestId, id, ok: false, error: protocolError(error) });
+    }
+  }
+
   async function forwardFirefox(message: FirefoxApproval) {
     const { requestId, id, step } = message;
     const request = pending.get(requestId);
@@ -383,7 +398,8 @@ export async function startBroker(options: BrokerOptions = {}) {
     } else if (message.t === 'firefox.lift' && typeof message.context === 'string') {
       observer.lift(message.context);
     } else if (message.t === 'firefox.step' && typeof message.requestId === 'number' && typeof message.id === 'number') {
-      void forwardFirefox(message as FirefoxApproval);
+      // The extension numbers the Person's requests below zero, where no Agent request is.
+      void (message.requestId < 0 ? forwardPerson : forwardFirefox)(message as FirefoxApproval);
     } else if (message.t === 'res' && typeof message.id === 'number' &&
         (message.ok === true || (message.ok === false && jsonObject(message.error)))) {
       const reply = message as Extract<ExtensionToBroker, { t: 'res' }>;
@@ -391,6 +407,10 @@ export async function startBroker(options: BrokerOptions = {}) {
       if (!request) return;
       pending.delete(reply.id);
       request.agent.pending.delete(reply.id);
+      // A Firefox screenshot can be larger than one line to the Agent may be.
+      if (reply.ok && request.operation === 'screenshot' && request.agent.requiresFirefox) {
+        return sendClientInParts(request.agent.socket, request.clientId, reply.result);
+      }
       sendClient(request.agent.socket, reply.ok
         ? {
           t: 'res', id: request.clientId, ok: true,

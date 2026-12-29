@@ -93,6 +93,8 @@ export const unitAreas: Record<string, readonly string[]> = {
     'badge',
     'dock',
     'dock-style',
+    'dock-panel-hint',
+    'firefox-capture',
     'overview-cards',
     'phase-three-regressions',
   ],

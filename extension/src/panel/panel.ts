@@ -1,4 +1,4 @@
-import { spaceFeaturesUnavailable } from '#extension-platform';
+import { debuggerAvailable } from '#extension-platform';
 import { MAX_GIVE_BACK_NOTE_CHARS } from '../../../shared/protocol.ts';
 import type { PanelAction } from '../../../shared/protocol.ts';
 import { PANEL_PORT } from './messages.ts';
@@ -9,7 +9,8 @@ import { pointerDraft } from './pointer-draft.ts';
 import { renderRepro } from './repro.ts';
 
 const empty = document.getElementById('empty')!;
-if (spaceFeaturesUnavailable) empty.textContent = spaceFeaturesUnavailable;
+// Firefox has only the Controls: the other views read what Chrome's debugger tells.
+if (!debuggerAvailable) document.querySelector<HTMLElement>('.panel-header nav')!.hidden = true;
 const space = document.getElementById('space')!;
 const name = document.getElementById('space-name')!;
 const address = document.getElementById('tab-address')!;

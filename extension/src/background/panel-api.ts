@@ -1,3 +1,4 @@
+import { debuggerAvailable } from '#extension-platform';
 import type { OperationArgs } from '../../../shared/protocol.ts';
 import { MAX_GIVE_BACK_NOTE_CHARS } from '../../../shared/protocol.ts';
 import { dockView } from '../dock.ts';
@@ -117,7 +118,7 @@ export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknow
           cancelCopy();
           traffic?.close();
           watchedTab = tab;
-          traffic = tab && capture.watch(tab, refresh);
+          traffic = debuggerAvailable && tab ? capture.watch(tab, refresh) : undefined;
           detailId = undefined;
         }
         const actions = tab ? availableActions(tab) : [];

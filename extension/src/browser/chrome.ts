@@ -1,8 +1,10 @@
 import { PANEL_PAGE } from '../panel/messages.ts';
 
-export const spaceFeaturesUnavailable: string | undefined = undefined;
+export const recoveryUnavailable: string | undefined = undefined;
 export const debuggerAvailable = true;
-export const panelAvailable = true;
+export const panelOpensByClick = true;
+export const gestureCommands: readonly string[] = [];
+export const noticesAvailable = true;
 /** Chrome acts on its command shortcuts before the page gets the key. */
 export const cancelledKeysStopShortcuts = false;
 /** The overlay hears that its port has closed, and removes itself. */
@@ -33,12 +35,22 @@ export function createPreviewCanvas(width: number, height: number) {
   return new OffscreenCanvas(width, height);
 }
 
+/** Chrome captures through the debugger. */
+export function captureTab(_tabId: number, _options: object): Promise<string> {
+  throw new Error('Chrome captures through the debugger.');
+}
+
 export async function openPanel(tabId: number) {
   // Queue both calls inside the user gesture that requested the panel.
   await Promise.all([
     chrome.sidePanel.setOptions({ tabId, path: PANEL_PAGE, enabled: true }),
     chrome.sidePanel.open({ tabId }),
   ]);
+}
+
+/** A shortcut is a gesture that opens a panel like any other. */
+export function openPanelByShortcut(tabId: number) {
+  return openPanel(tabId);
 }
 
 export function openOrClosedShadowRoot(element: HTMLElement) {

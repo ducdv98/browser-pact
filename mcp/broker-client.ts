@@ -29,6 +29,7 @@ const pausable = new Set<Operation>([
 ]);
 
 interface Pending {
+  parts?: string[];
   /** Gives a request that a pause can hold back its whole time again. */
   restart?: () => void;
   finish: (result: unknown, error?: Error) => void;
@@ -235,9 +236,13 @@ export class BrokerClient extends EventEmitter<{ event: [AgentEvent] }> {
       } else if (message.t === 'evt') {
         if (message.event.type === 'control') this.followPause(connection, message.event.space);
         this.emit('event', message.event);
+      } else if (message.t === 'part') {
+        const request = connection.pending.get(message.id);
+        if (request) (request.parts ??= []).push(message.data);
       } else if (message.t === 'res') {
-        connection.pending.get(message.id)?.finish(
-          message.ok ? message.result : undefined,
+        const request = connection.pending.get(message.id);
+        request?.finish(
+          message.ok ? request.parts ? JSON.parse(request.parts.join('')) : message.result : undefined,
           message.ok ? undefined : new ProtocolFailure(message.error),
         );
       }

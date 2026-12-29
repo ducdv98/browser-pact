@@ -1,4 +1,4 @@
-import { debuggerAvailable, registerOverlay, spaceFeaturesUnavailable } from '#extension-platform';
+import { debuggerAvailable, recoveryUnavailable, registerOverlay } from '#extension-platform';
 import { NATIVE_HOST_NAME } from '../../../shared/identity.ts';
 import { shieldActive } from '../../../shared/control.ts';
 import { protocolError } from '../../../shared/protocol-error.ts';
@@ -64,7 +64,14 @@ const debuggerSessions = new DebuggerSessions(registry);
 const checkpoint = new Checkpoint(registry);
 const recording = recordMode(registry, (tabId, mode) => channel.setRecordingMode(tabId, mode), badge.setRecording);
 const channel = new OverlayChannel(recording.modeFor);
-const picker = new ElementPicker(channel, debuggerSessions, giveBackNotes, () => panel.changed());
+// In Firefox it is the Broker that looks at what is pointed at, in a step that no Agent asked for.
+let personSteps = 0;
+const picker = new ElementPicker(channel, debuggerAvailable ? debuggerSessions : {
+  pickElement: (tab, point, signal) => tabs.pickElement(tab, point, signal, firefoxApprovals.forRequest(--personSteps, (message) => {
+    if (!port) throw failure('EXTENSION_NOT_CONNECTED', 'The Broker disconnected.');
+    send(port, message);
+  })),
+}, giveBackNotes, () => panel.changed());
 const downloads = new Downloads(registry);
 debuggerSessions.downloadListener = (tab, params) => downloads.begin(tab, params as { url?: string });
 const capture = new Capture(debuggerSessions, channel);
@@ -132,7 +139,7 @@ const firefoxApprovals = new FirefoxApprovals();
 const firefoxOperations = new Set([
   'hello', 'spaces.list', 'spaces.create', 'spaces.close', 'spaces.switch', 'spaces.rename',
   'tabs.list', 'tabs.create', 'tabs.close', 'tabs.activate', 'tabs.adopt', 'tabs.navigate',
-  'tabs.snapshot', 'tabs.frames', 'page.script', 'page.watch', 'page.settings', 'page.body', 'page.upload', 'page.dialog', 'downloads.list', 'input.batch', 'space.giveBackNote', 'space.authorizeGiveBackNotes', 'space.readGiveBackNote',
+  'tabs.snapshot', 'tabs.frames', 'page.script', 'page.watch', 'page.settings', 'page.body', 'page.upload', 'page.dialog', 'downloads.list', 'screenshot', 'input.batch', 'space.giveBackNote', 'space.authorizeGiveBackNotes', 'space.readGiveBackNote',
   'space.claim', 'space.release', 'space.resume', 'space.handoff', 'space.setStatus', 'space.markError',
 ]);
 
@@ -142,8 +149,8 @@ function canDeliverGiveBackNotes(space: Space, agent: Agent) {
 
 async function operate(agent: Agent, request: BrokerRequest, queuedSignal?: AbortSignal, approve?: SendFirefoxStep) {
   const { op, args } = request;
-  if (spaceFeaturesUnavailable && !firefoxOperations.has(op)) {
-    throw failure('UNSUPPORTED', spaceFeaturesUnavailable);
+  if (!debuggerAvailable && !firefoxOperations.has(op)) {
+    throw failure('UNSUPPORTED', 'This operation is unavailable in Firefox.');
   }
   switch (op) {
     case 'hello': return { ok: true };
@@ -384,7 +391,7 @@ const openOverview = registerOverviewOpen(registry, recovered, () => registry.wa
 registerOverviewActions(registry, recovered);
 registerOverviewApi(registry, checkpoint, recovered);
 const notifyHandoff = registerHandoffNotice(registry, recovered);
-if (!spaceFeaturesUnavailable) {
+if (!recoveryUnavailable) {
   chrome.alarms.onAlarm.addListener(({ name }) => {
     if (name === savedSpaceExpiryAlarm) void recovered.then(() => registry.expireSaved(Date.now()));
   });

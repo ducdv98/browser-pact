@@ -21,17 +21,17 @@ type Remote = { objectId?: string; value?: unknown };
 type NodeInfo = { backendNodeId: number; localName: string; frameId?: string;
   shadowRoots?: { backendNodeId: number; shadowRootType: string }[] };
 
-function hit(this: Document | ShadowRoot, x: number, y: number) {
+export function hit(this: Document | ShadowRoot, x: number, y: number) {
   return this.elementsFromPoint(x, y).find((element) =>
     element.getRootNode() === this && element.localName !== 'browser-pact-overlay') ?? null;
 }
 
-function semanticTarget(this: Element) {
+export function semanticTarget(this: Element) {
   const controls = 'button, a[href], input, select, textarea, label, summary, [contenteditable], [role]';
   return this.closest(controls) ?? this;
 }
 
-function labelFor(this: Element) {
+export function labelFor(this: Element) {
   function holdsValue(element: Element) {
     return (element as HTMLElement).isContentEditable || element.matches(
       'input, textarea, select, datalist, option, output, meter, progress, [value], [aria-valuenow], [aria-valuetext]',

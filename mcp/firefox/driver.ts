@@ -10,7 +10,7 @@ import type { JsonObject, SpaceSummary } from '../../shared/protocol.ts';
 import { fail, validateNavigationTarget } from '../browser-driver.ts';
 import type {
   BrowserDriver, ClickOptions, ConsoleEntry, NetRecord, ResponseBody, EvaluateOptions, CallOptions, DocumentHandle, InputOptions, NavigateOptions, RemoteHandle,
-  Resolved, SnapshotOptions, TabState, TypeOptions, Download,
+  Resolved, ScreenshotOptions, Screenshot, SnapshotOptions, TabState, TypeOptions, Download,
 } from '../browser-driver.ts';
 import { frameContentBox, transformOf } from '../../extension/src/frame-box.ts';
 import { inputDeadlineMs } from '../../shared/input-deadline.ts';
@@ -18,7 +18,7 @@ import { clickSteps, moveStep, pressSteps, typingSteps, wheelStep } from '../../
 import { buildDragPaths } from '../../shared/drag-paths.ts';
 import type { Point } from '../../shared/drag-paths.ts';
 import type { FirefoxElement, PageScript } from '../../shared/firefox-commands.ts';
-import type { AgentEvent, InputStep } from '../../shared/protocol.ts';
+import type { AgentEvent, ElementPointerTarget, InputStep } from '../../shared/protocol.ts';
 import { actionability, checkMatches, declaration, elementState, expression, fieldDeps, findElements } from '../page-scripts.ts';
 import type { Actionable, MatchInfo, TargetSpec } from '../page-scripts.ts';
 import type { BrokerClient } from '../broker-client.ts';
@@ -39,6 +39,7 @@ const tools = new Set([
   'browser_click', 'browser_type', 'browser_press', 'browser_hover', 'browser_scroll', 'browser_select',
   'browser_network', 'browser_console', 'browser_intercept', 'browser_emulate',
   'browser_drag', 'browser_upload', 'browser_dialog', 'browser_downloads',
+  'browser_screenshot',
 ]);
 
 /** The tools that act on a page, which must not happen while its rules and emulation are not in force. */
@@ -191,11 +192,17 @@ function rootRef(root: string, frames: FirefoxFrame[], refs: SnapshotRefs) {
   return `@${refs.allocate(hit.token, hit.id!, 'element', '', hit.frameId)}`;
 }
 
+// As in Chrome: a note can stay in the conversation, so a pointer's ref is never given out again, and these have their
+// own range, which keeps the refs of Snapshots short.
+let nextPointerRef = 1_000_001;
+
 export class FirefoxDriver implements BrowserDriver {
   readonly broker: BrokerClient;
   readonly ownTabs = new Set<number>();
   private readonly tabs = new Map<number, FirefoxTab>();
   private readonly refs = new Map<number, Refs>();
+  /** The refs given to what the Person pointed at. They outlast the Snapshot's refs of a document. */
+  private readonly pointers = new Map<number, ElementPointerTarget>();
   private startup?: Promise<void>;
   private consoleSeq = 0;
   readonly scriptsWaitForDialogs = true;
@@ -212,6 +219,7 @@ export class FirefoxDriver implements BrowserDriver {
       this.tabs.delete(event.tabId);
       this.refs.delete(event.tabId);
       this.ownTabs.delete(event.tabId);
+      for (const [ref, target] of this.pointers) if (target.tabId === event.tabId) this.pointers.delete(ref);
     } else if (event.type === 'extension' && !event.connected) {
       this.tabs.clear();
       this.refs.clear();
@@ -468,7 +476,9 @@ export class FirefoxDriver implements BrowserDriver {
     }
     const { frames, refs } = read;
     const page = { url: frames[0].document.url, title: frames[0].document.title };
-    const rooted = spec ? rootRef(root!, frames, refs) : root;
+    const pointed = spec || root === undefined ? undefined : this.pointed(tabId, Number(root.slice(1)));
+    const rooted = spec ? rootRef(root!, frames, refs)
+      : pointed ? `@${refs.allocate(pointed.sessionId, pointed.backendNodeId, 'element', '', pointed.frameId)}` : root;
     const documents = frames.map(documentOf);
     // Content of an iframe is in view when the iframe is. A parent comes before its frames.
     for (const document of documents) {
@@ -544,7 +554,7 @@ export class FirefoxDriver implements BrowserDriver {
     let frame: FirefoxFrame;
     let check: Actionable | undefined;
     if (parsed.kind === 'ref') {
-      const entry = refs.get(parsed.ref);
+      const entry = this.pointed(tabId, parsed.ref) ?? refs.get(parsed.ref);
       const found = entry && all.find((item) => item.frameId === entry.frameId && item.document.token === entry.sessionId);
       if (!found) fromTargetError(staleRef(parsed.text));
       frame = found;
@@ -600,6 +610,13 @@ export class FirefoxDriver implements BrowserDriver {
         width: Math.max(...corners.map((corner) => corner.x)) - left, height: Math.max(...corners.map((corner) => corner.y)) - top,
       },
     };
+  }
+
+  /** The element behind a pointer's ref, in the shape of a Snapshot's refs. */
+  private pointed(tabId: number, ref: number) {
+    const target = this.pointers.get(ref);
+    if (target?.tabId !== tabId) return;
+    return { frameId: target.frameId, sessionId: target.loaderId, backendNodeId: target.backendNodeId };
   }
 
   private async send(tabId: number, steps: InputStep[], { documents, ...options }: InputOptions & { deadlineMs?: number }) {
@@ -804,9 +821,18 @@ export class FirefoxDriver implements BrowserDriver {
 
   frames = unsupported;
   evaluateForTool = unsupported;
-  pointerRef = unsupported;
+  pointerRef(target: ElementPointerTarget) {
+    const known = [...this.pointers].find(([, other]) => other.tabId === target.tabId && other.frameId === target.frameId
+      && other.loaderId === target.loaderId && other.backendNodeId === target.backendNodeId);
+    if (known) return `@${known[0]}`;
+    const ref = nextPointerRef++;
+    this.pointers.set(ref, target);
+    return `@${ref}`;
+  }
   pageState = unsupported;
-  screenshot = unsupported;
+  screenshot(tabId: number, options: ScreenshotOptions, timeoutMs = 35_000) {
+    return this.broker.request<Screenshot>('screenshot', { tabId, ...options }, timeoutMs);
+  }
   capabilities = unsupported;
   pageEnvironment = unsupported;
   onRequestFinished = unsupported;

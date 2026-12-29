@@ -5,6 +5,8 @@ export type DockState = Pick<SpaceSummary, 'control' | 'ownerConnected' | 'userR
   recording?: boolean;
   /** Its window was the last browser window in front, so a Person may be looking at it. */
   front?: boolean;
+  /** The shortcut that opens the side panel, where the Dock's button cannot. */
+  panelKey?: string;
 };
 
 export const dockRevealMs = 2_000;
@@ -33,6 +35,15 @@ interface DockView {
   mark?: string;
   buttons: readonly DockAction[];
   canTuck: boolean;
+  /** A line that stands for a button the browser does not allow. */
+  hint?: string;
+}
+
+/** The view of a Dock that cannot open the side panel itself: the shortcut is named in place of the button. */
+export function withPanelKey(view: DockView, key: string | undefined): DockView {
+  if (!view.buttons.includes('Side panel')) return view;
+  const buttons = view.buttons.filter((action) => action !== 'Side panel');
+  return { ...view, buttons, ...(key ? { hint: `Side panel: ${key}` } : {}) };
 }
 
 export function dockView(state: DockState): DockView {

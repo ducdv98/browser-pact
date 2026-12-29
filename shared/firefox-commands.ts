@@ -10,6 +10,8 @@ export type FirefoxStep =
   | { kind: 'page'; context: string; selector?: string }
   | { kind: 'snapshot'; context: string; root?: TargetSpec }
   | { kind: 'frames'; context: string }
+  /** What is at a point of the view. The Person asks, not an Agent. */
+  | { kind: 'pick'; context: string; point: { x: number; y: number } }
   | { kind: 'dialog'; context: string; accept: boolean; promptText?: string }
   /** `element`: a handle that a page script returned, or the element's ID in Firefox. */
   | { kind: 'upload'; context: string; frame?: string; element: FirefoxElement; files: string[] }
@@ -46,6 +48,12 @@ export type FirefoxInput =
   /** Lets go of every button and key that is still held. */
   | { type: 'release-all' }
   | { type: 'key'; events: { down: boolean; key: string }[] };
+
+/** The element at a point, in the frame `frameId` of the document `token`, with the ID that a Snapshot gives it. */
+export interface FirefoxPick { frameId: string; token: string; id: number; kind: string; label: string; address: string }
+
+/** The steps that the extension may ask for on the Person's behalf, without a request of an Agent. */
+export const FIREFOX_PERSON_STEPS: readonly FirefoxStep['kind'][] = ['context', 'pick'];
 
 /** The steps the Broker may forward for each operation. */
 export const FIREFOX_STEPS: Partial<Record<string, readonly FirefoxStep['kind'][]>> = {

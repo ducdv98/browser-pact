@@ -37,3 +37,14 @@ export function sendClient(socket: Socket, message: BrokerToClient) {
   }
   socket.write(line + '\n');
 }
+
+/** Sends a result that may not fit one line: as JSON in pieces, then the reply that ends them. */
+export function sendClientInParts(socket: Socket, id: number, result: unknown) {
+  const json = JSON.stringify(result) ?? 'null';
+  if (json.length <= MAX_LINE_BYTES) return sendClient(socket, { t: 'res', id, ok: true, result });
+  // Escaped, and with characters of three bytes, a piece of this length still fits.
+  for (let at = 0; at < json.length; at += MAX_LINE_BYTES) {
+    sendClient(socket, { t: 'part', id, data: json.slice(at, at + MAX_LINE_BYTES) });
+  }
+  sendClient(socket, { t: 'res', id, ok: true, result: null });
+}

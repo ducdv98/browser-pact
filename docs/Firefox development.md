@@ -6,13 +6,15 @@ The MCP server selects Firefox when the state folder's `settings.json` contains 
 
 It can list and read a tab's requests and console messages, mock and block requests, and emulate a part of what Chrome emulates. It can drag with the pointer, give files to a page, answer JavaScript dialogs and save downloads.
 
-Other tools, navigation snapshots, captures, the side panel, the Overview's actions and Saved Space recovery are unavailable in this build. A tab whose context Firefox cannot identify fails with a tool error. Local files and protected browser pages are unavailable to navigation. A hostile process running as the same user can access the Session holder's secret through Firefox's environment. See the [Session holder decision](adr/0003-firefox-session-holder.md) and the [tab command decision](adr/0004-firefox-tab-commands.md).
+It takes screenshots, and it has the Overview with its previews and actions, the side panel and the Give-back note.
+
+Other tools, navigation snapshots, recordings and Saved Space recovery are unavailable in this build. A tab whose context Firefox cannot identify fails with a tool error. Local files and protected browser pages are unavailable to navigation. A hostile process running as the same user can access the Session holder's secret through Firefox's environment. See the [Session holder decision](adr/0003-firefox-session-holder.md) and the [tab command decision](adr/0004-firefox-tab-commands.md).
 
 ## Control
 
-A Space page has the Dock and, while the Agent has control or is paused, the Shield, in every frame. Take over and Stop cancel the Agent's commands and refuse new ones. Pause holds them until Resume. Only the Person ends a Take over, by Give back. The toolbar button opens the Overview, and its badge shows what Chrome's shows. The Dock has no Side panel button.
+A Space page has the Dock and, while the Agent has control or is paused, the Shield, in every frame. Take over and Stop cancel the Agent's commands and refuse new ones. Pause holds them until Resume. Only the Person ends a Take over, by Give back. The toolbar button opens the Overview, and its badge shows what Chrome's shows. The Dock names the side panel's shortcut where Chrome's Dock has a button.
 
-The shortcuts are not Chrome's: `Alt+Shift+K` takes over or gives back, and `Alt+Shift+O` opens the Overview. On Linux, Firefox takes `Alt+Shift` with a menu bar letter for the menu, so Chrome's `Alt+Shift+E` would open Edit.
+The shortcuts are not all Chrome's: `Alt+Shift+K` takes over or gives back, `Alt+Shift+O` opens the Overview, and `Ctrl+Alt+Y` opens the side panel of a Space. On Linux, Firefox takes `Alt+Shift` with a menu bar letter for the menu, so Chrome's `Alt+Shift+E` would open Edit.
 
 Firefox has no way to drop all input to a page, so the Shield alone keeps the Person's input out. It takes the Person's clicks (all mouse buttons), keys, wheel with and without `Ctrl`, scrollbar drags, selection and drags in the page and its frames, and the page's access keys. Text composed with a dead key or `Ctrl+Shift+U` cannot be cancelled. It is ended at its start by taking the focus from the field for a moment, and the page gets none of its composition or input events. A key of the Agent that arrives in that moment is sent again. The page can still see that something happened: `blur` and `focus`, `change` where the field's text had changed, and on a text field or text area a change of its `style` attribute, because the field is hidden and shown again. It does not cover:
 
@@ -72,7 +74,32 @@ Where it differs from Chrome:
 - Receipts list network requests and wait for them as in Chrome, from the Agent's first command on the tab.
 - Text and keys with a private use character (U+E000 to U+F8FF) are refused, because Firefox takes these for special keys.
 - The tools' own scripts run with the page's origin. A timer or a request that one has started can still run after Take over or Stop.
-- Captures and recordings are unavailable.
+- Recordings are unavailable.
+
+## Screenshots
+
+`browser_screenshot` works with the same options as in Chrome: `png`, `jpeg` and `webp`, `quality`, `fullPage`, `target`, `hiDpi`, `includeOverlay` and `path`. The overlay is out of the image unless asked for; the page is as it is, its own fixed elements and popovers included. The Shield keeps blocking while the overlay is out of sight. A tab behind another tab or window is captured too.
+
+The image is taken by the extension, with `tabs.captureTab`, only for a managed tab of the Agent's Space and only while the Agent has control. Take over cancels a capture under way, and an image taken before a Pause is taken again after Resume. A tab with a JavaScript dialog cannot be captured. A large image passes from the Broker to the MCP server in several pieces.
+
+- Firefox captures no WebP, so a `webp` image is encoded from a PNG.
+- Image pixels are CSS pixels, or with `hiDpi` the page's device pixels. The page zoom is not applied.
+- An image of more than 48 MiB as base64 text fails with `UNSUPPORTED`, and a page too tall or wide for Firefox's canvas fails with `INTERNAL`.
+
+## Overview, side panel and Give-back note
+
+The Overview works as in Chrome, with previews, Take over, Pause, Resume, Stop, Hand back, Assign, Rename, New Space and closing. A preview is never taken of a Space that the Person has taken over. It lacks:
+
+- Restoring and forgetting Saved Spaces, which Firefox does not keep yet.
+- **Notify me** and the notification for a Hand-off. The switch is not shown.
+- Opening the side panel. Firefox opens a sidebar only for its own button or a shortcut, so the card's menu item opens the Space and names the shortcut.
+
+The side panel is Firefox's sidebar. `Ctrl+Alt+Y` opens it on a Space page, also while the Agent drives, and Firefox's sidebar button opens it anywhere. The Dock cannot open it. Its shortcut is no `Alt+Shift` key: Firefox acts on a page's access key on such a key before any command, which would move the focus under an Agent that types and leave the sidebar shut. So if the Person changes it to an `Alt+Shift` key, the overlay cancels it as any other key and it opens nothing on a Space page; Firefox's sidebar button still does. The keyboard stays on the page when it opens, so click in the panel to type there. It has only the Controls: the Repro, Network and Console views of Chrome's panel are not in Firefox.
+
+The Give-back note and element pointers work as in Chrome. What the Person types in the panel reaches no page, and the draft is kept where no content script reads it. For a pointer the Broker, not the page, finds what is at the point, in the `browser-pact` sandbox of the frame. Frames of other origins can be pointed into. The limits:
+
+- An element inside a closed shadow root cannot be pointed at; the pointer names the element that holds the root.
+- A pointer's ref is stale once its frame shows another document.
 
 ## Drag, upload, dialogs and downloads
 

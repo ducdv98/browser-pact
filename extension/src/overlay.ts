@@ -12,7 +12,7 @@ import { createGate, fromTouch } from './overlay-gate.ts';
 import { listen } from './kept-listeners.ts';
 import { nextPaint } from './next-paint.ts';
 import { pageFocus, restoreFocus } from './page-focus.ts';
-import { matchesShortcut } from './shortcut.ts';
+import { leftToBrowser, matchesShortcut } from './shortcut.ts';
 
 const topFrame = window === window.top;
 const host = document.createElement('browser-pact-overlay');
@@ -197,7 +197,11 @@ function filterInput(event: Event) {
     const found = shortcuts.find(({ shortcut }) => matchesShortcut(event, [shortcut]));
     // The Agent's key is for the page, and Firefox must not take it for its command.
     if (found && gate.isAgentInput(event)) event.preventDefault();
-    else if (found) {
+    else if (found?.gesture && leftToBrowser(event)) {
+      // The page does not get it, but it is not cancelled, so that the browser does.
+      event.stopImmediatePropagation();
+      return;
+    } else if (found) {
       event.stopImmediatePropagation();
       event.preventDefault();
       if (event.type === 'keydown' && !event.repeat) send({ type: 'shortcut', command: found.command });
@@ -445,11 +449,15 @@ function setState(next: DockState | null) {
   }
   if (shield || dock) {
     if (!host.isConnected) raise();
-    dock?.render({ ...next, recording: recordingMode !== null });
+    dock?.render({ ...next, recording: recordingMode !== null, panelKey: panelKey() });
     dockPointer?.refresh();
   } else {
     host.remove();
   }
+}
+
+function panelKey() {
+  return shortcuts.find(({ command }) => command === 'open-panel')?.shortcut;
 }
 
 function syncVisualVisibility() {
@@ -523,7 +531,7 @@ function connect() {
     if (message.type === 'record-mode') {
       recordingMode = message.mode;
       syncVisualVisibility();
-      if (state) dock?.render({ ...state, recording: recordingMode !== null });
+      if (state) dock?.render({ ...state, recording: recordingMode !== null, panelKey: panelKey() });
       if ('id' in message) replyVisibility(port, message.id, message.mode !== null);
       return;
     }

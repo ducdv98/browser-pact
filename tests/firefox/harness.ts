@@ -196,8 +196,8 @@ exec ${quote(executable)} "${'${args[@]}'}"${options.traceCommands
         async call(name: string, args: Record<string, unknown> = {}) {
           try {
             const result = await client.callTool({ name, arguments: args }, undefined, { timeout: 45_000, signal: t.signal });
-            const content = result.content as { type: string; text?: string }[];
-            return { isError: !!result.isError, text: content[0]?.text ?? '' };
+            const content = result.content as { type: string; text?: string; data?: string; mimeType?: string }[];
+            return { isError: !!result.isError, text: content[0]?.text ?? '', content };
           } catch (error) {
             t.diagnostic(diagnostics + await readFile(brokerLog, 'utf8').catch(() => ''));
             throw error;

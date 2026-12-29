@@ -6,6 +6,7 @@
 
 import type { WalkedDocument, WalkedNode } from '../shared/firefox-commands.ts';
 import type { TargetSpec } from '../shared/target.ts';
+import type { Box as FrameBox } from '../extension/src/overlay-messages.ts';
 
 interface SandboxState {
   token: string;
@@ -19,18 +20,27 @@ interface SandboxState {
 /** Longest piece of one reply. Escaped, it stays within what the Session holder passes on. */
 export const CHUNK_LENGTH = 500_000;
 
-export function walkDocument(withNodes: boolean, chunkLength: number) {
+/** What the sandbox of a document keeps between calls. */
+export function sandboxState() {
   // A symbol, because no name or ID in the page can stand for one.
   const sandbox = globalThis as typeof globalThis & { [key: symbol]: SandboxState | undefined };
-  const state = sandbox[Symbol.for('browser-pact')] ??= { token: crypto.randomUUID(), next: 1, ids: new WeakMap(), chunks: [], targets: new Map<number, WeakRef<object>>() };
-  const idOf = (target: object, part = '') => {
-    let parts = state.ids.get(target);
-    if (!parts) state.ids.set(target, parts = new Map());
-    let id = parts.get(part);
-    if (id === undefined) parts.set(part, id = state.next++);
-    if (target instanceof Element && !part && !state.targets.has(id)) state.targets.set(id, new WeakRef(target));
-    return id;
-  };
+  return sandbox[Symbol.for('browser-pact')] ??= { token: crypto.randomUUID(), next: 1, ids: new WeakMap(), chunks: [], targets: new Map<number, WeakRef<object>>() };
+}
+
+/** The node ID of an element, or of a part of it, which stays for as long as the document. */
+export function nodeId(state: SandboxState, target: object, part = '') {
+  let parts = state.ids.get(target);
+  if (!parts) state.ids.set(target, parts = new Map());
+  let id = parts.get(part);
+  if (id === undefined) parts.set(part, id = state.next++);
+  if (target instanceof Element && !part && !state.targets.has(id)) state.targets.set(id, new WeakRef(target));
+  return id;
+}
+
+/** `walkDocument`, `matchRoot` and `pickAt` are sent to Firefox with `sandboxState` and `nodeId`. */
+export function walkDocument(withNodes: boolean, chunkLength: number) {
+  const state = sandboxState();
+  const idOf = (target: object, part = '') => nodeId(state, target, part);
 
   const nodes: WalkedNode[] = [];
   const owners: WalkedDocument['owners'] = [];
@@ -449,12 +459,35 @@ export function matchRoot(
   try {
     const found = find(spec);
     const first = found[0];
-    let parts = first && state.ids.get(first);
-    if (first && !parts) state.ids.set(first, parts = new Map());
-    if (parts && !parts.has('')) parts.set('', state.next++);
-    if (parts) state.targets.set(parts.get('')!, new WeakRef(first));
-    return JSON.stringify({ total: found.total, visibleCount: found.visibleCount, info: found.info, id: parts?.get('') });
+    const id = first && nodeId(state, first);
+    return JSON.stringify({ total: found.total, visibleCount: found.visibleCount, info: found.info, id });
   } catch (error) {
     return JSON.stringify({ invalid: (error as Error).message });
   }
 }
+
+/**
+ * What is at a point of the frame's view, as Chrome's picker finds it: the control around it, through open shadow
+ * roots. An iframe comes back as its window, to be asked in turn. `hit`, `semanticTarget`, `labelFor`,
+ * `frameContentBox` and `transformOf` are the extension's own, sent along.
+ */
+export function pickAt(x: number, y: number) {
+  let element: Element | null = hit.call(document, x, y);
+  while (element?.shadowRoot) {
+    const inner: Element | null = hit.call(element.shadowRoot, x, y);
+    if (!inner) break;
+    element = inner;
+  }
+  if (!element || /^(embed|object)$/.test(element.localName)) return null;
+  if (element instanceof HTMLIFrameElement || element instanceof HTMLFrameElement) {
+    return [element.contentWindow, JSON.stringify({ box: frameContentBox(element) })];
+  }
+  const target = semanticTarget.call(element);
+  const state = sandboxState();
+  return [null, JSON.stringify({ token: state.token, id: nodeId(state, target), address: location.href, ...labelFor.call(target) })];
+}
+// Sent to Firefox with `pickAt`, where they are its helpers.
+declare const hit: (this: Document | ShadowRoot, x: number, y: number) => Element | null;
+declare const semanticTarget: (this: Element) => Element;
+declare const labelFor: (this: Element) => { kind: string; label: string };
+declare const frameContentBox: (frame: HTMLIFrameElement | HTMLFrameElement) => FrameBox | null;

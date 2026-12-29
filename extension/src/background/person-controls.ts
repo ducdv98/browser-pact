@@ -1,4 +1,4 @@
-import { cancelledKeysStopShortcuts, openPanel } from '#extension-platform';
+import { cancelledKeysStopShortcuts, gestureCommands, openPanel } from '#extension-platform';
 import { shieldActive } from '../../../shared/control.ts';
 import { dockView } from '../dock.ts';
 import type { DockAction, DockState } from '../dock.ts';
@@ -109,7 +109,8 @@ export function registerPersonControls(registry: SpaceRegistry, recovered: Promi
     if (cancelledKeysStopShortcuts) {
       // Read for each document, so a shortcut that the Person changed counts from the next page.
       void chrome.commands.getAll().then((commands) => {
-        const shortcuts = commands.flatMap(({ name, shortcut }) => name && shortcut ? [{ command: name, shortcut }] : []);
+        const shortcuts = commands.flatMap(({ name, shortcut }) => name && shortcut
+          ? [{ command: name, shortcut, gesture: gestureCommands.includes(name) }] : []);
         if (ports.has(port)) send(port, { type: 'shortcuts', shortcuts });
       });
     }

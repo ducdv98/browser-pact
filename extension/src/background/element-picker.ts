@@ -1,9 +1,14 @@
 import { MAX_GIVE_BACK_POINTERS } from '../../../shared/protocol.ts';
 import type { PickInput, PickMode } from '../overlay-messages.ts';
-import type { DebuggerSessions } from './debugger-sessions.ts';
+import type { ElementPointer } from '../../../shared/protocol.ts';
 import type { GiveBackNotes } from './give-back-notes.ts';
 import type { OverlayChannel } from './overlay-channel.ts';
 import type { SpaceTab } from './spaces.ts';
+
+/** Finds what is at a point of a tab's view: with the debugger, or in Firefox through the Broker. */
+export interface PointerInspector {
+  pickElement(tab: SpaceTab, point: { x: number; y: number }, signal: AbortSignal): Promise<ElementPointer | undefined>;
+}
 
 const cannotPick = 'This page or frame cannot be pointed at.';
 type Pick = {
@@ -20,13 +25,13 @@ export class ElementPicker {
   private readonly pending = new Map<number, Pick>();
   private readonly feedback = new WeakMap<SpaceTab, string>();
   private readonly channel: OverlayChannel;
-  private readonly debuggerSessions: DebuggerSessions;
+  private readonly inspector: PointerInspector;
   private readonly notes: GiveBackNotes;
   private readonly changed: () => void;
 
-  constructor(channel: OverlayChannel, debuggerSessions: DebuggerSessions, notes: GiveBackNotes, changed: () => void) {
+  constructor(channel: OverlayChannel, inspector: PointerInspector, notes: GiveBackNotes, changed: () => void) {
     this.channel = channel;
-    this.debuggerSessions = debuggerSessions;
+    this.inspector = inspector;
     this.notes = notes;
     this.changed = changed;
     chrome.tabs.onActivated.addListener(({ windowId, tabId }) => {
@@ -103,7 +108,7 @@ export class ElementPicker {
     if (frameId !== 0 || pick.top !== port || pick.inspecting) return;
     pick.inspecting = true;
     const signal = AbortSignal.any([pick.lifetime.signal, AbortSignal.timeout(3_000)]);
-    void this.debuggerSessions.pickElement(tab, input.point, signal).then((pointer) => {
+    void this.inspector.pickElement(tab, input.point, signal).then((pointer) => {
       if (signal.aborted) return this.finish(pick, cannotPick);
       if (pointer) this.notes.addPointer(tab.space, pointer);
       this.finish(pick, pointer ? undefined : cannotPick);

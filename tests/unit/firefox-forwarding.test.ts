@@ -124,3 +124,12 @@ test('a release is forwarded also while the step before it is still under way', 
   holder.send({ t: 'result', id: press.id, ok: true, result: {} });
   assert.partialDeepStrictEqual(await holder.receive('command'), { method: 'input.releaseActions', params: { context: 'tab' } });
 });
+
+test('the Broker answers a Person step of another kind with an error, and runs nothing', linux, async (t) => {
+  const { extension, holder } = await forwarding(t);
+  holder.send({ t: 'welcome' });
+  extension.send({ t: 'firefox.step', requestId: -1, id: 1, step: { kind: 'reload', context: 'tab', wait: 'complete' } });
+  extension.send({ t: 'ping', n: 1 });
+  const reply = await extension.receive('firefox.done');
+  assert.partialDeepStrictEqual(reply, { requestId: -1, id: 1, ok: false, error: { code: 'BAD_REQUEST' } });
+});

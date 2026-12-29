@@ -29,8 +29,16 @@ export function firefoxPerson(t: TestContext) {
       await delay(15);
     }
   }
+  /** Where on the screen a colour is, by every second pixel of every second row. */
+  async function find([red, green, blue]: readonly number[]) {
+    const found = once(child.stdout, 'data');
+    child.stdin.write(`find ${red} ${green} ${blue}\n`);
+    const [, count, left, top, right, bottom] = String((await within(found, 'the look at the screen', 30_000))[0]).trim().split(' ').map(Number);
+    return { count, left, top, width: count ? right - left + 2 : 0, height: count ? bottom - top + 2 : 0 };
+  }
   const move = ({ x, y }: Point) => send(`move ${Math.round(x)} ${Math.round(y)}`);
   return {
+    find,
     move,
     /** One command of the input process, such as `down 1`. */
     send,

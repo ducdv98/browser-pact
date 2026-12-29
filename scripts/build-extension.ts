@@ -23,6 +23,9 @@ const firefoxManifest = {
   commands: {
     'toggle-control': { ...manifestSource.commands['toggle-control'], suggested_key: { default: 'Alt+Shift+K' } },
     'open-overview': { ...manifestSource.commands['open-overview'], suggested_key: { default: 'Alt+Shift+O' } },
+    // Firefox runs this one itself, so the page gets the key too. On an Alt+Shift key, a page's access key would act first,
+    // moving the focus under an Agent that types, and the sidebar would stay shut. Alt+Ctrl keys are no access keys.
+    'open-panel': { ...manifestSource.commands['open-panel'], suggested_key: { default: 'Ctrl+Alt+Y' } },
   },
 };
 

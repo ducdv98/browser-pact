@@ -289,6 +289,8 @@ export type AgentEvent =
 
 export type ClientToBroker = Hello | Request;
 export type BrokerToClient = Welcome | Response
+  /** A piece of the JSON of a large result. The reply that follows the last one ends it. */
+  | { t: 'part'; id: number; data: string }
   | { t: 'bye'; error: ProtocolError }
   | { t: 'evt'; event: AgentEvent };
 

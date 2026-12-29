@@ -138,7 +138,11 @@ export type OverlayRequest =
   | GateReply;
 
 /** The command shortcuts, for a browser that does not act on a shortcut whose key the Shield cancelled. */
-export type ShortcutList = { type: 'shortcuts'; shortcuts: { command: string; shortcut: string }[] };
+export type ShortcutList = {
+  type: 'shortcuts';
+  /** `gesture`: only the browser itself can carry it out, from the key. */
+  shortcuts: { command: string; shortcut: string; gesture?: boolean }[];
+};
 
 export type OverlayUpdate =
   | ShortcutList

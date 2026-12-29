@@ -25,3 +25,11 @@ export function matchesShortcut(event: Keys, shortcuts: readonly string[]) {
       && event.ctrlKey === parts.includes('Ctrl') && event.metaKey === parts.includes('Command');
   });
 }
+
+/**
+ * Whether a key that only the browser's own command can act on may be left uncancelled. Firefox acts on a page's access
+ * key on an `Alt+Shift` key first, moving the focus, so such a key is cancelled like any other.
+ */
+export function leftToBrowser(event: Pick<Keys, 'altKey' | 'ctrlKey' | 'shiftKey'>) {
+  return !(event.altKey && event.shiftKey && !event.ctrlKey);
+}

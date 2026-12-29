@@ -1,4 +1,4 @@
-import { openPanel, spaceFeaturesUnavailable } from '#extension-platform';
+import { openPanel } from '#extension-platform';
 import { protocolError } from '../../../shared/protocol-error.ts';
 import { cardModel } from '../overview/cards.ts';
 import { isOverviewSender } from '../overview/messages.ts';
@@ -73,10 +73,6 @@ export function registerOverviewActions(registry: SpaceRegistry, recovered: Prom
 
   chrome.runtime.onMessage.addListener((request, sender, reply: (result: OverviewActionResult) => void) => {
     if (request?.type !== 'overview-action' || !actions.has(request.action) || !isOverviewSender(sender)) return;
-    if (spaceFeaturesUnavailable) {
-      reply({ ok: false, code: 'UNSUPPORTED', error: spaceFeaturesUnavailable });
-      return;
-    }
     void act(request).then(() => reply({ ok: true }), (error) => {
       reply({ ok: false, error: protocolError(checkedFailure(error)).message });
     });

@@ -1,4 +1,4 @@
-import { spaceFeaturesUnavailable } from '#extension-platform';
+import { noticesAvailable, panelOpensByClick } from '#extension-platform';
 import { activeTab, cardModel, filterCounts, matchesFilter } from './cards.ts';
 import type { CardFilter, OverviewSpace } from './cards.ts';
 import { OVERVIEW_PORT } from './messages.ts';
@@ -28,9 +28,11 @@ const savedSection = element('saved-spaces');
 const savedList = element('saved-list');
 const notifyMe = hook<HTMLButtonElement>(document, 'notify-me');
 
-if (spaceFeaturesUnavailable) {
-  connectionStatus.textContent = spaceFeaturesUnavailable;
-  filters.hidden = notifyMe.hidden = true;
+notifyMe.hidden = !noticesAvailable;
+/** What opens the side panel, where a click in this page cannot. */
+let panelKey: string | undefined;
+if (!panelOpensByClick) {
+  void chrome.commands.getAll().then((commands) => { panelKey = commands.find(({ name }) => name === 'open-panel')?.shortcut; });
 }
 
 const theme = matchMedia('(prefers-color-scheme: dark)');
@@ -240,11 +242,15 @@ function createCard(initial: OverviewSpace) {
     if (!menu.open) return;
     menuItems.append(element<HTMLTemplateElement>('space-menu-template').content.cloneNode(true));
     updateAssign();
+    if (!panelOpensByClick) {
+      setText(hook(menuItems, 'space-panel'), panelKey ? `Open Space, then press ${panelKey}` : 'Open Space');
+    }
     for (const action of ['rename', 'close', 'details', 'panel', 'stop', 'assign'] as const) {
       trustedClick(hook(menuItems, `space-${action}`), () => {
         menu.open = false;
         menuButton.focus();
-        if (action === 'panel' || action === 'stop') void sendAction({ action, spaceId });
+        if (action === 'panel') void sendAction({ action: panelOpensByClick ? action : 'open', spaceId });
+        else if (action === 'stop') void sendAction({ action, spaceId });
         else showDialog(space, action);
       });
     }
@@ -462,12 +468,8 @@ function connect() {
   connection.onMessage.addListener((message: OverviewUpdate) => {
     if (port !== connection) return;
     if (message.type === 'state') {
-      if (spaceFeaturesUnavailable) {
-        showStatus(message);
-        return;
-      }
       spaces = message.spaces.sort((a, b) => a.createdAt - b.createdAt || a.spaceId - b.spaceId);
-      if (!connected) void refreshNotifySwitch(connection);
+      if (!connected && noticesAvailable) void refreshNotifySwitch(connection);
       setConnected(true);
       showStatus(message);
       renderSaved(message.savedSpaces);

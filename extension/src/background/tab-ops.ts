@@ -1,6 +1,9 @@
 import { remainingSteps } from '../../../shared/input-steps.ts';
 import { debuggerAvailable, pendingTabUrl } from '#extension-platform';
 import { firefoxNavigationUrl } from '../../../shared/firefox-commands.ts';
+import type { FirefoxPick } from '../../../shared/firefox-commands.ts';
+import type { ElementPointer } from '../../../shared/protocol.ts';
+import { pointerDescription } from './element-pointer.ts';
 import { isLocalUrl, LOCAL_URL_MESSAGE } from '../../../shared/local-url.ts';
 import { CUT_SHORT, pausableTimer } from '../../../shared/executor.ts';
 import { inputOutcome, inputPaused, isInputPaused, isPointerMove } from '../../../shared/input-deadline.ts';
@@ -17,6 +20,7 @@ import type { FirefoxInputGate, SendInput } from './firefox-input.ts';
 import type { FirefoxObservation } from './firefox-observation.ts';
 import { dialogInTheWay } from './firefox-observation.ts';
 import type { Capture } from './capture.ts';
+import { captureBetweenPauses } from './firefox-capture.ts';
 import { FirefoxNavigation } from './firefox-navigation.ts';
 import type { SendFirefoxStep } from './firefox-navigation.ts';
 
@@ -197,7 +201,52 @@ export class TabOperations {
   }
 
   screenshot(agent: Agent, args: OperationArgs['screenshot'], queuedSignal?: AbortSignal) {
-    return this.onTab(agent, args.tabId, (tab, signal) => this.capture.capture(tab, args, signal), { method: 'screenshot', deadlineMs: 30_000, queuedSignal });
+    return this.onTab(agent, args.tabId, (tab, signal) => this.firefox ? this.firefoxScreenshot(agent, tab, args, signal)
+      : this.capture.capture(tab, args, signal), { method: 'screenshot', deadlineMs: 30_000, queuedSignal });
+  }
+
+  /** As a read of the page: nothing of a page the Agent may not see, and nothing taken before a pause. */
+  private async firefoxScreenshot(agent: Agent, tab: SpaceTab, args: OperationArgs['screenshot'], signal: AbortSignal) {
+    const inspect = () => this.debuggerSessions.inspect(tab);
+    const refuse = async () => {
+      const url = (await inspect()).url ?? '';
+      if (isLocalUrl(url)) throw localFailure();
+      // A blank tab, and the extension's own page that a tab is prepared with, show nothing.
+      if (url !== 'about:blank' && !url.startsWith(chrome.runtime.getURL('firefox-tab.html') + '#') && !firefoxNavigationUrl(url)) {
+        throw failure('PROTECTED_PAGE', 'Firefox protects this page. Open a web page in a new tab.');
+      }
+    };
+    return captureBetweenPauses(tab.space.queue.executor,
+      // Waits while the Agent is paused.
+      () => this.registry.mutate(tab.space, agent, signal, () => undefined), refuse, async () => {
+        if (this.observation!.dialogs.has(tab.tabId)) throw dialogInTheWay();
+        return this.capture.capture(tab, args, signal);
+      });
+  }
+
+  /**
+   * What the Person points at in a Firefox tab, while they have control. The Broker looks at the page in its own
+   * sandbox, so the page has no part in the answer.
+   */
+  async pickElement(tab: SpaceTab, point: { x: number; y: number }, signal: AbortSignal, approve: SendFirefoxStep): Promise<ElementPointer | undefined> {
+    const still = () => {
+      signal.throwIfAborted();
+      tab.lifetime.signal.throwIfAborted();
+      if (tab.space.summary.control !== 'USER_CONTROL') throw failure('USER_IN_CONTROL', 'The Person no longer has control.');
+    };
+    const inspect = () => this.debuggerSessions.inspect(tab);
+    const step: SendFirefoxStep = async (next) => {
+      still();
+      return approve(next, signal);
+    };
+    const context = await this.firefox!.context(tab, await inspect(), step, async (run) => { still(); return run(); }, signal);
+    const found = await step<FirefoxPick | null>({ kind: 'pick', context, point }, signal);
+    still();
+    if (!found) return;
+    return {
+      id: crypto.randomUUID(), description: pointerDescription(found.kind, found.label, found.address),
+      target: { tabId: tab.tabId, frameId: found.frameId, loaderId: found.token, backendNodeId: found.id },
+    };
   }
 
   inputBatch(agent: Agent, args: OperationArgs['input.batch'], queuedSignal?: AbortSignal, approve?: SendFirefoxStep) {

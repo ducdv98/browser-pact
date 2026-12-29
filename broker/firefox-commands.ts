@@ -1,12 +1,17 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { gzipSync } from 'node:zlib';
 import { declaration, fieldDeps, findElements } from '../mcp/page-scripts.ts';
+import { hit, labelFor, semanticTarget } from '../extension/src/background/element-pointer.ts';
+import { toFramePoint } from '../extension/src/background/frame-input-routing.ts';
+import { frameContentBox, transformOf } from '../extension/src/frame-box.ts';
+import type { Box } from '../extension/src/overlay-messages.ts';
+import { isLocalUrl } from '../shared/local-url.ts';
 import { firefoxNavigationUrl } from '../shared/firefox-commands.ts';
-import type { FirefoxFrame, FirefoxStep, WalkedDocument } from '../shared/firefox-commands.ts';
+import type { FirefoxFrame, FirefoxPick, FirefoxStep, WalkedDocument } from '../shared/firefox-commands.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 import { MAX_BUFFER_BYTES } from './client-io.ts';
 import { performInput, runPageScript, setFiles } from './firefox-input.ts';
-import { CHUNK_LENGTH, matchRoot, readChunk, walkDocument } from './firefox-walker.ts';
+import { CHUNK_LENGTH, matchRoot, nodeId, pickAt, readChunk, sandboxState, walkDocument } from './firefox-walker.ts';
 
 /** How long a navigation that does not wait for the load may take to be refused. */
 const UNANSWERED_MS = 1_000;
@@ -33,7 +38,7 @@ async function call(command: Command, context: string, functionDeclaration: stri
 
 /** One frame's document and the contexts of its iframes, in the order of `document.owners`. */
 async function readDocument(command: Command, context: string, withNodes: boolean) {
-  const reply = await call(command, context, walkDocument.toString(),
+  const reply = await call(command, context, declaration(walkDocument, { sandboxState, nodeId }),
     [{ type: 'boolean', value: withNodes }, { type: 'number', value: CHUNK_LENGTH }]);
   const [count, first, ...windows] = reply.value as Remote[];
   let json = first.value as string;
@@ -59,7 +64,7 @@ async function readFrames(command: Command, step: Extract<FirefoxStep, { kind: '
     const frame: FirefoxFrame = { frameId: node.context, parentFrameId, owner, document };
     if (spec) {
       const match = await call(command, node.context, declaration(
-        function (value: typeof spec) { return matchRoot(findElements, value); }, { matchRoot, findElements, ...fieldDeps }),
+        function (value: typeof spec) { return matchRoot(findElements, value); }, { matchRoot, findElements, nodeId, ...fieldDeps }),
       [{ type: 'object', value: [['kind', { type: 'string', value: spec.kind }], ['value', { type: 'string', value: spec.value }]] }]);
       frame.match = JSON.parse(match.value as string);
     }
@@ -82,6 +87,33 @@ async function readFrames(command: Command, step: Extract<FirefoxStep, { kind: '
   return frames;
 }
 
+/** What is at a point of a tab's view, looked for frame by frame. */
+async function pick(command: Command, top: string, point: { x: number; y: number }): Promise<FirefoxPick | null> {
+  if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) {
+    throw new ProtocolFailure({ code: 'BAD_REQUEST', message: 'Invalid Firefox point.' });
+  }
+  const source = declaration(pickAt, { hit, semanticTarget, labelFor, frameContentBox, transformOf, sandboxState, nodeId });
+  let context = top;
+  let { x, y } = point;
+  for (let depth = 0; depth < 50; depth++) {
+    const reply = await call(command, context, source, [{ type: 'number', value: x }, { type: 'number', value: y }]);
+    if (reply.type !== 'array') return null;
+    const [window, found] = reply.value as Remote[];
+    const value = JSON.parse(found.value as string);
+    if (window.type !== 'window') {
+      if (isLocalUrl(value.address)) return null;
+      const { token, id, kind, label, address } = value;
+      return { frameId: context, token, id, kind, label, address };
+    }
+    const next = (window.value as { context?: string }).context;
+    const inside = value.box ? toFramePoint({ x, y }, value.box as Box) : null;
+    if (!next || !inside) return null;
+    context = next;
+    ({ x, y } = inside);
+  }
+  return null;
+}
+
 export async function executeFirefoxStep(command: Command, step: FirefoxStep, release: Command = command): Promise<unknown> {
   if (step.kind === 'context') {
     if (!Array.isArray(step.frameIds) || !step.frameIds.length
@@ -99,6 +131,7 @@ export async function executeFirefoxStep(command: Command, step: FirefoxStep, re
     throw new ProtocolFailure({ code: 'BAD_REQUEST', message: 'Invalid Firefox browsing context.' });
   }
   switch (step.kind) {
+    case 'pick': return pick(command, step.context, step.point);
     case 'script': return runPageScript(command, step);
     case 'input': return performInput(command, step, release);
     case 'upload': return setFiles(command, step);

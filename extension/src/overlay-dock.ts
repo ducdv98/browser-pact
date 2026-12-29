@@ -1,5 +1,5 @@
-import { panelAvailable } from '#extension-platform';
-import { clampDockPosition, clampFraction, defaultDockPosition, dockRevealMs, dockView, dockVisibility, tuckFor } from './dock.ts';
+import { panelOpensByClick } from '#extension-platform';
+import { clampDockPosition, clampFraction, defaultDockPosition, dockRevealMs, dockView, dockVisibility, tuckFor, withPanelKey } from './dock.ts';
 import type { DockPosition, DockState } from './dock.ts';
 import type { OverlayRequest } from './overlay-messages.ts';
 import { fromTouch } from './overlay-gate.ts';
@@ -38,7 +38,11 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
   line2.className = 'line2';
   const controls = document.createElement('div');
   controls.className = 'controls';
-  content.append(heading, line2, controls);
+  const hint = document.createElement('div');
+  hint.className = 'line2';
+  hint.hidden = true;
+  // Above the buttons, so that they stay where they are.
+  content.append(heading, line2, hint, controls);
   const tab = button('Controls');
   tab.dataset.testid = 'dock-tab';
   tab.prepend(productIcon());
@@ -249,7 +253,7 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
     render(state: DockState) {
       setRecording(state.recording === true, state.userReason === 'handoff');
       const full = dockView(state);
-      const next = panelAvailable ? full : { ...full, buttons: full.buttons.filter((action) => action !== 'Side panel') };
+      const next = panelOpensByClick ? full : withPanelKey(full, state.panelKey);
       // The Agent's own Tab must pass the Dock by. moveFocus() brings the Person here instead.
       const tabIndex = state.control === 'AGENT_CONTROL' || state.control === 'AGENT_PAUSED' ? -1 : 0;
       const swap = controlState !== state.control || view?.line1 !== next.line1;
@@ -262,6 +266,8 @@ export function createDock(send: (request: OverlayRequest) => void, isAgentInput
       mark.hidden = !next.mark;
       line1.textContent = next.line1;
       line2.textContent = next.line2;
+      hint.textContent = next.hint ?? '';
+      hint.hidden = !next.hint;
       if (buttonsChanged) {
         controls.replaceChildren(...next.buttons.map((action) => {
           const control = button(action);

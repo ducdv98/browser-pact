@@ -163,7 +163,7 @@ test('Firefox installs the extension cleanly and opens the Overview', { timeout:
       if (document.readyState !== 'complete') {
         await new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
       }
-      const reply = await chrome.runtime.sendMessage({ type: 'overview-action', action: 'create' });
+      const reply = await chrome.runtime.sendMessage({ type: 'overview-action', action: 'restore', spaceId: 1 });
       const saved = await chrome.runtime.sendMessage({ type: 'overview-action', action: 'list-saved' });
       const browserStatus = document.querySelector('#browser-status');
       for (let attempt = 0; !browserStatus?.textContent && attempt < 20; attempt++) {
@@ -201,8 +201,9 @@ test('Firefox installs the extension cleanly and opens the Overview', { timeout:
   assert.equal(state.title, 'Spaces · browser-pact');
   assert.equal(state.heading, 'Spaces');
   assert.equal(state.browser, 'Firefox', JSON.stringify(state));
-  assert.match(state.status, /unavailable in Firefox/);
-  assert.equal(state.canCreate, false);
+  // The line of a lost connection keeps its first text and is hidden.
+  assert.equal(state.status, 'Reconnecting to Spaces…');
+  assert.equal(state.canCreate, true);
   assert.equal(state.reply.ok, false);
   assert.equal(state.reply.code, 'UNSUPPORTED');
   assert.match(state.reply.error, /unavailable in Firefox/);
