@@ -30,3 +30,10 @@ Spec: [../spec.md](../spec.md)
 - The review fixes were not reviewed a second time.
 
 2026-12-29: The input-race test is intermittent. Under the Person's dead-key input the page can see one or two extra `input` events (401 or 402 for 400 keys), on this ticket's own code too. The field's text is correct and no click or key of the Person landed. To be fixed separately.
+
+2026-12-29: Race fixed and merged. Typecheck, 329 unit tests, 68 Firefox tests and all 53 Chrome e2e files pass on the final code; not run in CI, and the fix had no separate review.
+
+- Cause: the Person's composed text was ended too late, so the page saw extra `input` events, and a field could stay composing so that the Agent's typing fired none.
+- The page can still see `blur`, `focus`, sometimes `change`, and a `style` change on a text field. Untried: IBus-style input methods, `designMode`, keeping the scroll position of a text area.
+- Seen once, cause unknown: `browser_type fills fields, in frames too, and every character arrives` failed in one full run. It passed 40 times alone on the fixed tree and in the next full run.
+- The cross-origin race test can end in `USER_IN_CONTROL` when its simulated Person presses Tab and then Return between Agent batches, which is Take over on the Dock. Inferred from a probe, not caught in the test itself.
