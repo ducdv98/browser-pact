@@ -227,6 +227,8 @@ function filterInput(event: Event) {
     return;
   }
   if (dock?.dragging(event) || overDock) return;
+  // The key would miss its field, which has no focus for a moment: it is sent again.
+  if (unfocused && event.type === 'keydown' && gate.isAgentInput(event)) gate.holdBack();
   if (gate.admits(event)) return;
   event.stopImmediatePropagation();
   // A cancelled pointerdown would make Chrome hold back the Agent's mousedown too.
@@ -242,18 +244,56 @@ function returnFocus() {
 
 if (!topFrame) listen(window, 'focus', (event) => { if (event.target === window) returnFocus(); }, { capture: true });
 for (const type of inputEvents) listen(window, type, filterInput, { capture: true, passive: false });
-// A key that the Shield cancels can still start composed text, which nothing can cancel. Taking the focus away ends it.
-if (overlayOutlivesExtension) listen(window, 'compositionstart', (event) => {
+/** A field that lost the focus to end the Person's composed text, and has not got it back yet. */
+let unfocused: HTMLElement | undefined;
+
+/**
+ * The editor of a text field stays composing when the composed text is ended at its start, and the Agent's keys then make
+ * no `input` event there. Firefox gives the field a new editor when it is shown again.
+ */
+function renewEditor(field: HTMLInputElement | HTMLTextAreaElement) {
+  const style = field.getAttribute('style');
+  const { scrollLeft, scrollTop } = field;
+  field.style.setProperty('display', 'none', 'important');
+  // Reading the style applies it, without a layout that would move the page.
+  void getComputedStyle(field).display;
+  if (style === null) field.removeAttribute('style');
+  else field.setAttribute('style', style);
+  field.scrollTo({ left: scrollLeft, top: scrollTop, behavior: 'instant' });
+}
+
+/**
+ * A key that the Shield cancels can still start composed text, which nothing can cancel. Taking the focus away ends it,
+ * and the page hears of none of it.
+ */
+function filterComposed(event: Event) {
   if (!event.isTrusted || !shield) return;
+  // The text of the Agent's keys is typed, and never composed. A checkbox or a list makes an `input` that has no type.
+  const { inputType, data } = event as InputEvent;
+  if (event.type === 'input' || event.type === 'beforeinput') {
+    if (!inputType?.includes('Composition')) return;
+  } else if (event.type === 'textInput' && data) return;
   event.stopImmediatePropagation();
-  const field = event.composedPath()[0] as HTMLElement;
-  const refocus = () => field.focus?.({ preventScroll: true });
+  if (event.type !== 'compositionstart') return;
+  // The event names only the host of a field that is in a closed shadow root.
+  const field = pageFocus() as HTMLElement | null;
+  if (!field || field === document.body && unfocused) return;
   field.blur?.();
-  // The Agent's keys compose nothing, so this is the Person's also during an action, when the next key of the Agent
-  // must find the field with the focus.
-  if (gate.armed) refocus();
-  else setTimeout(refocus);
-}, { capture: true });
+  unfocused = field;
+  // Firefox's editor learns of the composition after this listener, and must not have the focus back by then.
+  setTimeout(() => {
+    const field = unfocused;
+    unfocused = undefined;
+    if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) renewEditor(field);
+    field?.focus?.({ preventScroll: true });
+  });
+}
+
+if (overlayOutlivesExtension) {
+  for (const type of ['compositionstart', 'compositionupdate', 'compositionend', 'beforeinput', 'textInput', 'input']) {
+    listen(window, type, filterComposed, { capture: true });
+  }
+}
 
 function raiseInto(parent: Element) {
   if (host.parentElement !== parent) parent.append(host);
@@ -508,8 +548,15 @@ function connect() {
     }
     if (message.type !== 'state') {
       if (message.type === 'gate-arm' && message.inert) dock?.cancelDrag();
-      if (message.type === 'gate-focus') returnFocus();
-      return gate.handle(message);
+      const handle = () => {
+        if (message.type === 'gate-focus') returnFocus();
+        gate.handle(message);
+      };
+      // These ask for the field with the focus, which has it again after the timer that is under way.
+      if (unfocused && (message.type === 'gate-focus' || message.type === 'gate-check' || message.type === 'gate-mark')) {
+        setTimeout(handle);
+      } else handle();
+      return;
     }
     clearTimeout(expiry);
     if (message.state) {

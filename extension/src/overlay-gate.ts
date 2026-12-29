@@ -27,6 +27,7 @@ const BUTTON_TYPES = {
 const KEY_TYPES = { down: new Set(['keydown', 'keypress']), up: new Set(['keyup']) };
 /** Events that one step makes only once. A second one is the Person's. */
 const SINGLE_TYPES = new Set(['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'keydown', 'keyup']);
+const MODIFIER_KEYS = new Set(['Alt', 'Control', 'Meta', 'Shift']);
 const DRAG_TYPES = new Set(['dragstart', 'dragenter', 'dragover', 'dragleave', 'drop']);
 const TOLERANCE = 1.5;
 /** From the Agent's pointer to each side of the hole in the blocker. A page can round the place. */
@@ -512,6 +513,13 @@ export function createGate(options: {
     get armed() { return armed; },
     get touching() { return permit?.kind === 'touch'; },
     lateOverlay,
+    /** Refuses the Agent's key step, which then counts as late and is sent again, unless its key has gone down. */
+    holdBack() {
+      if (permit?.kind !== 'key'
+        || permit.keys?.some(({ type, key }, index) => used.has(index) && type === 'keydown' && !MODIFIER_KEYS.has(key))) return;
+      permit.until = -Infinity;
+      admitted = false;
+    },
     release() { endAwaited?.(); armed = false; permit = undefined; agentButtonDown = false; dragSecret = undefined; },
   };
 }
