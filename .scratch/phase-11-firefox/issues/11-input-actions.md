@@ -37,3 +37,5 @@ Spec: [../spec.md](../spec.md)
 - The page can still see `blur`, `focus`, sometimes `change`, and a `style` change on a text field. Untried: IBus-style input methods, `designMode`, keeping the scroll position of a text area.
 - Seen once, cause unknown: `browser_type fills fields, in frames too, and every character arrives` failed in one full run. It passed 40 times alone on the fixed tree and in the next full run.
 - The cross-origin race test can end in `USER_IN_CONTROL` when its simulated Person presses Tab and then Return between Agent batches, which is Take over on the Dock. Inferred from a probe, not caught in the test itself.
+
+**2026-12-29, open bug.** In one run of about 15 of "Composed text of the Person during the Agent's typing is nothing to an input", a `c` the Agent typed was missing from the field. It is a real lost key in the composed-text handling; the cause is not known and it did not recur in 14 later runs.
