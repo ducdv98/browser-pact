@@ -28,3 +28,5 @@ Spec: [../spec.md](../spec.md)
 - Not tested in real Firefox: `INPUT_BLOCKED` and `humanlike` clicks.
 - A tool script runs with the page's origin, and timers it leaves can outlive Take over or Stop. Chrome has no extra gate on `browser_evaluate` either.
 - The review fixes were not reviewed a second time.
+
+2026-12-29: The input-race test is intermittent. Under the Person's dead-key input the page can see one or two extra `input` events (401 or 402 for 400 keys), on this ticket's own code too. The field's text is correct and no click or key of the Person landed. To be fixed separately.
