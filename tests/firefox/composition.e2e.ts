@@ -14,7 +14,7 @@ import { firefoxPerson } from './person.ts';
  * that all of the Person's composed text is waiting before the first of it is handled.
  */
 async function textSite(t: TestContext, field: string) {
-  let log: { type: string; inputType?: string; data?: string | null; composing?: boolean }[] = [];
+  let log: { seq: number; type: string; inputType?: string; data?: string | null; composing?: boolean }[] = [];
   let value = '';
   let shield = false;
   let busy = false;
@@ -33,9 +33,13 @@ async function textSite(t: TestContext, field: string) {
         response.writeHead(200, { 'Content-Type': 'text/html' }).end(`<title>text</title>${field}<script>
           const field = window.shadowField ?? document.querySelector('#field');
           field.focus();
+          // Two reports can arrive in the other order than they left in, so each is numbered.
+          let seq = 0;
           for (const type of ['compositionstart', 'compositionupdate', 'compositionend', 'beforeinput', 'textInput', 'input']) {
-            addEventListener(type, ({ inputType, data, isComposing }) => fetch('/event', { method: 'POST',
-              body: JSON.stringify({ type, inputType, data, composing: isComposing }) }), { capture: true });
+            addEventListener(type, ({ inputType, data, isComposing }) => {
+              fetch('/event', { method: 'POST',
+                body: JSON.stringify({ seq: seq++, type, inputType, data, composing: isComposing }) });
+            }, { capture: true });
           }
           setInterval(async () => {
             const shield = document.elementFromPoint(innerWidth - 40, 4)?.localName === 'browser-pact-overlay';
@@ -55,7 +59,7 @@ async function textSite(t: TestContext, field: string) {
   assert.ok(address && typeof address === 'object');
   return {
     url: `http://127.0.0.1:${address.port}/`,
-    events: () => log,
+    events: () => log.toSorted((a, b) => a.seq - b.seq),
     value: () => value,
     clear() { log = []; },
     shield: () => until(async () => shield || undefined, 'the Shield to be up', t.signal),
