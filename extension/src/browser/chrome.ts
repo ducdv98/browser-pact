@@ -8,6 +8,9 @@ export const cancelledKeysStopShortcuts = false;
 /** The overlay hears that its port has closed, and removes itself. */
 export const overlayOutlivesExtension = false;
 
+/** Chrome keeps the Person's drag from the page before the overlay hears of it. */
+export const refusedDragsNeedNoEffect = false;
+
 /** The overlay of a frame of the same origin can call a function of the other's. */
 export const reachesFrameOverlay = true;
 

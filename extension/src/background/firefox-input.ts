@@ -6,6 +6,7 @@ import { ProtocolFailure } from '../../../shared/protocol-error.ts';
 import type { InputDocument, InputStep, JsonObject, OperationArgs } from '../../../shared/protocol.ts';
 import type { HitResult, Permit, PermitReport } from '../overlay-messages.ts';
 import { errorCode, failure } from './failure.ts';
+import { dialogInTheWay, FirefoxDialogs } from './firefox-observation.ts';
 import { toFramePoint } from './frame-input-routing.ts';
 import type { Frame, OverlayChannel } from './overlay-channel.ts';
 import { interruptible } from './space-queue.ts';
@@ -30,6 +31,8 @@ const MAX_FRAME_DEPTH = 10;
 /** How long an action waits for the Person to finish a click on the Dock. */
 const DOCK_HOLD_MS = 1_000;
 
+const nativeDrag = 'Firefox cannot finish a native HTML5 drag: it ends one without a drop.';
+
 const unavailable = () => failure('UNSUPPORTED', 'This input is unavailable in Firefox.');
 const at = ({ params }: InputStep) => ({ x: Number(params.x), y: Number(params.y) });
 const mouse = (step: InputStep | undefined, type: string) =>
@@ -42,7 +45,8 @@ export function groupInput(steps: InputStep[]): InputGroup[] {
     groups.push({ steps: steps.slice(from, to), input, permit: { lifetimeMs: PERMIT_LIFETIME_MS, ...permit } });
   for (let index = 0; index < steps.length;) {
     const step = steps[index];
-    if (step.drag) throw unavailable();
+    // The drag events of Chrome. Firefox drags with the pointer only.
+    if (step.drag === 'native') throw unavailable();
     if (step.method === 'Input.dispatchKeyEvent') {
       // From the first key that goes down until all are up again.
       const held = new Set<unknown>();
@@ -74,11 +78,27 @@ export function groupInput(steps: InputStep[]): InputGroup[] {
       let end = press;
       let count = 0;
       while (mouse(steps[end], 'mousePressed') && mouse(steps[end + 1], 'mouseReleased')) { end += 2; count += 1; }
-      if (!count) throw unavailable();
+      // A press whose release comes after moves: the start of a drag.
+      const held = !count && steps[press + 1]?.drag === 'pointer';
+      if (!count && !held) throw unavailable();
       const { x, y } = at(steps[press]);
       const button = BUTTONS[steps[press].params.button as keyof typeof BUTTONS];
+      if (held) {
+        add(index, press + 1, { type: 'press', x, y, button }, { kind: 'mouse', press: 'down', button, x, y });
+        index = press + 1;
+        continue;
+      }
       add(index, end, { type: 'click', x, y, button, count }, { kind: 'mouse', press: 'click', button, count, x, y });
       index = end;
+      continue;
+    }
+    if (step.drag === 'pointer' && (mouse(step, 'mouseReleased') || mouse(step, 'mouseMoved'))) {
+      const { x, y } = at(step);
+      const button = BUTTONS[step.params.button as keyof typeof BUTTONS];
+      if (mouse(step, 'mouseReleased')) {
+        add(index, index + 1, { type: 'release', x, y, button }, { kind: 'mouse', press: 'up', button, x, y });
+      } else add(index, index + 1, { type: 'move', x, y }, { kind: 'mouse', press: 'move', x, y });
+      index += 1;
       continue;
     }
     if (mouse(step, 'mouseMoved') && !Number(step.params.buttons ?? 0)) {
@@ -99,6 +119,7 @@ interface Destination {
   point?: Point;
   interactive: boolean;
   tag?: string;
+  draggable?: boolean;
   /** A frame on the way has another origin, so another process may draw it. */
   crossOrigin?: boolean;
 }
@@ -122,9 +143,23 @@ export class FirefoxInputGate {
     agent: Agent, tab: SpaceTab, args: OperationArgs['input.batch'], signal: AbortSignal, progress: InputProgress, send: SendInput,
     /** Looks at the tab as it is now, and throws if the Agent may not work on it. */
     inspect: () => Promise<unknown>,
+    dialogs = new FirefoxDialogs(),
   ) {
     const { tabId, space } = tab;
     const groups = groupInput(args.steps);
+    if (dialogs.has(tabId)) throw dialogInTheWay();
+    // A dialog freezes its page, so a step that opens one cannot finish, and its page cannot answer, until it is closed.
+    const done = new AbortController();
+    let dialogOpen = false;
+    const dialogOpened = dialogs.opened(tabId, done.signal).then(() => { dialogOpen = true; });
+    const unlessDialog = <T>(run: Promise<T>) => {
+      void run.catch(() => undefined);
+      return Promise.race([run, dialogOpened.then(() => { throw dialogInTheWay(); })]);
+    };
+    /** While a drag holds its button: the document that got the press gets the rest, as the browser delivers it. */
+    let held: {
+      destination: Destination; offset: Point; at: Point; direct?: number; button: 0 | 1 | 2;
+    } | undefined;
     const deadline = createInputDeadline(args.deadlineMs ?? 10_000);
     const timer = setTimeout(() => deadline.expire(), deadline.remainingMs());
     const touched = new Map<Frame['document'], Frame>();
@@ -144,7 +179,7 @@ export class FirefoxInputGate {
         const wait = after ? askTimeoutMs(performance.now() - started, timeout, Infinity) : Math.min(timeout, deadline.remainingMs());
         if (wait <= 0) throw unanswered;
         try {
-          return await this.channel.request<T>(tabId, frameId, message, wait, signal, document);
+          return await unlessDialog(this.channel.request<T>(tabId, frameId, message, wait, signal, document));
         } catch (error) {
           if (errorCode(error) !== 'TIMEOUT') throw error;
           signal.throwIfAborted();
@@ -157,7 +192,11 @@ export class FirefoxInputGate {
       const decision = this.registry.decision(space, agent);
       if (decision.kind === 'reject') throw failure(decision.code, decision.message);
       // Nothing is held between steps, so a pause takes effect there.
-      if (decision.kind === 'wait') throw inputPaused();
+      if (decision.kind === 'wait') {
+        // A button cannot stay down while the Person waits for the Agent.
+        if (held) throw failure('ELEMENT_NOT_ACTIONABLE', 'The Agent was paused during the drag, so the button was let go. Check the page before retrying.');
+        throw inputPaused();
+      }
       if (navigated) throw failure('PAGE_NAVIGATED', 'The page navigated during the input.');
     };
     const arm = async (frame: Frame) => {
@@ -191,12 +230,17 @@ export class FirefoxInputGate {
           await interruptible(this.channel.wait(tabId, Math.min(first.delayMs, deadline.remainingMs())), signal);
         }
         delayed = index;
-        const point = input.type === 'key' ? undefined : { x: input.x, y: input.y };
+        const point = input.type === 'key' || input.type === 'release-all' ? undefined : { x: input.x, y: input.y };
         // The Person's click on the Dock comes first.
         for (const from = performance.now(); point && this.channel.dock(tabId).pressed && performance.now() - from < DOCK_HOLD_MS && !deadline.expired;) {
           await interruptible(new Promise((resolve) => setTimeout(resolve, 20)), signal);
         }
-        const destination = await this.route(tab, point, ask, deadline, signal);
+        const destination = held && point
+          ? { ...held.destination, point: { x: point.x - held.offset.x, y: point.y - held.offset.y } }
+          : await this.route(tab, point, ask, deadline, signal);
+        if (input.type === 'press' && destination.draggable) {
+          throw failure('UNSUPPORTED', `The page marks the source for HTML5 drag-and-drop. ${nativeDrag} Nothing was done. Use browser_click or other controls of the page.`);
+        }
         const { frame } = destination;
         if (!point) {
           if ((typedIn.get(frame.frameId) ?? frame.document) !== frame.document) {
@@ -250,11 +294,20 @@ export class FirefoxInputGate {
             requireControl();
             progress.dispatched += count;
             sent = true;
+            // Before it goes out: also a press whose answer never comes can have left the button down.
+            if (input.type === 'press' && point && destination.point) {
+              held = {
+                destination, offset: { x: point.x - destination.point.x, y: point.y - destination.point.y },
+                at: destination.point, direct: destination.crossOrigin ? frame.frameId : undefined, button: input.button,
+              };
+            } else if (held && destination.point) held.at = destination.point;
             try {
               // Firefox does not pass input on to a frame that another process draws, so that frame gets it itself.
               const direct = destination.crossOrigin ? frame.frameId : undefined;
-              await send(direct !== undefined && destination.point && input.type !== 'key' ? { ...input, ...destination.point } : input,
-                direct, documents, signal);
+              await Promise.race([send(
+                direct !== undefined && destination.point && input.type !== 'key' && input.type !== 'release-all'
+                  ? { ...input, ...destination.point } : input,
+                direct, documents, signal), dialogOpened]);
             } catch (error) {
               // The Broker found another document, before it sent anything.
               if (documents && errorCode(error) === 'PAGE_NAVIGATED') {
@@ -265,9 +318,17 @@ export class FirefoxInputGate {
             }
           }
         } finally {
-          report = await ask<PermitReport>(frame, { type: 'gate-revoke' }).catch(() => undefined);
+          report = dialogOpen ? undefined : await ask<PermitReport>(frame, { type: 'gate-revoke' }).catch(() => undefined);
         }
         if (!sent) { index -= 1; continue; }
+        // A release that a dialog holds up has not happened yet.
+        if (input.type === 'release' && !dialogOpen) held = undefined;
+        if (dialogOpen) {
+          // What the step started is as far as the input goes; the rest waits for the dialog to be answered.
+          progress.total = progress.dispatched;
+          progress.confirmed = progress.dispatched;
+          break;
+        }
         if (point && !navigated) {
           this.channel.post(tabId, 0, { type: 'cursor', ...point, eventType: input.type === 'wheel' ? 'mouseWheel' : 'mouseMoved' });
         }
@@ -280,8 +341,12 @@ export class FirefoxInputGate {
         }
         // The input is bound to its document until a press has gone out. From then on the browser tells of a navigation,
         // which may well be what the press was for.
-        if (input.type === 'click' || input.type === 'key') documents = undefined;
+        if (input.type === 'click' || input.type === 'key' || input.type === 'press') documents = undefined;
+        if (held && report?.dragStarted) {
+          throw failure('UNSUPPORTED', `The page started a native HTML5 drag, so nothing was dropped. ${nativeDrag}`);
+        }
         if (report) await this.judge(tab, input, destination, report, progress, ask);
+        if (input.type === 'release') progress.dragged = true;
         if (first.focus?.mark || groups[index].steps.some((step) => step.focus?.mark)) {
           await this.noteFocus(tab, args.typing, ask, deadline, signal);
         }
@@ -298,9 +363,26 @@ export class FirefoxInputGate {
       clearTimeout(timer);
       chrome.webNavigation.onCommitted.removeListener(onCommitted);
       progress.expired = deadline.expired;
+      // A drag that ended early leaves nothing held, also after Take over, Stop or a dialog.
+      if (held) {
+        // So that the page hears of the release, also while the Shield is up. A frozen page cannot take a permit.
+        if (!dialogOpen) {
+          const { at: { x, y }, button, destination: { frame: { frameId, document } } } = held;
+          await this.channel.request(tabId, frameId, {
+            type: 'gate-permit', permit: { kind: 'mouse', press: 'up', x, y, button, lifetimeMs: 2_000 },
+          }, 500, AbortSignal.timeout(1_000), document).catch(() => undefined);
+        }
+        await send({ type: 'release-all' }, held.direct, undefined, AbortSignal.timeout(2_000)).catch(() => undefined);
+      }
+      done.abort();
       const restore = AbortSignal.timeout(3_000);
-      await Promise.all([...touched.values()].map(({ frameId, document }) =>
-        this.channel.request(tabId, frameId, { type: 'gate-arm', inert: false }, 1_000, restore, document).catch(() => undefined)));
+      if (dialogOpen) {
+        // The frozen page hears this once the dialog is closed.
+        for (const { frameId } of touched.values()) this.channel.post(tabId, frameId, { type: 'gate-arm', id: 0, inert: false });
+      } else {
+        await Promise.all([...touched.values()].map(({ frameId, document }) =>
+          this.channel.request(tabId, frameId, { type: 'gate-arm', inert: false }, 1_000, restore, document).catch(() => undefined)));
+      }
     }
 
     if (failureError !== undefined) {
@@ -324,7 +406,9 @@ export class FirefoxInputGate {
     for (let depth = 0; depth < MAX_FRAME_DEPTH; depth += 1) {
       const result = await ask<HitResult>(frame, point ? { type: 'gate-hit', ...point } : { type: 'gate-focus' });
       if (result.kind === 'none') return { frame, path, point, interactive: true, crossOrigin };
-      if (result.kind === 'page') return { frame, path, point, interactive: result.interactive, tag: result.tag, crossOrigin };
+      if (result.kind === 'page') {
+        return { frame, path, point, interactive: result.interactive, tag: result.tag, draggable: result.draggable, crossOrigin };
+      }
       // The border and padding of a frame belong to the document around it.
       const inside: Point | undefined = point && (toFramePoint(point, result.box) ?? undefined);
       if (point && !inside) return { frame, path, point, interactive: false, crossOrigin };
@@ -341,7 +425,10 @@ export class FirefoxInputGate {
   private async judge(
     tab: SpaceTab, input: FirefoxInput, destination: Destination, report: PermitReport, progress: InputProgress, ask: Ask,
   ) {
-    const press = input.type === 'click' || input.type === 'key';
+    if (input.type === 'release' && report.releaseTarget === undefined) {
+      throw failure('INPUT_INTERRUPTED', 'The release of the drag did not arrive at the page, most likely because a Person was dragging something there. Check the page before retrying.');
+    }
+    const press = input.type === 'click' || input.type === 'key' || input.type === 'press';
     if (!press || !destination.interactive || report.lateOverlay) return;
     if (report.seenSinceArm === 0) {
       const others = await Promise.all(this.channel.frameIds(tab.tabId).map((frameId) =>
@@ -349,6 +436,9 @@ export class FirefoxInputGate {
       if (!others.some((entry) => !entry || entry.seenSinceArm > 0 || entry.lateOverlay)) {
         throw failure('INPUT_BLOCKED', inputBlockedMessage(progress.dispatched > 1));
       }
+    }
+    if (input.type === 'press' && !report.pressed) {
+      throw failure('INPUT_INTERRUPTED', 'The press did not arrive where it was aimed. Check the page before retrying.');
     }
     if (input.type !== 'click') return;
     if (report.pressed && report.presses < input.count) {

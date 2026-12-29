@@ -1,7 +1,8 @@
+import { statSync } from 'node:fs';
 import { matchRule } from '../mcp/emulation-settings.ts';
 import type { Emulation, InterceptRule } from '../mcp/emulation-settings.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
-import type { FirefoxPageEvent, JsonObject } from '../shared/protocol.ts';
+import type { BrokerToExtension, FirefoxDownload, FirefoxPageEvent, JsonObject } from '../shared/protocol.ts';
 
 type Command = <Result = unknown>(method: string, params: object) => Promise<Result>;
 type Settings = { emulation: Emulation | null; rules: InterceptRule[] };
@@ -9,7 +10,11 @@ type Context = { context: string; children?: Context[] | null };
 type Header = { name: string; value: { type: string; value: string } };
 
 const EVENTS = ['network.beforeRequestSent', 'network.responseStarted', 'network.responseCompleted', 'network.fetchError',
-  'log.entryAdded', 'browsingContext.contextCreated'];
+  'log.entryAdded', 'browsingContext.contextCreated', 'input.fileDialogOpened'];
+/** What has to be heard of every tab: a popup or a dialog comes before anyone asks about its tab. */
+const SESSION_EVENTS = ['browsingContext.userPromptOpened', 'browsingContext.userPromptClosed',
+  'browsingContext.downloadWillBegin', 'browsingContext.downloadEnd', 'browsingContext.contextCreated',
+  'browsingContext.load'];
 /** The most that Firefox keeps of one body, and the most of a request's body that goes to the Agent unasked. */
 const BODY_BYTES = 2_000_000;
 const POST_DATA_BYTES = 65_536;
@@ -37,6 +42,9 @@ interface Watch {
   /** Keeps what is delivered in the order it happened. */
   outbox: Promise<unknown>;
 }
+
+/** Takes away the trap that an upload sets for a file chooser, so that the Person's choosers open. */
+const STOP_CHOOSER_TRAP = "() => { globalThis[Symbol.for('browser-pact.chooser')]?.stop(); }";
 
 const headers = (list: Header[] = []) => {
   const result: Record<string, string> = {};
@@ -80,13 +88,25 @@ function emulationCommands(context: string, emulation: Emulation | null): [strin
  * The network, console, interception and emulation of the tabs that the extension says an Agent may work on. Nothing
  * of another tab reaches an Agent, and every request that Firefox pauses is answered or let go at once.
  */
-export function createFirefoxObserver({ command, deliver }: {
+export function createFirefoxObserver({ command, deliver, notify = () => {} }: {
   command: Command;
   deliver(agentKey: string, event: FirefoxPageEvent): void;
+  /** Tells the extension. */
+  notify?(message: BrokerToExtension): void;
 }) {
   const watches = new Map<string, Watch>();
   /** What Firefox changes for one context, one change after the other, also over a lift and a new watch. */
   const turns = new Map<string, Promise<unknown>>();
+
+  /** The JavaScript dialogs that are open, by the context that shows each. */
+  const prompts = new Map<string, JsonObject>();
+  /** Tabs that a watched tab opened, which nobody has asked about yet. */
+  const popups = new Map<string, Watch>();
+  /** Downloads that an Agent's tab started, until Firefox says how each ended. */
+  const downloads = new Set<string>();
+  let listening: Promise<unknown> | undefined;
+  /** Contexts whose button stays down until a dialog that holds up their input is closed. */
+  const toRelease = new Set<string>();
 
   function inTurn<T>(context: string, work: () => Promise<T>): Promise<T> {
     const done = (turns.get(context) ?? Promise.resolve()).then(work);
@@ -104,8 +124,24 @@ export function createFirefoxObserver({ command, deliver }: {
   const frameWatch = (context: unknown) => typeof context === 'string'
     ? watches.get(context) ?? [...watches.values()].find((watch) => watch.frames.has(context)) : undefined;
 
+  /** The dialog that is open in a context or a frame of it. */
+  function prompted(context: string) {
+    const frames = frameWatch(context)?.frames ?? [];
+    return prompts.get(context) ?? [...prompts].find(([frame]) => [...frames].includes(frame))?.[1];
+  }
+
+  async function release(context: string) {
+    if (prompted(context)) toRelease.add(context);
+    else await command('input.releaseActions', { context }).catch(() => undefined);
+  }
+
   /** Has Firefox report a tab's events and keep its bodies. Does what is still missing of that. */
   async function collect(entry: Watch) {
+    listening ??= command('session.subscribe', { events: SESSION_EVENTS }).catch((error: unknown) => {
+      listening = undefined;
+      throw error;
+    });
+    await listening;
     const contexts = [entry.context];
     entry.subscription ??= (await command<{ subscription: string }>('session.subscribe', { events: EVENTS, contexts })).subscription;
     if (entry.collector) return;
@@ -127,7 +163,66 @@ export function createFirefoxObserver({ command, deliver }: {
       emulation: null, emulated: false, lifted: false, since: Date.now(), outbox: Promise.resolve(),
     };
     watches.set(context, entry);
-    void inTurn(context, () => collect(entry)).catch(() => undefined);
+    void inTurn(context, async () => {
+      await collect(entry);
+      // A dialog that was open before the Agent drove the tab.
+      for (const [frame, prompt] of prompts) if (entry.frames.has(frame)) dialog(entry, prompt);
+    }).catch(() => undefined);
+  }
+
+  /** The Agent hears of a dialog before the extension does, which then ends the input that waits for it. */
+  function dialog(entry: Watch, prompt?: JsonObject) {
+    entry.outbox = entry.outbox.then(() => {
+      if (entry.lifted) return;
+      deliver(entry.agentKey, {
+        type: 'firefox-page', tabId: entry.tabId, method: prompt ? 'dialog' : 'dialog-closed', params: prompt ?? {},
+      });
+      notify({ t: 'firefox.dialog', tabId: entry.tabId, open: !!prompt });
+    }).catch(() => undefined);
+  }
+
+  /** What is heard of every tab. Only what a watched tab did, or one that it opened, goes further. */
+  function sessionEvent(method: string, params: any) {
+    if (method === 'browsingContext.userPromptOpened') {
+      const prompt = {
+        type: String(params.type), message: String(params.message ?? '').slice(0, TEXT_LENGTH),
+        ...(typeof params.defaultValue === 'string' ? { defaultPrompt: params.defaultValue.slice(0, TEXT_LENGTH) } : {}),
+      };
+      prompts.set(params.context, prompt);
+      const entry = frameWatch(params.context);
+      if (entry) dialog(entry, prompt);
+    } else if (method === 'browsingContext.userPromptClosed') {
+      prompts.delete(params.context);
+      const entry = frameWatch(params.context);
+      if (entry) dialog(entry);
+      for (const context of [...toRelease]) {
+        if (prompted(context)) continue;
+        toRelease.delete(context);
+        void release(context);
+      }
+    } else if (method === 'browsingContext.load') {
+      // Once a popup shows a page it can be taken anywhere, also by the Person. Only an Agent's watch counts from then on.
+      if (params.url !== 'about:blank') popups.delete(params.context);
+    } else if (method === 'browsingContext.downloadWillBegin') {
+      const entry = frameWatch(params.context) ?? popups.get(params.context);
+      if (!entry) return;
+      const download: string = params.download ?? params.navigation;
+      downloads.add(download);
+      notify({
+        t: 'firefox.download', download, state: 'in_progress', tabId: entry.tabId, url: String(params.url),
+        filename: String(params.suggestedFilename ?? ''),
+      } satisfies FirefoxDownload);
+    } else if (method === 'browsingContext.downloadEnd') {
+      const download: string = params.download ?? params.navigation;
+      if (!downloads.delete(download)) return;
+      const filename: string | undefined = params.filepath ?? undefined;
+      let bytes = 0;
+      try { if (filename) bytes = statSync(filename).size; } catch { /* gone already */ }
+      notify({
+        t: 'firefox.download', download, state: params.status === 'complete' ? 'complete' : 'interrupted',
+        ...(filename ? { filename } : {}), bytes,
+      } satisfies FirefoxDownload);
+    }
   }
 
   function lift(context: string) {
@@ -135,6 +230,12 @@ export function createFirefoxObserver({ command, deliver }: {
     if (!entry) return;
     send(entry, 'lifted', () => ({}));
     watches.delete(context);
+    // Not waited for: a page with a dialog answers only once the dialog is closed.
+    for (const frame of entry.frames) {
+      void command('script.callFunction', { functionDeclaration: STOP_CHOOSER_TRAP, awaitPromise: false, target: { context: frame } })
+        .catch(() => undefined);
+    }
+    for (const [popup, opener] of popups) if (opener === entry) popups.delete(popup);
     // Delivered before the flag, which holds back everything that comes after.
     entry.outbox = entry.outbox.then(() => { entry.lifted = true; });
     void inTurn(context, async () => {
@@ -247,13 +348,24 @@ export function createFirefoxObserver({ command, deliver }: {
     },
     /** Waits for what was asked of Firefox for a context. */
     ready: (context: string) => turns.get(context) ?? Promise.resolve(),
+    prompted,
+    release,
     settings,
     body,
     event(method: string, params: any) {
       if (method === 'browsingContext.contextCreated') {
         frameWatch(params.parent)?.frames.add(params.context);
+        const opener = !params.parent && frameWatch(params.originalOpener);
+        if (opener) popups.set(params.context, opener);
         return;
       }
+      if (method === 'input.fileDialogOpened') {
+        const entry = frameWatch(params.context);
+        const element = params.element?.sharedId;
+        if (entry && element) send(entry, 'chooser', () => ({ frameId: params.context, element }));
+        return;
+      }
+      if (method.startsWith('browsingContext.')) return sessionEvent(method, params);
       if (method === 'log.entryAdded') {
         const entry = frameWatch(params.source?.context);
         if (entry) log(entry, params);

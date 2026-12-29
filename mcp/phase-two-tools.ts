@@ -496,7 +496,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       { label: labelFor(args.label, 'Selecting'), documents: [page, document], aimed: true }), look);
     if (broker.toolCall) broker.toolCall.changing = true;
     const wanted = Array.isArray(args.values) ? args.values : [args.values];
-    const chosen = await engine.callFunction<string[] | { missing: string }>(args.tabId, resolved.handle!, declaration(function (this: HTMLSelectElement, values: string[]) {
+    const selecting = engine.callFunction<string[] | { missing: string }>(args.tabId, resolved.handle!, declaration(function (this: HTMLSelectElement, values: string[]) {
       const options = Array.from(this.options);
       const picks: HTMLOptionElement[] = [];
       for (const value of values) {
@@ -509,6 +509,9 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       this.dispatchEvent(new Event('change', { bubbles: true }));
       return picks.map((option) => option.value);
     }), [wanted]);
+    const chosen = engine.scriptsWaitForDialogs ? await unlessDialog(args.tabId, selecting) : await selecting;
+    // The page showed a dialog for the change, which holds the script; the receipt reports the dialog.
+    if (chosen === undefined) return { selected: wanted };
     if (!Array.isArray(chosen)) fail('BAD_REQUEST', `The select has no option with value or label "${chosen.missing}".`);
     return { selected: chosen };
   }));
@@ -628,10 +631,10 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       await engine.setFiles(tabId, resolved.handle!, paths);
       return { uploaded: paths.length, via: 'input' };
     }
-    await engine.uploadThroughChooser(tabId, paths, () =>
+    const note = await engine.uploadThroughChooser(tabId, paths, () =>
       aim(engine.tab(tabId), () => engine.resolve(tabId, target, { force: true }),
         (found) => clickTarget(tabId, found, page, { button: 'left', clickCount: 1, label: labelFor(label, 'Uploading') })));
-    return { uploaded: paths.length, via: 'chooser' };
+    return { uploaded: paths.length, via: 'chooser', ...(note ? { note } : {}) };
   });
 
   const seenDownloads = new Map<number, number>();
@@ -658,6 +661,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     if (!item) fail('BAD_REQUEST', `Space ${spaceId} has no download ${downloadId}.`);
     if (item.state !== 'complete') fail('BAD_REQUEST', `Download ${downloadId} is ${item.state}, not complete.`);
     if (!isAbsolute(path)) fail('BAD_REQUEST', 'Pass an absolute path.');
+    if (!isAbsolute(item.filename)) fail('BAD_REQUEST', `The file of download ${downloadId} is not known.`);
     const target = resolvePath(path);
     await saveHostFile(target, { file: item.filename }, overwrite).catch(saveFailure(target));
     return { saved: target, bytes: item.bytes };

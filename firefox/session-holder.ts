@@ -238,7 +238,9 @@ async function main() {
       const endpoint = await Promise.race([browser.address, aborted.promise]);
       waitingForAddress = false;
       bidi = await openBiDi(endpoint, deadline, forwardEvent);
-      await bidi.command('session.new', { capabilities: {} }, deadline);
+      // Without this Firefox answers every prompt itself, also the Person's own. Firefox suppresses the file pickers of the
+      // whole browser for any answer to them, and accepts leave-page warnings unless one handler covers them.
+      await bidi.command('session.new', { capabilities: { alwaysMatch: { unhandledPromptBehavior: { default: 'ignore' } } } }, deadline);
       await bidi.command('webExtension.install', {
         extensionData: { type: 'path', path: fileURLToPath(new URL('../dist/extension-firefox', import.meta.url)) },
       }, deadline);

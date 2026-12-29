@@ -58,6 +58,8 @@ const operations = {
   'page.watch': true,
   'page.settings': true,
   'page.body': true,
+  'page.upload': true,
+  'page.dialog': true,
   'downloads.list': true,
   cdp: true,
   'input.batch': true,
@@ -91,6 +93,7 @@ interface PendingRequest {
   /** What Firefox read for this request, held back until the extension answers it. */
   firefoxRead?: unknown;
   forwarding: boolean;
+  underWay?: Promise<void>;
 }
 
 const switchingMessage = {
@@ -162,6 +165,7 @@ export async function startBroker(options: BrokerOptions = {}) {
   let firefoxLost = false;
   /** What an Agent sees and changes of its tabs beside the steps that the extension approves one by one. */
   const observer = createFirefoxObserver({
+    notify: (message) => { sendNativeMessage(message); },
     command: async <Result>(method: string, params: object) => {
       if (!firefoxHolder) throw firefoxUnavailable('This Broker has no Firefox session.');
       return firefoxHolder.command<Result>(method, params);
@@ -286,22 +290,36 @@ export async function startBroker(options: BrokerOptions = {}) {
   async function forwardFirefox(message: FirefoxApproval) {
     const { requestId, id, step } = message;
     const request = pending.get(requestId);
-    if (!firefoxHolder || !request || request.forwarding ||
+    // Letting go does not wait its turn: it comes while the step that it lets go of can still be under way.
+    const letsGo = jsonObject(step) && step.kind === 'input' && step.input?.type === 'release-all';
+    if (!firefoxHolder || !request || request.forwarding && !letsGo ||
       id !== request.firefoxStep + 1 || !jsonObject(step) ||
       !FIREFOX_STEPS[request.operation]?.some((kind) => kind === step.kind)) return;
     request.firefoxStep = id;
+    if (step.kind === 'input' && step.input?.type === 'release-all') {
+      const context = step.frame ?? step.context;
+      // Also when the request is gone by then. A dialog holds up the step under way, and the release with it.
+      if (!observer.prompted(context)) await request.underWay;
+      await observer.release(context);
+      if (pending.get(requestId) === request) sendNativeMessage({ t: 'firefox.done', requestId, id, ok: true, result: null });
+      return;
+    }
     request.forwarding = true;
+    const underWay = Promise.withResolvers<void>();
+    request.underWay = underWay.promise;
     try {
       const holder = firefoxHolder;
       const live = () => !shutdown.signal.aborted && !request.agent.socket.destroyed && pending.get(requestId) === request;
       if ('context' in step) await observer.ready(step.context);
-      const result = step.kind === 'settings' ? await observer.settings(step.context, step)
+      const prompt = step.kind === 'dialog' ? observer.prompted(step.context) : undefined;
+      let result = step.kind === 'settings' ? await observer.settings(step.context, step)
         : step.kind === 'body' ? await observer.body(step.context, step.request, step.data)
           : await executeFirefoxStep(
             (method, params) => holder.command(method, params, live),
             step,
             (method, params) => holder.command(method, params),
           );
+      if (prompt) result = { type: prompt.type };
       const read = step.kind === 'snapshot' || step.kind === 'frames' || step.kind === 'script' || step.kind === 'body';
       // A page's content does not fit a native message to the extension, and the extension does not need it.
       if (read) request.firefoxRead = result;
@@ -318,6 +336,7 @@ export async function startBroker(options: BrokerOptions = {}) {
       });
     } finally {
       request.forwarding = false;
+      underWay.resolve();
     }
   }
 

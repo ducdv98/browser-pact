@@ -22,7 +22,7 @@ import type {
 import { emulationCommands } from './emulation.ts';
 import { inFlight, lastActivity, requestedSince, requestSummary, CONSOLE_LIMIT, NETWORK_LIMIT } from '../request-log.ts';
 import { clickSteps, moveStep, pressSteps, typingSteps, wheelStep } from '../../shared/input-steps.ts';
-import { agentTime, followPause, goOn, PAGE_TOOLS, resumed, runOnPage, sendInput, watchControl } from '../control-watch.ts';
+import { agentTime, followPause, goOn, resumed, runOnPage, sendInput, watchControl, refuseUntoldDialog, PAGE_TOOLS } from '../control-watch.ts';
 import type { SendOptions } from '../control-watch.ts';
 
 export { CONSOLE_LIMIT, NETWORK_LIMIT };
@@ -169,11 +169,7 @@ export class ChromeDriver implements BrowserDriver {
   private beforeTool(name: string, tabId: number) {
     const state = this.tabs.get(tabId);
     if (!state) return;
-    if (state.dialog && !state.dialog.told && PAGE_TOOLS.has(name)) {
-      state.dialog.told = true;
-      const { type, message } = state.dialog;
-      fail('ELEMENT_NOT_ACTIONABLE', `A JavaScript dialog (${type}) opened on the page: ${JSON.stringify(message)}. Nothing was done. Answer it with browser_dialog, then retry.`);
-    }
+    refuseUntoldDialog(state, name);
     // The page to come has nothing to do with the last action.
     if (name === 'browser_navigate') state.lastReceipt = undefined;
     if (!READ_TOOLS.has(name)) state.actedAt = performance.now();

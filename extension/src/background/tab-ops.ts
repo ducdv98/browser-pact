@@ -15,6 +15,7 @@ import type { Agent, Space, SpaceRegistry, SpaceTab } from './spaces.ts';
 import type { InputGate } from './input-gate.ts';
 import type { FirefoxInputGate, SendInput } from './firefox-input.ts';
 import type { FirefoxObservation } from './firefox-observation.ts';
+import { dialogInTheWay } from './firefox-observation.ts';
 import type { Capture } from './capture.ts';
 import { FirefoxNavigation } from './firefox-navigation.ts';
 import type { SendFirefoxStep } from './firefox-navigation.ts';
@@ -222,7 +223,8 @@ export class TabOperations {
         const input = { ...args, steps, deadlineMs };
         const receipt = this.firefox
           ? await this.firefoxInput!.batch(agent, tab, input, signal, progress,
-            await this.firefoxSender(this.firefox, agent, tab, signal, approve), () => this.debuggerSessions.inspect(tab))
+            await this.firefoxSender(this.firefox, agent, tab, signal, approve), () => this.debuggerSessions.inspect(tab),
+            this.observation!.dialogs)
           : await this.gate.batch(agent, tab, input, signal, progress);
         this.registry.recordActivity(tab.space);
         return receipt;
@@ -397,6 +399,40 @@ export class TabOperations {
     }, { deadlineMs: 60_000, queuedSignal });
   }
 
+  /** Gives a file input of a Firefox tab the files that the MCP server has checked. */
+  pageUpload(agent: Agent, args: OperationArgs['page.upload'], queuedSignal?: AbortSignal, approve?: SendFirefoxStep) {
+    const firefox = this.firefox;
+    if (!firefox) throw failure('UNSUPPORTED', 'This operation gives files to a page in Firefox.');
+    if (args.frameId !== undefined) string(args.frameId, 'frameId');
+    return this.onTab(agent, args.tabId, async (tab, signal) => {
+      const { context, approved } = await this.firefoxTarget(firefox, agent, tab, signal, approve);
+      await approved({
+        kind: 'upload', context, element: args.element, files: args.files, ...(args.frameId ? { frame: args.frameId } : {}),
+      }, signal);
+      return {};
+    }, { deadlineMs: 60_000, queuedSignal });
+  }
+
+  /** As `answerDialog`: what opened the dialog can still wait in the queue. Nothing is asked of the frozen page. */
+  async pageDialog(agent: Agent, args: OperationArgs['page.dialog'], queuedSignal?: AbortSignal, approve?: SendFirefoxStep) {
+    if (!this.firefox || !approve) throw failure('EXTENSION_NOT_CONNECTED', 'Answering a Firefox dialog needs the Broker.');
+    const tab = await this.registry.getTab(args.tabId, agent);
+    queuedSignal?.throwIfAborted();
+    const { space } = tab;
+    const decision = this.registry.decision(space, agent);
+    if (decision.kind === 'reject') throw failure(decision.code, decision.message);
+    this.registry.requireOwner(space, agent);
+    const context = this.firefox.known(tab);
+    if (!context) {
+      throw failure('BAD_REQUEST', 'browser-pact cannot reach a dialog on this tab. If one is open, ask the Person to answer it.');
+    }
+    // Firefox says whether a dialog is open: what was heard of one does not outlast Take over or a restart of the Broker.
+    const signal = AbortSignal.any([space.commands.signal, tab.lifetime.signal, AbortSignal.timeout(15_000)]);
+    const answered = await approve<{ type?: string } | null>(
+      { kind: 'dialog', context, accept: args.accept === true, promptText: args.promptText }, signal);
+    return answered ?? {};
+  }
+
   /** Has the Broker collect what a Firefox tab does. A tab that shows no web page has done nothing to collect. */
   watchPage(agent: Agent, tabId: number, queuedSignal?: AbortSignal, approve?: SendFirefoxStep) {
     const firefox = this.firefox;
@@ -468,7 +504,19 @@ export class TabOperations {
         (error) => /NS_BINDING_ABORTED|\b2152398850\b/.test(error)
           ? undefined : failure('INTERNAL', `Firefox could not navigate the tab: ${error}.`));
       try {
-        return await firefox.navigate(tab, args, await inspect(), approved, inspect, mutate, signal, observe);
+        const dialogs = this.observation!.dialogs;
+        if (dialogs.has(tab.tabId)) throw dialogInTheWay();
+        const current = await inspect();
+        // A dialog of the page that is left or of the one that loads holds the navigation until it is answered.
+        const stop = new AbortController();
+        try {
+          return await Promise.race([
+            firefox.navigate(tab, args, current, approved, inspect, mutate, AbortSignal.any([signal, stop.signal]), observe),
+            dialogs.opened(tab.tabId, stop.signal).then(async () => ({ url: (await inspect()).url ?? '', loaded: false })),
+          ]);
+        } finally {
+          stop.abort();
+        }
       } finally {
         timeout.clear();
         space.controlChanges.removeEventListener('change', followPause);

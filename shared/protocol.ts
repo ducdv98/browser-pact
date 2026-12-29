@@ -213,6 +213,10 @@ export interface OperationArgs {
   };
   /** Firefox only: the body of one of the tab's requests. */
   'page.body': TabIdArgs & { requestId: string; data: 'request' | 'response' };
+  /** Firefox only: gives a file input of the tab files of this computer. */
+  'page.upload': TabIdArgs & { frameId?: string; element: import('./firefox-commands.ts').FirefoxElement; files: string[] };
+  /** Firefox only: answers the tab's JavaScript dialog. */
+  'page.dialog': TabIdArgs & { accept: boolean; promptText?: string };
   /** Firefox only: runs a tool's script in a sandbox of one frame. */
   'page.script': TabIdArgs & { frameId?: string; script: import('./firefox-commands.ts').PageScript };
   'tabs.navigate': TabIdArgs & {
@@ -258,11 +262,15 @@ export type Response<Result = unknown> = { t: 'res'; id: number } & (
   | { ok: false; error: ProtocolError }
 );
 
+export type FirefoxDownload = { t: 'firefox.download'; download: string } & (
+  | { state: 'in_progress'; tabId: number; url: string; filename: string }
+  | { state: 'complete' | 'interrupted'; filename?: string; bytes: number });
+
 /** Firefox only: what a managed tab's top document does, which the Agent has no other way to hear of. */
 export type NavigationEvent = { type: 'navigation'; tabId: number; phase: 'start' | 'commit' | 'done' | 'same-document' | 'popup'; url: string };
 
 export interface FirefoxPageEvent {
-  type: 'firefox-page'; tabId: number; method: 'request' | 'response' | 'done' | 'console' | 'lifted'; params: JsonObject;
+  type: 'firefox-page'; tabId: number; method: 'request' | 'response' | 'done' | 'console' | 'lifted' | 'dialog' | 'dialog-closed' | 'chooser'; params: JsonObject;
 }
 export type AgentEvent =
   | NavigationEvent
@@ -296,7 +304,11 @@ export type BrokerToExtension = Liveness | (Request & { agentKey: string }) | Fi
   | { t: 'unreserve' }
   | { t: 'reload'; reason: string }
   /** The Session holder is gone, so nothing can be sent to Firefox any more. */
-  | { t: 'firefox.lost' };
+  | { t: 'firefox.lost' }
+  /** Firefox only: a JavaScript dialog of a tab that an Agent drives opened or closed. */
+  | { t: 'firefox.dialog'; tabId: number; open: boolean }
+  /** Firefox only: a download that a page of such a tab started, and how it ended. */
+  | FirefoxDownload;
 
 export type ExtensionToBroker = Liveness | Response | FirefoxApproval
   /** Firefox only: what an Agent may see and change of a tab starts and ends. */

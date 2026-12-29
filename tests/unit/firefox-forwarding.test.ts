@@ -106,3 +106,21 @@ test('keys and buttons are released after input that failed, also when control w
   holder.send({ t: 'result', id: perform.id, ok: false, error: 'The input failed.' });
   assert.partialDeepStrictEqual(await holder.receive('command'), { method: 'input.releaseActions', params: { context: 'tab' } });
 });
+
+test('a release is forwarded also while the step before it is still under way', linux, async (t) => {
+  const { agent, extension, holder } = await forwarding(t);
+  holder.send({ t: 'welcome' });
+  agent.send({ t: 'req', id: 23, op: 'input.batch', args: { tabId: 1, steps: [] } });
+  const request = await extension.receive('req');
+  const step = (id: number, input: object) =>
+    extension.send({ t: 'firefox.step', requestId: request.id, id, step: { kind: 'input', context: 'tab', input } });
+  step(1, { type: 'press', x: 1, y: 1, button: 0 });
+  const press = await holder.receive('command');
+  assert.equal(press.method, 'input.performActions');
+  step(2, { type: 'release-all' });
+  // The extension gives up on the whole request, as after Take over.
+  extension.send({ t: 'res', id: request.id, ok: false, error: { code: 'USER_IN_CONTROL', message: 'Taken over.' } });
+  await agent.receive('res');
+  holder.send({ t: 'result', id: press.id, ok: true, result: {} });
+  assert.partialDeepStrictEqual(await holder.receive('command'), { method: 'input.releaseActions', params: { context: 'tab' } });
+});

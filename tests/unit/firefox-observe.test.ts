@@ -7,6 +7,7 @@ function fixture() {
   const delivered: { agentKey: string; event: any }[] = [];
   let next = 0;
   const failing = new Set<string>();
+  const notified: unknown[] = [];
   const observer = createFirefoxObserver({
     command: async <Result>(method: string, params: any) => {
       commands.push({ method, params });
@@ -21,6 +22,7 @@ function fixture() {
       }[method] ?? {}) as Result;
     },
     deliver: (agentKey, event) => delivered.push({ agentKey, event }),
+    notify: (message) => notified.push(message),
   });
   const sent = (method: string) => commands.filter((command) => command.method === method).map((command) => command.params);
   const request = (context: string, id: string, url: string, isBlocked = false) => observer.event('network.beforeRequestSent', {
@@ -28,7 +30,7 @@ function fixture() {
     request: { request: id, url, method: 'GET', bodySize: 0, headers: [], destination: '', initiatorType: 'fetch' },
   });
   const settled = () => new Promise((resolve) => setTimeout(resolve, 10));
-  return { observer, commands, delivered, failing, sent, request, settled };
+  return { observer, commands, delivered, notified, failing, sent, request, settled };
 }
 
 test('only the events of a watched tab and its frames reach its Agent', async () => {
@@ -146,4 +148,42 @@ test('while an intercept cannot be removed, what it pauses is still let go', asy
   request('tab', 'later', 'https://page.test/', true);
   await settled();
   assert.deepEqual(sent('network.continueRequest'), [{ request: 'later' }]);
+});
+
+function popupDownload(observer: ReturnType<typeof fixture>['observer'], download: string) {
+  observer.event('browsingContext.downloadWillBegin',
+    { context: 'popup', download, url: 'https://page.test/file', suggestedFilename: 'file.txt' });
+}
+
+test('a popup counts for its opener only until it has loaded a page', async () => {
+  const { observer, notified, settled } = fixture();
+  observer.watch({ context: 'tab', tabId: 4, agentKey: 'agent' });
+  await observer.ready('tab');
+  observer.event('browsingContext.contextCreated', { context: 'popup', originalOpener: 'tab' });
+  observer.event('browsingContext.load', { context: 'popup', url: 'about:blank' });
+  popupDownload(observer, 'opening');
+  // From then on it can be anywhere, also in a window of the Person.
+  observer.event('browsingContext.load', { context: 'popup', url: 'https://page.test/popup' });
+  popupDownload(observer, 'later');
+  await settled();
+  assert.deepEqual(notified.map((message) => (message as { download?: string }).download), ['opening']);
+});
+
+test('a button that a dialog keeps down is let go again when the dialog closes', async () => {
+  const { observer, sent, settled } = fixture();
+  observer.event('browsingContext.userPromptOpened', { context: 'tab', type: 'alert', message: 'Hi' });
+  await observer.release('tab');
+  observer.event('browsingContext.userPromptClosed', { context: 'tab' });
+  await settled();
+  assert.deepEqual(sent('input.releaseActions'), [{ context: 'tab' }]);
+});
+
+test('a lift takes the file chooser trap out of every frame of the tab', async () => {
+  const { observer, sent, settled } = fixture();
+  observer.watch({ context: 'tab', tabId: 4, agentKey: 'agent' });
+  await observer.ready('tab');
+  observer.lift('tab');
+  await settled();
+  const stops = sent('script.callFunction').filter((params) => params.functionDeclaration.includes('browser-pact.chooser'));
+  assert.deepEqual(stops.map((params) => params.target), [{ context: 'tab' }, { context: 'tab-frame' }]);
 });

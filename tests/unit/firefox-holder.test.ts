@@ -17,7 +17,7 @@ test('the holder starts its own profile, takes the only session, installs the bu
   assert.equal((await within(duplicate.exited, 'duplicate holder exit')).code, 0);
   const [browser, session, install, extra] = await browserRecords(state.home);
   assert.equal(extra, undefined);
-  assert.deepEqual(session, { method: 'session.new', params: { capabilities: {} } });
+  assert.deepEqual(session, { method: 'session.new', params: { capabilities: { alwaysMatch: { unhandledPromptBehavior: { default: 'ignore' } } } } });
   assert.equal(install.method, 'webExtension.install');
   assert.equal(install.params.extensionData.type, 'path');
   assert.match(install.params.extensionData.path, /\/dist\/extension-firefox$/);

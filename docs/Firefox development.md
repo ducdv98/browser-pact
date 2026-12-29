@@ -4,7 +4,7 @@ The Firefox development build runs on Linux with Firefox 162 or later. An Agent 
 
 The MCP server selects Firefox when the state folder's `settings.json` contains `"browser": "firefox"`. The first supported tool starts the Session holder and the browser-pact profile. Set `BROWSER_PACT_FIREFOX` or `firefoxPath` in `settings.json` to choose the executable. The environment variable takes precedence. A matching native host must be registered for the Firefox extension. The development build is in `dist/extension-firefox`.
 
-It can list and read a tab's requests and console messages, mock and block requests, and emulate a part of what Chrome emulates.
+It can list and read a tab's requests and console messages, mock and block requests, and emulate a part of what Chrome emulates. It can drag with the pointer, give files to a page, answer JavaScript dialogs and save downloads.
 
 Other tools, navigation snapshots, captures, the side panel, the Overview's actions and Saved Space recovery are unavailable in this build. A tab whose context Firefox cannot identify fails with a tool error. Local files and protected browser pages are unavailable to navigation. A hostile process running as the same user can access the Session holder's secret through Firefox's environment. See the [Session holder decision](adr/0003-firefox-session-holder.md) and the [tab command decision](adr/0004-firefox-tab-commands.md).
 
@@ -69,11 +69,39 @@ Where it differs from Chrome:
 - Text is typed key by key, one step for each character, also without `slowly`, so a long text takes longer.
 - A line break in typed text is `Shift+Enter`. In a single-line `input` it is left out.
 - Text with a tab character is refused. Press `Tab` with `browser_press` to move the focus.
-- A JavaScript dialog is not reported and cannot be answered. In testing Firefox closed an `alert` by itself.
 - Receipts list network requests and wait for them as in Chrome, from the Agent's first command on the tab.
 - Text and keys with a private use character (U+E000 to U+F8FF) are refused, because Firefox takes these for special keys.
 - The tools' own scripts run with the page's origin. A timer or a request that one has started can still run after Take over or Stop.
-- `browser_drag`, captures and recordings are unavailable.
+- Captures and recordings are unavailable.
+
+## Drag, upload, dialogs and downloads
+
+`browser_drag`, `browser_upload`, `browser_dialog` and `browser_downloads` work on tabs of the Agent's Space. Paths follow the same host file rules as in Chrome.
+
+Drag:
+
+- A drag is made with the pointer: press, moves, release. While the button is down, the moves and the release go to the document that got the press.
+- **HTML5 drag-and-drop does not work.** Firefox starts a native drag for WebDriver BiDi's pointer actions, and ends it at the release without sending the page `drop` or `dragend`. This was tried with one command and with several, with pauses and repeated moves, on Xvfb with and without a window manager. A source that the page marks `draggable="true"` is refused with `UNSUPPORTED` before anything is done. A drag that turns out to be native only once the pointer moves, such as of a picture, a link or selected text, ends with `UNSUPPORTED` and nothing is dropped; the page has had the press and `dragstart`.
+- A drag from one frame to another is refused.
+- The Person cannot drop on a page that the Agent controls with a native drag from another program: the overlay answers that nothing is taken there. If the Person holds a drag over the page while the Agent drags, the Agent's drag can fail with `INPUT_INTERRUPTED`.
+- A Pause during a drag lets the button go and fails the drag.
+
+Upload:
+
+- A file input gets its files directly. For a button that opens a file chooser, the click is made with the chooser caught in the page, so no window opens. The catch is taken out when the upload ends and at Take over or Stop. If the Broker is lost in the middle, the page can keep its chooser shut for up to 10 minutes or until it is loaded again. When a dialog comes before the chooser, the upload reports it; answer it and upload again.
+- A chooser of an input inside a closed shadow root cannot be caught. The page gets the files, the Firefox window stays open, and the reply asks to have the Person close it.
+
+Dialogs:
+
+- `alert`, `confirm`, `prompt` and leave-page warnings stay open until answered, by the Agent with `browser_dialog` or by the Person. Firefox answers none of them by itself, also none of the Person's.
+- While a dialog is open, its page takes no input. An action that opens one ends there and reports it. A drag lets its button go when the dialog closes, and the page may get no `mouseup` for it.
+- `browser_dialog` cannot reach every dialog: not one of a tab whose page the Agent has not yet worked on, such as a popup that shows an `alert` as it loads, and not one that was open when the extension restarted. Such a call fails; the Person can answer the dialog. After a restart of the Broker or a Give back the dialog can be answered, although `browser_snapshot` and receipts may not name it.
+- A leave-page warning holds `browser_navigate`, whose reply names the dialog with `loaded: false`.
+
+Downloads:
+
+- A download belongs to the Space whose tab started it while the Agent drove the tab. A popup of such a tab counts until it has loaded a page, so that a download it was opened for is not lost; after that only if the Agent works in it. Firefox saves it in the `Downloads` folder of its home.
+- The list is kept in memory. It is empty after a restart of the extension, and a download that is running when the Broker restarts stays `in_progress`.
 
 ## Network, console, interception and emulation
 

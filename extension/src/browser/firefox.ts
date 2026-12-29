@@ -11,6 +11,12 @@ export const cancelledKeysStopShortcuts = true;
  */
 export const overlayOutlivesExtension = true;
 
+/**
+ * A drag of the Person from outside the page reaches the page's listeners. To cancel its `dragover` would accept it, so
+ * the overlay also answers that nothing is taken there.
+ */
+export const refusedDragsNeedNoEffect = true;
+
 /** A content script sees nothing that the script of another frame has put on its window, also of the same origin. */
 export const reachesFrameOverlay = false;
 

@@ -187,7 +187,7 @@ The client times out a request after 60 s by default (per-call override), failin
 | `tab-closed` | `tabId`, `spaceId`, `code?`, `reason?` | A tab is gone |
 | `tab-removed` | `tabId`, `spaceId`, `reason` | A tab left its Space |
 | `navigation` | `tabId`, `phase` (`start`, `commit`, `done`, `same-document`, `popup`), `url` | Firefox only: what the top document of a managed tab does |
-| `firefox-page` | `tabId`, `method` (`request`, `response`, `done`, `console`, `lifted`), `params` | Firefox only: a request or console message of a tab that the Agent drives; `lifted` when nothing more of the tab is collected |
+| `firefox-page` | `tabId`, `method` (`request`, `response`, `done`, `console`, `lifted`, `dialog`, `dialog-closed`, `chooser`), `params` | Firefox only: a request or console message of a tab that the Agent drives; `lifted` when nothing more of the tab is collected |
 | `debugger-detached` | `tabId`, `reason` | CDP session ended |
 | `debugger-attached` | `tabId` | A fresh CDP session: the engine must rebuild domain state |
 | `extension` | `connected` | Extension link up or down |
@@ -218,6 +218,8 @@ The client times out a request after 60 s by default (per-call override), failin
 | `tabs.activate`, `tabs.adopt` | `tabId` | `browser_tabs` |
 | `tabs.navigate` | `tabId`, `url` | navigation |
 | `downloads.list` | `spaceId` | `browser_downloads` |
+| `page.upload` | `tabId`, `frameId?`, `element` (`handle` or `sharedId`), `files[]` | Firefox only: give a file input its files |
+| `page.dialog` | `tabId`, `accept`, `promptText?` | Firefox only: answer the tab's JavaScript dialog |
 | `cdp` | `tabId`, `method`, `params`, `sessionId?`, `frameId?` (only for `Runtime.evaluate`; the answer has `frameSession`, the session that the frame is in, or null for the page’s own), `deadlineMs?` | every CDP command (`deadlineMs` clamped to 1–300 s) |
 | `input.batch` | `tabId`, `steps[]`, `label?`, `deadlineMs?`, `documents?` (up to 3 of `{frameId, loaderId, sessionId?}`: where the input may go), `typing?` (the action whose noted focus counts) | every input action |
 | `page.script` | `tabId`, `frameId?`, `script` | Firefox only: a tool's script in one frame |
@@ -253,6 +255,8 @@ The extension connects with `chrome.runtime.connectNative("dev.browser_pact.brok
 | broker → ext | `{t:"reload", reason}` / ext `{t:"reloadDeclined", reason}` | Reload the extension onto the new release |
 | ext → broker | `{t:"firefox.watch", context, tabId, agentKey}` | Firefox only: the Agent drives this tab; collect its requests and console messages |
 | ext → broker | `{t:"firefox.lift", context}` | Firefox only: the Agent does not drive the tab any more; stop, and lift its interception and emulation |
+| broker → ext | `{t:"firefox.dialog", tabId, open}` | Firefox only: a JavaScript dialog of a watched tab opened or closed |
+| broker → ext | `{t:"firefox.download", download, state, …}` | Firefox only: a download started by a watched tab (`tabId`, `url`, `filename`) or ended (`filename?`, `bytes`) |
 | broker → ext | `{t:"firefox.lost"}` | Firefox only: the Broker cannot reach the Session holder. Sent when that happens, and after `ready` from a Broker that could not reach it |
 
 **One broker per machine user.** If the socket already exists and answers, a newly started broker logs that another browser owns it, keeps its native port open (so the extension can show why) and serves nothing. A stale socket file is removed. The socket is `chmod 0600` after listening; its folder is `0700`. On stdin end, SIGTERM or SIGINT the broker tells clients the extension is gone, releases the focus guard (at most 800 ms), closes and deletes the socket.
@@ -976,6 +980,10 @@ The Session holder starts Firefox with the browser-pact profile and acquires the
 The extension approves each navigation step before the Broker may forward it. Firefox can leave a navigation that does not wait for the load unanswered when the tab was still loading another page, so the Broker waits 1 s for a refusal and then goes on; the extension watches the tab for the commit. Reading a page or its frames is approved the same way, as one step for the tab. The Broker runs its own script in a `browser-pact` sandbox of each frame and keeps what was read until the extension has answered the request, so a request that was stopped returns nothing. A read waits out a pause and is repeated if the Agent was paused while it ran. A compressed reply over 4 MiB fails with `UNSUPPORTED`. The page's content goes from the Broker to the MCP server compressed and does not pass through the extension. Refs are kept in the MCP server and start again when the tab shows a new document. The approval identifies a live Agent request and supplies the context matched to its managed tab. 
 
 Input and the scripts of the tools are approved the same way. The Broker performs one `input.performActions` command for one approved step, and runs a script in the `browser-pact` sandbox of one frame. The extension drives the Shield for each step: it arms every document on the way to the target, leaves a hole in the top document's blocker at the Agent's pointer, installs a permit for exactly the events of the step, sends the step, and judges what the permit saw. A step for a frame of another origin goes to that frame's context with the frame's own coordinates. See the [tab command decision](adr/0004-firefox-tab-commands.md) and the [development build guide](Firefox%20development.md).
+
+#### Dialogs, files and downloads in Firefox
+
+The session asks Firefox to answer no prompt (`unhandledPromptBehavior` `ignore` as the one default handler). Without it Firefox answers `alert`, `confirm` and `prompt` and accepts leave-page warnings by itself, the Person's too; a handler for file pickers or for leave-page warnings alone would take those from the Person as well. The Broker hears of prompts and downloads of every context and passes on only what a watched tab, or a popup that it opened, did. `browser_dialog` is one approved `browsingContext.handleUserPrompt`, outside the Space queue, because the command that opened the dialog can still be in it. `browser_upload` is one approved `input.setFiles`; the MCP server has checked the paths. The limits are in the [development build guide](Firefox%20development.md).
 
 #### Network, console, interception and emulation in Firefox
 

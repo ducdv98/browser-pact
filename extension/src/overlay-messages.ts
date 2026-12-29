@@ -31,7 +31,8 @@ export interface Permit {
 export interface Box { width: number; height: number; quad: { x: number; y: number }[] }
 
 export type HitResult =
-  | { kind: 'page'; tag: string; interactive: boolean }
+  /** `draggable`: the page has marked it, or an element around it, for HTML5 drag-and-drop. */
+  | { kind: 'page'; tag: string; interactive: boolean; draggable?: boolean }
   | { kind: 'frame'; nonce: string; box: Box; sameOrigin: boolean }
   | { kind: 'none' };
 
@@ -53,6 +54,8 @@ export interface PermitReport {
   humanButtons: number;
   /** The Agent pressed something that Chrome's own drag can start from, and none has started. */
   canDrag: boolean;
+  /** A native drag of the Agent started here and the page has not cancelled it. */
+  dragStarted?: boolean;
   /** Chrome itself follows the mouse for what the Agent pressed last. A move of the Person's mouse ends that. */
   followed: boolean;
   /** The page has not got the Agent's drop, although it accepted one or a Person's mouse took the drag elsewhere. */

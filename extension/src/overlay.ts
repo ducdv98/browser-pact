@@ -1,4 +1,4 @@
-import { isForeignExtensionFrame, openOrClosedShadowRoot, overlayOutlivesExtension } from '#extension-platform';
+import { isForeignExtensionFrame, openOrClosedShadowRoot, overlayOutlivesExtension, refusedDragsNeedNoEffect } from '#extension-platform';
 import type { DockState } from './dock.ts';
 import { createAgentCursor, cursorStyles } from './agent-cursor.ts';
 import { createAgentField, fieldStyles } from './agent-field.ts';
@@ -226,13 +226,18 @@ function filterInput(event: Event) {
     }
     return;
   }
-  if (dock?.dragging(event) || overDock) return;
+  // A drag from outside would reach the page through the Dock, as an event on the overlay's own element.
+  const outsideDrag = refusedDragsNeedNoEffect && event instanceof DragEvent;
+  if (dock?.dragging(event) || overDock && !outsideDrag) return;
   // The key would miss its field, which has no focus for a moment: it is sent again.
   if (unfocused && event.type === 'keydown' && gate.isAgentInput(event)) gate.holdBack();
   if (gate.admits(event)) return;
   event.stopImmediatePropagation();
   // A cancelled pointerdown would make Chrome hold back the Agent's mousedown too.
   if (event.type !== 'pointerdown') event.preventDefault();
+  if (outsideDrag && (event.type === 'dragenter' || event.type === 'dragover') && (event as DragEvent).dataTransfer) {
+    (event as DragEvent).dataTransfer!.dropEffect = 'none';
+  }
 }
 
 function returnFocus() {

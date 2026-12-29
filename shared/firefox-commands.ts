@@ -10,6 +10,9 @@ export type FirefoxStep =
   | { kind: 'page'; context: string; selector?: string }
   | { kind: 'snapshot'; context: string; root?: TargetSpec }
   | { kind: 'frames'; context: string }
+  | { kind: 'dialog'; context: string; accept: boolean; promptText?: string }
+  /** `element`: a handle that a page script returned, or the element's ID in Firefox. */
+  | { kind: 'upload'; context: string; frame?: string; element: FirefoxElement; files: string[] }
   /** The whole of the emulation and interception that the tab should have. */
   | { kind: 'settings'; context: string; emulation: Emulation | null; rules: InterceptRule[] }
   | { kind: 'body'; context: string; request: string; data: 'request' | 'response' }
@@ -27,13 +30,21 @@ export interface PageScript {
   deadlineMs?: number;
   /** Handles to let go. */
   disown?: string[];
+  /** Runs among the page's own scripts instead of in the sandbox, for what has to change what those do. */
+  realm?: 'page';
 }
+
+export type FirefoxElement = { handle: string; realm?: 'page' } | { sharedId: string };
 
 /** One input step: the Broker carries it out in one `input.performActions`. */
 export type FirefoxInput =
   | { type: 'move'; x: number; y: number }
   | { type: 'click'; x: number; y: number; button: 0 | 1 | 2; count: number }
   | { type: 'wheel'; x: number; y: number; dx: number; dy: number }
+  /** A button that goes down and stays down, and one that comes up again. */
+  | { type: 'press' | 'release'; x: number; y: number; button: 0 | 1 | 2 }
+  /** Lets go of every button and key that is still held. */
+  | { type: 'release-all' }
   | { type: 'key'; events: { down: boolean; key: string }[] };
 
 /** The steps the Broker may forward for each operation. */
@@ -46,6 +57,8 @@ export const FIREFOX_STEPS: Partial<Record<string, readonly FirefoxStep['kind'][
   'page.watch': ['context'],
   'page.settings': ['context', 'navigate', 'settings'],
   'page.body': ['context', 'body'],
+  'page.upload': ['context', 'upload'],
+  'page.dialog': ['context', 'dialog'],
 };
 
 /** A node as the walker writes it. */

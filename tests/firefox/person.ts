@@ -32,6 +32,8 @@ export function firefoxPerson(t: TestContext) {
   const move = ({ x, y }: Point) => send(`move ${Math.round(x)} ${Math.round(y)}`);
   return {
     move,
+    /** One command of the input process, such as `down 1`. */
+    send,
     async click(point: Point, button = 1) {
       await move(point);
       await send(`down ${button}`, `up ${button}`);

@@ -140,6 +140,8 @@ export function createGate(options: {
   let humanButtons = 0;
   /** The Agent's press on something that can be dragged, until a drag starts. */
   let dragPress: Event | undefined;
+  /** The `dragstart` of the Agent's own drag. */
+  let dragStart: Event | undefined;
   /** The Agent's last press, and whether Chrome itself, not only the page, follows the mouse from it. */
   let press: { path: EventTarget[]; pointerId: number; down?: Event; selects?: Event; followed: boolean; ended: Set<string> } | undefined;
   /** The last place of the Agent's native drag here, until its drop. The Person's mouse can move that drag too. */
@@ -280,7 +282,11 @@ export function createGate(options: {
         if (marked && event.dataTransfer?.getData(DRAG_MARK) === dragSecret) { dragSecret = undefined; dragAt = undefined; return true; }
         return false;
       }
-      if (event.type === 'dragstart') return agentButtonDown && pressOrigin !== undefined && near(event.clientX, pressOrigin.x) && near(event.clientY, pressOrigin.y);
+      if (event.type === 'dragstart') {
+        const agents = agentButtonDown && pressOrigin !== undefined && near(event.clientX, pressOrigin.x) && near(event.clientY, pressOrigin.y);
+        if (agents) dragStart = event;
+        return agents;
+      }
       if (marked && event.type !== 'dragleave') dragAt = { event, agent: atDragPoint(event) };
       return marked;
     }
@@ -361,7 +367,10 @@ export function createGate(options: {
     const element = deepElementAt(x, y, host);
     if (!element) return { kind: 'none' };
     if (element instanceof HTMLIFrameElement || element instanceof HTMLFrameElement) return frameResult(element);
-    return { kind: 'page', tag: element.localName, interactive: !INPUT_NOT_JUDGED.test(element.localName) && !besideContent(element, x, y) };
+    return {
+      kind: 'page', tag: element.localName, interactive: !INPUT_NOT_JUDGED.test(element.localName) && !besideContent(element, x, y),
+      draggable: !!element.closest('[draggable="true" i]'),
+    };
   }
 
   function focusOwner(): HitResult {
@@ -391,7 +400,7 @@ export function createGate(options: {
       saw, seenSinceArm, pressed: taken.has('pointerdown') || taken.has('mousedown'), refusedLate: refusedLate && !admitted,
       presses: Math.max(taken.get('pointerdown') ?? 0, taken.get('mousedown') ?? 0), clicks,
       clicked: clicked || !!press?.ended.has('click'), pressTarget, releaseTarget, humanButtons, lateOverlay,
-      canDrag, followed: followed(), dropMissing: !!dragAt && (!dragAt.agent || dragAt.event.type === 'dragenter' || accepted(dragAt.event)),
+      canDrag, dragStarted: !!dragStart && !dragStart.defaultPrevented, followed: followed(), dropMissing: !!dragAt && (!dragAt.agent || dragAt.event.type === 'dragenter' || accepted(dragAt.event)),
       judged: judged && !!current,
     };
   }
@@ -463,7 +472,7 @@ export function createGate(options: {
         taken.clear();
         used.clear();
         saw = 0; seenSinceArm = 0; admitted = false; refusedLate = false; clicked = false; clicks = 0;
-        if (message.permit.press === 'down' || message.permit.press === 'click') { humanButtons = 0; press = undefined; dragPress = undefined; pressTarget = undefined; releaseTarget = undefined; }
+        if (message.permit.press === 'down' || message.permit.press === 'click') { humanButtons = 0; press = undefined; dragPress = undefined; dragStart = undefined; pressTarget = undefined; releaseTarget = undefined; }
         if (message.permit.secret) dragSecret = message.permit.secret;
         else if (message.permit.kind !== 'drag' && !agentButtonDown) pressOrigin = undefined;
         options.reply(message.id);

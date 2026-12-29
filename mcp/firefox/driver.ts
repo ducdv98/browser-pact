@@ -10,13 +10,14 @@ import type { JsonObject, SpaceSummary } from '../../shared/protocol.ts';
 import { fail, validateNavigationTarget } from '../browser-driver.ts';
 import type {
   BrowserDriver, ClickOptions, ConsoleEntry, NetRecord, ResponseBody, EvaluateOptions, CallOptions, DocumentHandle, InputOptions, NavigateOptions, RemoteHandle,
-  Resolved, SnapshotOptions, TabState, TypeOptions,
+  Resolved, SnapshotOptions, TabState, TypeOptions, Download,
 } from '../browser-driver.ts';
 import { frameContentBox, transformOf } from '../../extension/src/frame-box.ts';
 import { inputDeadlineMs } from '../../shared/input-deadline.ts';
 import { clickSteps, moveStep, pressSteps, typingSteps, wheelStep } from '../../shared/input-steps.ts';
+import { buildDragPaths } from '../../shared/drag-paths.ts';
 import type { Point } from '../../shared/drag-paths.ts';
-import type { PageScript } from '../../shared/firefox-commands.ts';
+import type { FirefoxElement, PageScript } from '../../shared/firefox-commands.ts';
 import type { AgentEvent, InputStep } from '../../shared/protocol.ts';
 import { actionability, checkMatches, declaration, elementState, expression, fieldDeps, findElements } from '../page-scripts.ts';
 import type { Actionable, MatchInfo, TargetSpec } from '../page-scripts.ts';
@@ -26,7 +27,7 @@ import { buildSnapshot, createSnapshotRefs } from '../snapshot.ts';
 import {
   CONSOLE_LIMIT, inFlight, lastActivity, NETWORK_LIMIT, requestedSince, requestSummary,
 } from '../request-log.ts';
-import { agentTime, followPause, goOn, resumed, runOnPage, sendInput, watchControl } from '../control-watch.ts';
+import { agentTime, followPause, goOn, resumed, runOnPage, sendInput, watchControl, refuseUntoldDialog } from '../control-watch.ts';
 import type { SnapshotDocument, SnapshotRefs } from '../snapshot.ts';
 import { ensureFirefox } from '../start-firefox.ts';
 
@@ -37,6 +38,7 @@ const tools = new Set([
   'space_mark_error',
   'browser_click', 'browser_type', 'browser_press', 'browser_hover', 'browser_scroll', 'browser_select',
   'browser_network', 'browser_console', 'browser_intercept', 'browser_emulate',
+  'browser_drag', 'browser_upload', 'browser_dialog', 'browser_downloads',
 ]);
 
 /** The tools that act on a page, which must not happen while its rules and emulation are not in force. */
@@ -45,6 +47,61 @@ const ACTING_TOOLS = new Set(['click', 'type', 'press', 'select', 'drag', 'hover
 const SEARCHED_FRAMES = 50;
 /** How long a page that asked for another document may show no sign of loading it before that is given up. */
 const NAVIGATION_LIMIT_MS = 1_000;
+
+/** How long the click of an upload has to ask for a file. */
+const CHOOSER_MS = 8_000;
+
+/**
+ * Runs among the page's scripts. The file picker of Firefox is a window that nothing here can close, so the click that
+ * would open it is cancelled and the input that it was for is kept. An input outside the document makes a click that no
+ * listener of the window hears.
+ *
+ * The trap stays until the upload takes it out, or the Broker does at Take over or Stop. A Pause can hold the click back
+ * for long, so only a trap that both have lost ends by itself.
+ */
+export function catchChooser() {
+  const slot = Symbol.for('browser-pact.chooser');
+  const holder = globalThis as { [slot]?: { found: HTMLInputElement | null; stop(): void } };
+  // An input that a dialog kept the last upload from getting is still waiting for its files.
+  let found = holder[slot]?.found ?? undefined;
+  holder[slot]?.stop();
+  const until = Date.now() + 600_000;
+  const over = () => Date.now() > until;
+  const isFileInput = (node: unknown): node is HTMLInputElement =>
+    node instanceof HTMLInputElement && node.type === 'file' && !node.disabled;
+  const clicked = (event: Event) => {
+    const [target] = event.composedPath();
+    if (over() || !isFileInput(target)) return;
+    event.preventDefault();
+    found ??= target;
+  };
+  const proto = HTMLInputElement.prototype;
+  const { click, showPicker } = proto;
+  // `click` is inherited, so what is put here has to be taken away again, not written back.
+  const owned = (['click', 'showPicker'] as const).map((name) => [name, Object.getOwnPropertyDescriptor(proto, name)] as const);
+  proto.click = function (this: HTMLInputElement) {
+    if (!over() && isFileInput(this) && !this.isConnected) found ??= this;
+    else click.call(this);
+  };
+  proto.showPicker = function (this: HTMLInputElement) {
+    if (!over() && isFileInput(this)) found ??= this;
+    else showPicker.call(this);
+  };
+  addEventListener('click', clicked, true);
+  const trap = {
+    get found() { return found ?? null; },
+    stop() {
+      for (const [name, descriptor] of owned) {
+        if (descriptor) Object.defineProperty(proto, name, descriptor);
+        else delete (proto as Partial<HTMLInputElement>)[name];
+      }
+      removeEventListener('click', clicked, true);
+      delete holder[slot];
+    },
+  };
+  holder[slot] = trap;
+  return trap;
+}
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -55,7 +112,7 @@ function refuseSpecialKeys(text: string) {
   }
 }
 
-interface FirefoxHandle extends RemoteHandle { handle: string; frameId?: string }
+interface FirefoxHandle extends RemoteHandle { handle: string; frameId?: string; realm?: 'page' }
 interface FirefoxDocument extends DocumentHandle { frameId: string; loaderId: string }
 type FirefoxTab = TabState & { pausedMs: number; control?: string; actedAt: number; changing?: Promise<unknown> };
 
@@ -141,6 +198,9 @@ export class FirefoxDriver implements BrowserDriver {
   private readonly refs = new Map<number, Refs>();
   private startup?: Promise<void>;
   private consoleSeq = 0;
+  readonly scriptsWaitForDialogs = true;
+  /** The uploads that wait to hear of a file chooser that did open. */
+  private readonly choosers = new Map<number, (chooser: { frameId: string; element: string }) => void>();
 
   constructor(broker: BrokerClient) {
     this.broker = broker;
@@ -197,7 +257,14 @@ export class FirefoxDriver implements BrowserDriver {
     if (method === 'console') {
       state.console.push({ seq: ++this.consoleSeq, ...params as Omit<ConsoleEntry, 'seq'> });
       if (state.console.length > CONSOLE_LIMIT) state.console.shift();
+    } else if (method === 'dialog') {
+      state.dialog = { type: params.type, message: params.message, defaultPrompt: params.defaultPrompt };
+    } else if (method === 'dialog-closed') {
+      state.dialog = undefined;
+    } else if (method === 'chooser') {
+      this.choosers.get(state.tabId)?.(params as { frameId: string; element: string });
     } else if (method === 'lifted') {
+      state.dialog = undefined;
       // Nothing more is heard of what had not ended.
       for (const record of state.net.values()) record.finishedAt ??= now;
     } else if (method === 'request') {
@@ -282,6 +349,7 @@ export class FirefoxDriver implements BrowserDriver {
     // The page to come has nothing to do with the last action.
     if (state && name === 'browser_navigate') state.lastReceipt = undefined;
     return runOnPage(this.broker, name, tabId, async () => {
+      if (state) refuseUntoldDialog(state, name);
       if (ACTING_TOOLS.has(name)) await this.putBack(tabId);
       return run();
     });
@@ -326,7 +394,9 @@ export class FirefoxDriver implements BrowserDriver {
   private async script<T>(tabId: number, script: PageScript, frameId?: string): Promise<T> {
     const reply = await this.broker.request<{ value?: string; handle?: string }>('page.script',
       { tabId, script, ...(frameId ? { frameId } : {}) }, Math.max(70_000, (script.deadlineMs ?? 0) + 8_000));
-    if (script.byHandle) return { handle: reply.handle, ...(frameId ? { frameId } : {}) } as T;
+    if (script.byHandle) {
+      return { handle: reply.handle, ...(frameId ? { frameId } : {}), ...(script.realm ? { realm: script.realm } : {}) } as T;
+    }
     return (reply.value === undefined ? undefined : JSON.parse(reply.value)) as T;
   }
 
@@ -340,27 +410,32 @@ export class FirefoxDriver implements BrowserDriver {
   }
 
   callFunction<T = unknown>(tabId: number, handle: RemoteHandle, fn: string, args: unknown[] = [], { deadlineMs, outsideRun }: CallOptions = {}) {
-    const { handle: id, frameId } = handle as FirefoxHandle;
-    const call = () => this.script<T>(tabId, { function: fn, this: id, args: args.map((value) => ({ value })), deadlineMs }, frameId);
+    const { handle: id, frameId, realm } = handle as FirefoxHandle;
+    const call = () => this.script<T>(tabId, { function: fn, realm, this: id, args: args.map((value) => ({ value })), deadlineMs }, frameId);
     return outsideRun ? this.broker.outsideRun(call) : call();
   }
 
   async callFunctionHandle(tabId: number, handle: RemoteHandle, fn: string, args: unknown[]): Promise<RemoteHandle> {
-    const { handle: id, frameId } = handle as FirefoxHandle;
-    return this.script<FirefoxHandle>(tabId, { function: fn, this: id, args: args.map((value) => ({ value })), byHandle: true }, frameId);
+    const { handle: id, frameId, realm } = handle as FirefoxHandle;
+    return this.script<FirefoxHandle>(tabId, { function: fn, realm, this: id, args: args.map((value) => ({ value })), byHandle: true }, frameId);
   }
 
   releaseHandle(tabId: number, handle: RemoteHandle) {
-    const { handle: id, frameId } = handle as FirefoxHandle;
-    return this.script(tabId, { function: '', disown: [id] }, frameId);
+    const { handle: id, frameId, realm } = handle as FirefoxHandle;
+    return this.script(tabId, { function: '', realm, disown: [id] }, frameId);
   }
 
   isDocumentGone(error: unknown) {
     return error instanceof ProtocolFailure && error.code === 'PAGE_NAVIGATED';
   }
 
-  navigate(options: NavigateOptions) {
-    return this.broker.request<JsonObject>('tabs.navigate', options, Math.max(60_000, options.timeoutMs + 5_000));
+  async navigate(options: NavigateOptions) {
+    const result = await this.broker.request<JsonObject>('tabs.navigate', options, Math.max(60_000, options.timeoutMs + 5_000));
+    // A leave-page warning, or a dialog of the page to come, holds the navigation.
+    const { dialog } = this.tab(options.tabId);
+    if (!dialog) return result;
+    dialog.told = true;
+    return { ...result, dialog: { type: dialog.type, message: dialog.message } };
   }
 
   async ensureTab(tabId: number) { return this.tab(tabId); }
@@ -621,17 +696,117 @@ export class FirefoxDriver implements BrowserDriver {
     return done;
   }
 
+  checkDragTargets(from: Resolved, to: Resolved) {
+    const frame = ({ document }: Resolved) => (document as FirefoxDocument | undefined)?.frameId;
+    if (from.document && to.document && frame(from) !== frame(to)) {
+      fail('ELEMENT_NOT_ACTIONABLE', 'Dragging from one frame to another is unavailable in Firefox, so this drag was not started.');
+    }
+  }
+
+  async drag(tabId: number, from: Point, to: Point, options: InputOptions) {
+    await this.send(tabId, buildDragPaths(from, to).pointer, { ...options, deadlineMs: 15_000 });
+    return 'pointer' as const;
+  }
+
+  async answerDialog(tabId: number, accept: boolean, promptText?: string) {
+    const state = this.tab(tabId);
+    const dialog = state.dialog;
+    // Also without one that is known here: who may ask is for the extension to say.
+    const answered = await this.broker.request<{ type?: string }>('page.dialog',
+      { tabId, accept, ...(promptText === undefined ? {} : { promptText }) }, 20_000);
+    if (state.dialog === dialog) state.dialog = undefined;
+    return { handled: answered.type ?? dialog?.type ?? 'dialog', accepted: accept };
+  }
+
+  private giveFiles(tabId: number, element: FirefoxElement, frameId: string | undefined, files: string[]) {
+    if (this.broker.toolCall) this.broker.toolCall.changing = true;
+    return this.broker.request('page.upload', { tabId, element, files, ...(frameId ? { frameId } : {}) }, 70_000);
+  }
+
+  setFiles(tabId: number, input: RemoteHandle, files: string[]) {
+    const { handle, frameId, realm } = input as FirefoxHandle;
+    return this.giveFiles(tabId, { handle, realm }, frameId, files);
+  }
+
+  async uploadThroughChooser(tabId: number, files: string[], open: () => Promise<unknown>) {
+    const state = this.tab(tabId) as FirefoxTab;
+    const traps: FirefoxHandle[] = [];
+    let opened: { frameId: string; element: string } | undefined;
+    this.choosers.set(tabId, (chooser) => { opened ??= chooser; });
+    const refuseDialog = () => {
+      const { dialog } = state;
+      if (!dialog) return;
+      dialog.told = true;
+      fail('ELEMENT_NOT_ACTIONABLE', `A JavaScript dialog (${dialog.type}) opened on the page: ${JSON.stringify(dialog.message)}. `
+        + 'No files were given yet. Answer it with browser_dialog, then call browser_upload again.');
+    };
+    /** A dialog freezes the page, which then answers nothing more. */
+    const unlessDialog = async <T>(asked: Promise<T>) => {
+      void asked.catch(() => undefined);
+      let done = false;
+      const frozen = (async () => { while (!done && !state.dialog) await sleep(20); })();
+      try {
+        const answer = await Promise.race([asked, frozen as Promise<never>]);
+        refuseDialog();
+        return answer;
+      } finally {
+        done = true;
+      }
+    };
+    /** Gives the files to the input that a trap has caught. */
+    const give = async () => {
+      for (const trap of traps) {
+        const input = await unlessDialog(this.callFunctionHandle(tabId, trap, 'function() { return this.found; }', [])
+          .catch((error: unknown) => { if (this.isDocumentGone(error)) return undefined; throw error; })) as FirefoxHandle | undefined;
+        if (!input?.handle) continue;
+        await this.setFiles(tabId, input, files);
+        return true;
+      }
+      return false;
+    };
+    try {
+      for (const { frameId } of (await this.listFrames(tabId)).frames) {
+        try {
+          traps.push(await unlessDialog(this.script<FirefoxHandle>(tabId,
+            { function: `function() { return (${catchChooser})(); }`, byHandle: true, realm: 'page' }, frameId)));
+        } catch (error) {
+          if (!this.isDocumentGone(error)) throw error;
+        }
+      }
+      if (await give()) return undefined;
+      await open();
+      refuseDialog();
+      // The Agent's time: a Pause is not part of it.
+      const deadline = agentTime(state) + CHOOSER_MS;
+      do {
+        goOn(this.broker, state);
+        if (await give()) return undefined;
+        if (opened) {
+          await this.giveFiles(tabId, { sharedId: opened.element }, opened.frameId, files);
+          return 'The page got the files, but a file chooser of Firefox opened too and may still be on the screen. Ask the Person to close it.';
+        }
+        await sleep(50);
+      } while (agentTime(state) < deadline);
+      return fail('TIMEOUT', 'The click did not open a file chooser.');
+    } finally {
+      this.choosers.delete(tabId);
+      // With a dialog open the click can still come, and no chooser must open then.
+      if (!state.dialog) {
+        await this.broker.outsideRun(() => Promise.all(traps.map((trap) =>
+          this.callFunction(tabId, trap, 'function() { this.stop(); }', [], { deadlineMs: 2_000 }).catch(() => undefined))));
+      }
+    }
+  }
+
+  async downloads(spaceId: number) {
+    return (await this.broker.request<{ downloads: Download[] }>('downloads.list', { spaceId })).downloads;
+  }
+
   frames = unsupported;
   evaluateForTool = unsupported;
   pointerRef = unsupported;
   pageState = unsupported;
-  checkDragTargets = unsupported;
-  drag = unsupported;
   screenshot = unsupported;
-  answerDialog = unsupported;
-  setFiles = unsupported;
-  uploadThroughChooser = unsupported;
-  downloads = unsupported;
   capabilities = unsupported;
   pageEnvironment = unsupported;
   onRequestFinished = unsupported;

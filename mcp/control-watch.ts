@@ -17,6 +17,14 @@ const WATCHING_TOOLS = new Set(['click', 'type', 'press', 'select', 'drag', 'wai
 /** Tools whose error says what the page has got. */
 const INPUT_TOOLS = new Set(['click', 'type', 'press', 'select', 'drag', 'hover', 'scroll', 'upload'].map((name) => `browser_${name}`));
 
+/** Refuses, once, a tool that the page cannot answer because of a dialog the Agent does not know of. */
+export function refuseUntoldDialog(state: TabState, name: string) {
+  if (!state.dialog || state.dialog.told || !PAGE_TOOLS.has(name)) return;
+  state.dialog.told = true;
+  const { type, message } = state.dialog;
+  fail('ELEMENT_NOT_ACTIONABLE', `A JavaScript dialog (${type}) opened on the page: ${JSON.stringify(message)}. Nothing was done. Answer it with browser_dialog, then retry.`);
+}
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** A clock that stands still while the Agent is paused. */

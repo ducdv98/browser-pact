@@ -132,7 +132,7 @@ const firefoxApprovals = new FirefoxApprovals();
 const firefoxOperations = new Set([
   'hello', 'spaces.list', 'spaces.create', 'spaces.close', 'spaces.switch', 'spaces.rename',
   'tabs.list', 'tabs.create', 'tabs.close', 'tabs.activate', 'tabs.adopt', 'tabs.navigate',
-  'tabs.snapshot', 'tabs.frames', 'page.script', 'page.watch', 'page.settings', 'page.body', 'input.batch', 'space.giveBackNote', 'space.authorizeGiveBackNotes', 'space.readGiveBackNote',
+  'tabs.snapshot', 'tabs.frames', 'page.script', 'page.watch', 'page.settings', 'page.body', 'page.upload', 'page.dialog', 'downloads.list', 'input.batch', 'space.giveBackNote', 'space.authorizeGiveBackNotes', 'space.readGiveBackNote',
   'space.claim', 'space.release', 'space.resume', 'space.handoff', 'space.setStatus', 'space.markError',
 ]);
 
@@ -168,6 +168,8 @@ async function operate(agent: Agent, request: BrokerRequest, queuedSignal?: Abor
     case 'page.watch': return tabs.watchPage(agent, args.tabId, queuedSignal, approve);
     case 'page.settings': return tabs.pageSettings(agent, args, queuedSignal, approve);
     case 'page.body': return tabs.pageBody(agent, args, queuedSignal, approve);
+    case 'page.upload': return tabs.pageUpload(agent, args, queuedSignal, approve);
+    case 'page.dialog': return tabs.pageDialog(agent, args, queuedSignal, approve);
     case 'screenshot': return tabs.screenshot(agent, args, queuedSignal);
     case 'record.state': return recording.set(agent, args, queuedSignal);
     case 'panel.report': return panel.publish(agent, args);
@@ -346,6 +348,12 @@ function connect() {
         break;
       case 'req':
         void handleRequest(connection, message);
+        break;
+      case 'firefox.dialog':
+        observation?.dialogs.set(message.tabId, message.open);
+        break;
+      case 'firefox.download':
+        if (!debuggerAvailable) downloads.report(message);
         break;
       case 'firefox.done':
         if (!debuggerAvailable) firefoxApprovals.receive(message);

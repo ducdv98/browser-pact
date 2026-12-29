@@ -203,8 +203,10 @@ export interface BrowserDriver {
   screenshot(tabId: number, options: ScreenshotOptions, timeoutMs?: number): Promise<Screenshot>;
   answerDialog(tabId: number, accept: boolean, promptText?: string): Promise<{ handled: string; accepted: boolean }>;
   setFiles(tabId: number, input: RemoteHandle, files: string[]): Promise<unknown>;
-  /** Observe the chooser opened by the tool's click and supply its files. */
-  uploadThroughChooser(tabId: number, files: string[], open: () => Promise<unknown>): Promise<void>;
+  /** A script that opens a JavaScript dialog returns only once the dialog is answered. */
+  readonly scriptsWaitForDialogs?: boolean;
+  /** Observe the chooser opened by the tool's click and supply its files. Returns what the Agent must still be told. */
+  uploadThroughChooser(tabId: number, files: string[], open: () => Promise<unknown>): Promise<string | void>;
   downloads(spaceId: number): Promise<Download[]>;
   capabilities(tabId: number): Promise<unknown>;
   pageEnvironment(tabId: number): Promise<{ page: { url: string; width: number; height: number }; browser: string }>;

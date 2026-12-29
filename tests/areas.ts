@@ -16,6 +16,7 @@ export const unitAreas: Record<string, readonly string[]> = {
   'Firefox Session holder': [
     'firefox-approval',
     'firefox-broker',
+    'firefox-downloads',
     'firefox-driver',
     'firefox-forwarding',
     'firefox-holder',
@@ -28,6 +29,7 @@ export const unitAreas: Record<string, readonly string[]> = {
   ],
   'Browser driver': [
     'browser-driver-boundary',
+    'firefox-drag',
     'firefox-input',
     'firefox-input-gate',
     'firefox-navigation',

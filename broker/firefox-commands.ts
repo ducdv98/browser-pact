@@ -5,7 +5,7 @@ import { firefoxNavigationUrl } from '../shared/firefox-commands.ts';
 import type { FirefoxFrame, FirefoxStep, WalkedDocument } from '../shared/firefox-commands.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 import { MAX_BUFFER_BYTES } from './client-io.ts';
-import { performInput, runPageScript } from './firefox-input.ts';
+import { performInput, runPageScript, setFiles } from './firefox-input.ts';
 import { CHUNK_LENGTH, matchRoot, readChunk, walkDocument } from './firefox-walker.ts';
 
 /** How long a navigation that does not wait for the load may take to be refused. */
@@ -101,6 +101,18 @@ export async function executeFirefoxStep(command: Command, step: FirefoxStep, re
   switch (step.kind) {
     case 'script': return runPageScript(command, step);
     case 'input': return performInput(command, step, release);
+    case 'upload': return setFiles(command, step);
+    case 'dialog': {
+      const { context, accept, promptText } = step;
+      try {
+        await command('browsingContext.handleUserPrompt',
+          { context, accept: accept === true, ...(typeof promptText === 'string' ? { userText: promptText } : {}) });
+      } catch (error) {
+        if (!(error instanceof ProtocolFailure) || !/no such alert/i.test(error.message)) throw error;
+        throw new ProtocolFailure({ code: 'BAD_REQUEST', message: 'No JavaScript dialog is open on this tab.' });
+      }
+      return null;
+    }
     case 'snapshot':
     case 'frames': {
       const frames = await readFrames(command, step);

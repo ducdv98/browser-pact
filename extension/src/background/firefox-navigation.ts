@@ -132,6 +132,11 @@ export class FirefoxNavigation {
     return { blank: false };
   }
 
+  /** The context that a tab is already known by. Nothing is done on the page to find it. */
+  known(tab: SpaceTab) {
+    return this.contexts.get(tab);
+  }
+
   /** The context of a tab that shows a web page. A tab that has shown none has no input to take and nothing to run. */
   async context(
     tab: SpaceTab, current: chrome.tabs.Tab, approve: SendFirefoxStep,

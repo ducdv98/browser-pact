@@ -48,8 +48,9 @@ export async function runPageScript(command: Command, step: Extract<FirefoxStep,
   }
   const context = step.frame ?? step.context;
   await requireFrame(command, step.context, context);
+  const realm = script.realm === 'page' ? { context } : { context, sandbox: SANDBOX };
   if (script.disown) {
-    await inDocument(command('script.disown', { handles: script.disown, target: { context, sandbox: SANDBOX } }));
+    await inDocument(command('script.disown', { handles: script.disown, target: realm }));
     return {};
   }
   const args = script.args ?? [];
@@ -65,6 +66,7 @@ export async function runPageScript(command: Command, step: Extract<FirefoxStep,
     arguments: [{ type: 'string', value: JSON.stringify(values) }, ...handles.map(({ handle }) => ({ handle }))],
     ...(script.this === undefined ? {} : { this: { handle: script.this } }),
     ...(script.byHandle ? { resultOwnership: 'root' } : {}),
+    target: realm,
   });
   const timer = new AbortController();
   try {
@@ -76,6 +78,30 @@ export async function runPageScript(command: Command, step: Extract<FirefoxStep,
   } finally {
     timer.abort();
   }
+}
+
+/** Gives a file input its files. The MCP server has checked them against the rules for this computer's files. */
+export async function setFiles(command: Command, step: Extract<FirefoxStep, { kind: 'upload' }>) {
+  const { element, files } = step;
+  if (!Array.isArray(files) || !files.every((file) => typeof file === 'string')) throw bad('Invalid Firefox files.');
+  const context = step.frame ?? step.context;
+  await requireFrame(command, step.context, context);
+  let sharedId = 'sharedId' in element ? element.sharedId : undefined;
+  if ('handle' in element) {
+    const found = await call(command, context, '(element) => element', {
+      arguments: [{ handle: element.handle }],
+      ...(element.realm === 'page' ? { target: { context } } : {}),
+    }) as { sharedId?: string };
+    sharedId = found.sharedId;
+  }
+  if (typeof sharedId !== 'string') throw gone();
+  try {
+    await inDocument(command('input.setFiles', { context, element: { sharedId }, files }));
+  } catch (error) {
+    if (!(error instanceof ProtocolFailure) || error.code !== 'INTERNAL') throw error;
+    throw bad(`Firefox did not take the files. ${error.message}`);
+  }
+  return null;
 }
 
 const KEYS: Record<string, string> = {
@@ -98,6 +124,12 @@ function sources(input: FirefoxInput) {
   if (input?.type === 'wheel' && finite(input.x, input.y, input.dx, input.dy)) {
     const [x, y, deltaX, deltaY] = [input.x, input.y, input.dx, input.dy].map(Math.round);
     return [{ type: 'wheel', id: 'agent-wheel', actions: [{ type: 'scroll', x, y, deltaX, deltaY, duration: 0 }] }];
+  }
+  if ((input?.type === 'press' || input?.type === 'release') && finite(input.x, input.y) && [0, 1, 2].includes(input.button)) {
+    return [{ type: 'pointer', id: 'agent-mouse', parameters: { pointerType: 'mouse' }, actions: [
+      { type: 'pointerMove', x: input.x, y: input.y, duration: 0 },
+      { type: input.type === 'press' ? 'pointerDown' : 'pointerUp', button: input.button },
+    ] }];
   }
   if (input?.type === 'move' && finite(input.x, input.y) || input?.type === 'click' && finite(input.x, input.y)) {
     const actions: object[] = [{ type: 'pointerMove', x: input.x, y: input.y, duration: 0 }];
