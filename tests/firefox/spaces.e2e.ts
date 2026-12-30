@@ -55,7 +55,7 @@ test('two Agents create, find, rename, switch and close Firefox Spaces and navig
   await refuses(other, 'browser_tabs', { action: 'list', spaceId: first.spaceId }, /^NOT_OWNER:/);
   await refuses(other, 'spaces_close', { spaceId: first.spaceId }, /^NOT_OWNER:/);
   await refuses(other, 'browser_navigate', { tabId: first.tabId, url: harness.url('/refused') }, /^NOT_OWNER:/);
-  await refuses(owner, 'browser_navigate', { tabId: first.tabId, url: harness.url('/refused'), snapshot: true }, /^UNSUPPORTED: .*snapshot.*unavailable in Firefox/i);
+  await refuses(owner, 'browser_cdp', { tabId: first.tabId, method: 'Page.navigate', params: { url: harness.url('/refused') } }, /^UNSUPPORTED: .*browser_cdp.*unavailable in Firefox/i);
   assert.equal(harness.seen.get('/refused'), undefined);
   assert.deepEqual(await harness.commands(), before);
 

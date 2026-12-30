@@ -46,6 +46,12 @@ export function nativeHostDirectory(options: {
   return join(config, linuxHostFolder[options.browser], 'NativeMessagingHosts');
 }
 
+const SAFE = /^[\w@%+=:,./-]+$/;
+export const shellQuote = (value: string) => SAFE.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+
+/** Where Firefox looks for native hosts, for every profile. */
+export const firefoxHostDirectory = (userHome: string) => join(userHome, '.mozilla/native-messaging-hosts');
+
 function executable(path: string) {
   try {
     accessSync(path, constants.X_OK);

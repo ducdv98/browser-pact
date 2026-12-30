@@ -164,6 +164,7 @@ async function runTool(definition: (typeof tools)[number], params: CallToolReque
   setNoteScope: SetNoteScope): Promise<{ reply: CallToolResult; code?: string }> {
   try {
     const input = params.arguments ?? {};
+    firefox?.refuse(params.name);
     if (firefox) await firefox.prepare(params.name, parseInput(definition.inputSchema, input) as Parameters<FirefoxDriver['prepare']>[1]);
     const run = handlers.get(params.name);
     if (!run) {

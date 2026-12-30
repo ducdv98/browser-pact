@@ -27,6 +27,7 @@ export const unitAreas: Record<string, readonly string[]> = {
     'firefox-read',
     'firefox-script-halt',
     'firefox-console-script',
+    'firefox-sign-in',
     'start-firefox',
   ],
   'Browser driver': [
@@ -110,10 +111,15 @@ export const unitAreas: Record<string, readonly string[]> = {
   ],
   'Tarball reading': ['tar'],
   Install: [
+    'firefox-install',
     'firefox-release',
+    'firefox-sign-in',
     'install',
   ],
-  Doctor: ['install-doctor'],
+  Doctor: [
+    'firefox-doctor',
+    'install-doctor',
+  ],
   'Identity and isolated profile': [
     'identity',
     'isolated-chrome',

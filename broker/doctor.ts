@@ -4,9 +4,11 @@ import { createConnection } from 'node:net';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { promisify } from 'node:util';
-import { EXTENSION_ID, NATIVE_HOST_NAME, resolveStateFolder } from '../shared/identity.ts';
+import { findFirefox, isSnapFirefox, LOST_FIREFOX, MIN_FIREFOX, PROFILE_FOLDER, profileUse } from '../firefox/profile.ts';
+import { HOLDER_SOCKET } from '../firefox/holder-wire.ts';
+import { EXTENSION_ID, FIREFOX_EXTENSION_ID, NATIVE_HOST_NAME, resolveStateFolder } from '../shared/identity.ts';
 import { PROTOCOL_VERSION } from '../shared/protocol.ts';
-import { BROWSER_KEYS, browserLabel, browserPathVariable, findBrowser, nativeHostDirectory } from './browsers.ts';
+import { BROWSER_KEYS, browserLabel, browserPathVariable, findBrowser, firefoxHostDirectory, nativeHostDirectory, shellQuote } from './browsers.ts';
 import type { BrowserKey, Platform } from './browsers.ts';
 
 export interface DoctorContext {
@@ -76,6 +78,64 @@ async function askBroker(home: string, token: string): Promise<BrokerAnswer | un
   });
 }
 
+function readsDevelopmentBroker(home: string) {
+  try {
+    return readFileSync(join(home, 'bin/browser-pact-broker'), 'utf8').includes('bin/broker.mjs');
+  } catch {
+    return false;
+  }
+}
+
+function servesFirefox(home: string) {
+  try {
+    return JSON.parse(readFileSync(join(home, 'settings.json'), 'utf8')).browser === 'firefox';
+  } catch {
+    return false;
+  }
+}
+
+async function checkFirefox(home: string, env: NodeJS.ProcessEnv, install: string, add: (name: string, ok: boolean, detail: string, next?: string) => void) {
+  const another = `Install Firefox ${MIN_FIREFOX} or later, or set BROWSER_PACT_FIREFOX to it and run \`${install}\`.`;
+  let executable: string;
+  try {
+    executable = findFirefox(home, env);
+  } catch (error) {
+    return add('Firefox', false, (error as Error).message, another);
+  }
+  if (!existsSync(executable)) return add('Firefox', false, `${executable} was not found`, another);
+  const version = await browserVersion(executable);
+  if (isSnapFirefox(executable)) {
+    return add('Firefox', false, `${executable} is a Snap package, which cannot open the browser-pact profile or reach the Broker`,
+      another);
+  }
+  add('Firefox', Number.parseInt(version ?? '', 10) >= MIN_FIREFOX,
+    version ? `Firefox ${version} at ${executable}${Number.parseInt(version, 10) >= MIN_FIREFOX ? '' : `; it must be ${MIN_FIREFOX} or later`}`
+      : `${executable} did not report a version`, another);
+}
+
+/** What the Session holder says of its Firefox, or nothing when none is listening. */
+function askHolder(home: string): Promise<{ ready: boolean; error: string } | undefined> {
+  return new Promise((answered) => {
+    const socket = createConnection(join(home, 'run', HOLDER_SOCKET));
+    let buffer = '';
+    const done = (answer?: { ready: boolean; error: string }) => { clearTimeout(timer); socket.destroy(); answered(answer); };
+    // A holder that is starting Firefox answers when it is ready.
+    const timer = setTimeout(() => done({ ready: false, error: 'did not answer' }), 10_000);
+    socket.on('error', () => done());
+    socket.on('connect', () => socket.write(JSON.stringify({ t: 'status' }) + '\n'));
+    socket.on('data', (chunk) => {
+      buffer += chunk.toString('utf8');
+      if (!buffer.includes('\n')) return;
+      try {
+        const message = JSON.parse(buffer.split('\n')[0]);
+        done({ ready: message.ready === true, error: String(message.error ?? 'did not start') });
+      } catch {
+        done({ ready: false, error: 'gave an answer that could not be read' });
+      }
+    });
+  });
+}
+
 export async function runDoctor(argv: string[], context: DoctorContext) {
   const { values } = parseArgs({
     args: argv,
@@ -83,21 +143,28 @@ export async function runDoctor(argv: string[], context: DoctorContext) {
     strict: true,
   });
   const home = resolve(values.home ?? resolveStateFolder(context.userHome, context.env));
-  const browser = (values.browser ?? 'chrome') as BrowserKey;
-  if (!BROWSER_KEYS.includes(browser)) {
-    return { exitCode: 1, stdout: '', stderr: `--browser must be one of ${BROWSER_KEYS.join(', ')}.\n` };
+  const requested = values.browser ?? (servesFirefox(home) ? 'firefox' : 'chrome');
+  const firefox = requested === 'firefox';
+  const browser = requested as BrowserKey;
+  if (!firefox && !BROWSER_KEYS.includes(browser)) {
+    return { exitCode: 1, stdout: '', stderr: `--browser must be one of ${[...BROWSER_KEYS, 'firefox'].join(', ')}.\n` };
   }
-  const label = browserLabel[browser];
-  const hostDir = values['host-dir'] !== undefined ? resolve(values['host-dir']) : nativeHostDirectory({
-    browser, platform: context.platform === 'darwin' ? 'darwin' : 'linux' as Platform,
-    userHome: context.userHome, env: context.env,
-  });
+  const label = firefox ? 'Firefox' : browserLabel[browser];
+  const hostDir = values['host-dir'] !== undefined ? resolve(values['host-dir'])
+    : firefox ? firefoxHostDirectory(context.userHome) : nativeHostDirectory({
+      browser, platform: context.platform === 'darwin' ? 'darwin' : 'linux' as Platform,
+      userHome: context.userHome, env: context.env,
+    });
   const checks: Check[] = [];
   const add = (name: string, ok: boolean, detail: string, next?: string) => checks.push({ name, ok, detail, next });
 
-  const supported = context.platform === 'linux' || context.platform === 'darwin';
+  // The commands that doctor names must reach the installation that it looked at.
+  const atHome = firefox && home !== resolve(resolveStateFolder(context.userHome, context.env)) ? ` --home ${shellQuote(home)}` : '';
+  const install = `npm run install:host -- --browser ${requested}${atHome}`;
+  const bareInstall = firefox ? install : 'npm run install:host';
+  const supported = context.platform === 'linux' || context.platform === 'darwin' && !firefox;
   add('Platform', supported, supported ? (context.platform === 'darwin' ? 'macOS' : 'Linux') : `${context.platform} is not supported`,
-    'Use macOS or Linux.');
+    firefox ? 'Use Linux.' : 'Use macOS or Linux.');
   if (context.platform === 'linux') {
     const display = context.env.WAYLAND_DISPLAY ? 'Wayland' : context.env.DISPLAY ? 'X11' : undefined;
     add('Display', display !== undefined, display ?? 'no display found',
@@ -106,9 +173,11 @@ export async function runDoctor(argv: string[], context: DoctorContext) {
   const major = Number.parseInt(context.nodeVersion, 10);
   add('Node', major >= MIN_NODE, `Node ${context.nodeVersion}`, `Install or upgrade to Node ${MIN_NODE} or later and use it for browser-pact.`);
 
-  const executable = findBrowser(browser, context.platform, context.env);
-  const variable = browserPathVariable(browser);
-  if (!executable || !existsSync(executable)) {
+  const executable = firefox ? undefined : findBrowser(browser, context.platform, context.env);
+  const variable = firefox ? '' : browserPathVariable(browser);
+  if (firefox) {
+    await checkFirefox(home, context.env, install, add);
+  } else if (!executable || !existsSync(executable)) {
     add(label, false, `${label} was not found`, `Install ${label} or set ${variable} to its executable.`);
   } else {
     const version = await browserVersion(executable);
@@ -123,7 +192,7 @@ export async function runDoctor(argv: string[], context: DoctorContext) {
   const tokenPath = join(home, 'token');
   let token = '';
   if (!existsSync(tokenPath)) {
-    add('Token', false, 'token file is missing', 'Run `npm run install:host` to create it.');
+    add('Token', false, 'token file is missing', `Run \`${bareInstall}\` to create it.`);
   } else if ((lstatSync(tokenPath).mode & 0o777) !== 0o600) {
     add('Token', false, 'token file is readable by others', `Run chmod 0600 ${tokenPath} (owner-only).`);
   } else {
@@ -136,34 +205,68 @@ export async function runDoctor(argv: string[], context: DoctorContext) {
   try {
     const registered = JSON.parse(readFileSync(manifestPath, 'utf8'));
     launcher = registered.path;
-    const origin = `chrome-extension://${EXTENSION_ID}/`;
-    if (!registered.allowed_origins?.includes(origin)) throw new Error('origin');
+    const allowed = firefox ? registered.allowed_extensions?.includes(FIREFOX_EXTENSION_ID)
+      : registered.allowed_origins?.includes(`chrome-extension://${EXTENSION_ID}/`);
+    if (!allowed) throw new Error('origin');
   } catch {
     launcher = '';
   }
-  add('Launcher', launcher !== '' && existsSync(launcher),
-    launcher ? launcher : `no registration for ${label} in ${hostDir}`,
-    `Run \`npm run install:host -- --browser ${browser}\` to register the Broker.`);
+  // Firefox has one manifest of this name, which the installation of another state folder may have written.
+  const elsewhere = firefox && launcher !== '' && launcher !== join(home, 'bin/browser-pact-broker');
+  add(firefox ? 'Native host' : 'Launcher', launcher !== '' && existsSync(launcher) && !elsewhere,
+    elsewhere ? `${manifestPath} belongs to another state folder (${launcher})`
+      : launcher ? launcher : `no registration for ${label} in ${hostDir}`,
+    elsewhere ? `Uninstall that installation with its --home, then run \`${install}\`.`
+      : `Run \`${install}\` to register the Broker.`);
 
-  const releaseExtension = join(home, 'extension');
-  const builtExtension = join(context.checkout, 'dist/extension');
-  const extensionFolder = existsSync(join(releaseExtension, 'manifest.json')) ? releaseExtension
-    : existsSync(join(builtExtension, 'manifest.json')) ? builtExtension : undefined;
+  const folder = firefox ? 'extension-firefox' : 'extension';
+  const releaseExtension = join(home, folder);
+  const builtExtension = join(context.checkout, 'dist', folder);
+  // The Session holder of a release loads only the folder in the state folder; a development install, the build.
+  const development = firefox && readsDevelopmentBroker(home);
+  const extensionFolder = !development && existsSync(join(releaseExtension, firefox ? 'release.json' : 'manifest.json'))
+    ? releaseExtension
+    : (!firefox || development) && existsSync(join(builtExtension, 'manifest.json')) ? builtExtension : undefined;
   add('Extension files', extensionFolder !== undefined, extensionFolder ?? 'no installed release or built extension',
-    'Run `npm run install:host` (or `npm run build` for a development install).');
+    firefox ? development ? 'Run `npm run build`.' : `Run \`${install}\`.`
+      : 'Run `npm run install:host` (or `npm run build` for a development install).');
+
+  if (firefox) {
+    add('Setting', servesFirefox(home), servesFirefox(home) ? 'Agents use Firefox' : 'settings.json does not say that Agents use Firefox',
+      `Run \`${install}\`.`);
+    const profile = join(home, PROFILE_FOLDER);
+    const found = lstatSync(profile, { throwIfNoEntry: false });
+    add('Profile', !!found?.isDirectory(), found?.isDirectory() ? profile
+      : found ? `${profile} is not a folder, so it is not the browser-pact profile` : 'the browser-pact profile is missing',
+    found ? `Move it aside, then run \`${install}\`.` : `Run \`${install}\`.`);
+    const holder = await askHolder(home);
+    const use = holder ? undefined : profileUse(profile);
+    if (holder) add('Session holder', holder.ready, holder.ready ? 'running' : holder.error, 'Close and restart Firefox, then run doctor again.');
+    else if (use === 'window') add('Session holder', true, 'not running; the profile is open in a window that Agents cannot use: close that window first');
+    else if (use) add('Session holder', false, 'not running', LOST_FIREFOX);
+    else add('Session holder', true, 'not running; the first Agent tool that needs Firefox starts it');
+    // With Firefox closed there is no Broker, and nothing to connect.
+    if (!holder?.ready) return report(checks);
+  }
 
   const answer = token ? await askBroker(home, token) : undefined;
   const connected = answer?.extensionReady === true;
-  add('Extension connected', connected,
+  add('Extension connected', connected && (!firefox || answer?.browser === 'firefox'),
     connected ? `extension ${answer?.extensionVersion ?? ''} connected`.replace('  ', ' ') : 'the Broker did not report an extension',
-    `Open ${label}, turn on Developer mode at chrome://extensions, choose Load unpacked and pick ${extensionFolder ?? releaseExtension}. Then run doctor again.`);
+    firefox ? 'Close the Firefox windows of the browser-pact profile, then use an Agent tool and run doctor again.'
+      : `Open ${label}, turn on Developer mode at chrome://extensions, choose Load unpacked and pick ${extensionFolder ?? releaseExtension}. Then run doctor again.`);
   if (answer) {
-    const serving = answer.browser && answer.browser in browserLabel ? browserLabel[answer.browser as BrowserKey] : answer.browser ?? 'an unknown browser';
+    const serving = answer.browser && answer.browser in browserLabel ? browserLabel[answer.browser as BrowserKey]
+      : answer.browser === 'firefox' ? 'Firefox' : answer.browser ?? 'an unknown browser';
     add('Serving browser', true, `${serving} serves Agents${serving !== label ? ` (not ${label})` : ''}`);
     const update = answer.update;
     add('Updates', true, update ? `updates ${update.state}${update.reason ? `: ${update.reason}` : ''}` : 'updates state unknown');
   }
 
+  return report(checks);
+}
+
+function report(checks: Check[]) {
   const lines = checks.map((check) => `${check.ok ? 'ok  ' : 'fail'} ${check.name}: ${check.detail}${check.ok ? '' : ` — next: ${check.next}`}`);
   const failed = checks.some((check) => !check.ok);
   return { exitCode: failed ? 1 : 0, stdout: lines.join('\n') + '\n', stderr: '' };

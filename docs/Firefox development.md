@@ -2,7 +2,7 @@
 
 The Firefox development build runs on Linux with Firefox 162 or later. An Agent can create, list, rename, switch to and close Spaces. It can list, open, select, adopt and close tabs in those Spaces and navigate or reload a managed tab. It can take a Snapshot of a managed tab and list its frames, and click, type, press keys, hover, scroll and select in it. A tab opened by the Person stays protected from Agent closure after adoption. Navigation can return at commit or load, start without waiting, or wait for a visible CSS selector. A reload can bypass the cache. The Person's controls work as described below, with `space_claim`, `space_release`, `space_handoff`, `space_resume`, `space_wait_for_control`, `space_status` and `space_mark_error`.
 
-The MCP server selects Firefox when the state folder's `settings.json` contains `"browser": "firefox"`. The first supported tool starts the Session holder and the browser-pact profile. Set `BROWSER_PACT_FIREFOX` or `firefoxPath` in `settings.json` to choose the executable. The environment variable takes precedence. A matching native host must be registered for the Firefox extension. The development build is in `dist/extension-firefox`.
+The MCP server selects Firefox when the state folder's `settings.json` contains `"browser": "firefox"`. The first supported tool starts the Session holder and the browser-pact profile. Set `BROWSER_PACT_FIREFOX` or `firefoxPath` in `settings.json` to choose the executable. The environment variable takes precedence. A matching native host must be registered for the Firefox extension, which the installer does (below). The development build is in `dist/extension-firefox`.
 
 It can list and read a tab's requests and console messages, mock and block requests, and emulate a part of what Chrome emulates. It can drag with the pointer, give files to a page, answer JavaScript dialogs and save downloads.
 
@@ -10,7 +10,7 @@ It takes screenshots, and it has the Overview with its previews and actions, the
 
 It runs `browser_evaluate`, `browser_wait` and `browser_run`, and makes Repro reports with `browser_report`.
 
-Other tools (`browser_capabilities` among them), navigation snapshots, and recordings are unavailable in this build. A tab whose context Firefox cannot identify fails with a tool error. Local files and protected browser pages are unavailable to navigation. A hostile process running as the same user can access the Session holder's secret through Firefox's environment. See the [Session holder decision](adr/0003-firefox-session-holder.md) and the [tab command decision](adr/0004-firefox-tab-commands.md).
+Five tools are not available in Firefox: `browser_cdp`, `browser_events`, `browser_trace`, `browser_debug` and `browser_record`. They stay listed and answer `UNSUPPORTED`, and `browser_capabilities` names them. The other 36 tools work, within the limits below; `browser_navigate` can return a Snapshot as in Chrome. A tab whose context Firefox cannot identify fails with a tool error. Local files and protected browser pages are unavailable to navigation. A hostile process running as the same user can access the Session holder's secret through Firefox's environment. See the [Session holder decision](adr/0003-firefox-session-holder.md) and the [tab command decision](adr/0004-firefox-tab-commands.md).
 
 ## Control
 
@@ -33,6 +33,28 @@ Tried only with X11 input under Xvfb with Openbox. Not tried: Wayland, a touchsc
 
 If the Broker goes away, the Spaces go back to the Person and the Shield comes down. If the Session holder goes away, so does the Shield, every Space asks the Person to close and restart Firefox, no Space can be given back, and Agent requests are refused. If the extension is removed or reloaded, the Shield and Dock it left stop showing and blocking at once.
 
+## Install, sign-in and doctor
+
+`npm run install:host -- --browser firefox` writes the native host manifest in `~/.mozilla/native-messaging-hosts`, makes the browser-pact profile (`<state folder>/firefox-profile`), sets `"browser": "firefox"` in `settings.json` and, when `BROWSER_PACT_FIREFOX` is set, keeps that path as `firefoxPath`. [INSTALL.md](../INSTALL.md#installing-for-firefox) has the steps. Running it again restores a missing `extension-firefox`. With `--dev` it uses the checkout and its `dist/extension-firefox`, so build first.
+
+It refuses, before writing anything:
+
+- a state folder that holds an installation for Chrome, Brave, Edge or Chromium, since one installation serves one browser. The Chrome installer refuses a folder with a Firefox installation likewise, which the Firefox installer marks with `.firefox-installation`;
+- a native host manifest of its name that this installation did not write, such as one of another state folder;
+- a `firefox-profile` that is not a folder, such as a link to another profile;
+- a `BROWSER_PACT_FIREFOX` that is not a program;
+- a `.mcp.json` that is a link leading nowhere.
+
+With another `--home`, the two live side by side. In one checkout, install Chrome first: Firefox then takes the name `browser-pact-firefox` in `.mcp.json`. The Chrome installer refuses to replace the `browser-pact` entry of a Firefox installation; with `--no-mcp-config` it installs, and you register it under another name.
+
+`--uninstall --browser firefox` removes only what browser-pact can be shown to have written, so other files in the state folder stay, and keeps the profile, with its sign-ins. It refuses while a Firefox has that profile open. An uninstall that names no browser, or a Chromium one, refuses a Firefox installation.
+
+`npm run firefox:sign-in` opens the profile without remote control, on an address if one is given. While that window is open, a tool that needs Firefox fails and says to ask the Person to close it. A sign-in that the site keeps only until the browser closes is lost with the window, and a window that is ended with a signal right after signing in can lose the newest cookies.
+
+`npm run doctor -- --browser firefox` (the default in a state folder installed for Firefox) checks the platform, display, Node, Firefox and its version, the token, native host, extension files, setting, profile and Session holder. It does not start Firefox, so it checks that the extension is connected only while Firefox runs. A native host manifest that belongs to another state folder fails.
+
+A Snap package of Firefox is reported by the installer and the doctor: Snap keeps it out of hidden folders, where the profile is. This was not tried with a Snap or a Flatpak.
+
 ## Restarts, recovery and updates
 
 A Broker restart, an extension reload and an update leave Firefox and the Session holder running. The new Broker connects to the same holder. As after any lost connection, a Space is then with the Person until its Agent claims it.
@@ -41,7 +63,7 @@ Saved Spaces follow Chrome's rules. After a Firefox restart, a Space that an Age
 
 With the Session holder gone, no tool starts another Firefox while the old one still has the browser-pact profile open: the tool fails and says to close and restart Firefox. This also applies to a window that the Person opened with that profile.
 
-A release holds the Firefox extension (`extension-firefox/`) and the Session holder (`firefox/session-holder.mjs`). The installer and the updater keep the extension in `<state folder>/extension-firefox`, which the holder installs from, so an update reloads the new version. The updater of a release from before Firefox support does not make that folder. The holder then starts no Firefox and says to run the installer again, as it does for a folder that browser-pact did not make. The holder itself changes only when Firefox is next started. The installer does not yet register the native host for Firefox or create the profile for signing in.
+A release holds the Firefox extension (`extension-firefox/`) and the Session holder (`firefox/session-holder.mjs`). The installer and the updater keep the extension in `<state folder>/extension-firefox`, which the holder installs from, so an update reloads the new version. The updater of a release from before Firefox support does not make that folder. The holder then starts no Firefox and says to run the installer again, as it does for a folder that browser-pact did not make. The holder itself changes only when Firefox is next started.
 
 Requests of a frame that goes away, such as one still loading when its page navigates, are listed as `failed: NS_BINDING_ABORTED`. Firefox reports no end for them itself.
 

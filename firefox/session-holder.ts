@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { accessSync, constants, lstatSync, mkdirSync, existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, mkdirSync, existsSync } from 'node:fs';
 import { createServer } from 'node:net';
 import type { Socket } from 'node:net';
 import { homedir } from 'node:os';
@@ -13,48 +13,9 @@ import { jsonObject, parseMessage } from '../broker/native-io.ts';
 import { brokerPaths, listenPrivately } from '../broker/paths.ts';
 import { resolveStateFolder } from '../shared/identity.ts';
 import { openBiDi } from './bidi.ts';
+import { findFirefox, LOST_FIREFOX, PROFILE_FOLDER, profileUse, SIGN_IN_OPEN } from './profile.ts';
 import { createLeases } from './holder-leases.ts';
 import { commandDeadlineMs, eventLine, COMMAND_TIMEOUT_MESSAGE, firefoxChildEnv, HOLDER_SECRET, HOLDER_SOCKET, STARTUP_TIMEOUT_MS, writeHolder } from './holder-wire.ts';
-
-function firefoxPath(home: string) {
-  const override = process.env.BROWSER_PACT_FIREFOX;
-  if (override) return resolve(override);
-  let setting: unknown;
-  try {
-    setting = JSON.parse(readFileSync(join(home, 'settings.json'), 'utf8'))?.firefoxPath;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      throw new Error('Could not read Firefox settings. Check settings.json.');
-    }
-  }
-  if (typeof setting === 'string' && setting) return resolve(setting);
-  const candidates = [
-    ...(process.env.PATH ?? '').split(':').filter(Boolean).flatMap((dir) => [join(dir, 'firefox'), join(dir, 'firefox-esr')]),
-    '/usr/bin/firefox', '/usr/bin/firefox-esr', '/usr/lib/firefox/firefox', '/usr/lib/firefox-esr/firefox-esr',
-    '/usr/local/bin/firefox', '/opt/firefox/firefox', '/snap/bin/firefox',
-  ];
-  for (const candidate of candidates) {
-    try {
-      accessSync(candidate, constants.X_OK);
-      if (statSync(candidate).isFile()) return resolve(candidate);
-    } catch {
-      // Try the next installation location.
-    }
-  }
-  throw new Error('Firefox was not found. Set BROWSER_PACT_FIREFOX or firefoxPath in settings.json.');
-}
-
-/**
- * Whether a process has the profile open. A running Firefox holds its `.parentlock`; the file itself outlives it. A
- * second Firefox on the same profile would hand its start page to the one that runs, so none is started then.
- */
-function profileInUse(profile: string) {
-  const lock = join(realpathSync(profile), '.parentlock');
-  // Another user's processes cannot be read, and do not use this profile.
-  const read = <T>(work: () => T, otherwise: T) => { try { return work(); } catch { return otherwise; } };
-  return readdirSync('/proc').some((pid) => /^\d+$/.test(pid) && Number(pid) !== process.pid
-    && read(() => readdirSync(`/proc/${pid}/fd`), []).some((fd) => read(() => readlinkSync(`/proc/${pid}/fd/${fd}`), '') === lock));
-}
 
 /**
  * A release is installed with the extension in a folder that an update writes into, so that a reload of the extension
@@ -255,16 +216,15 @@ async function main() {
     void aborted.promise.catch(() => {});
     try {
       deadline.throwIfAborted();
-      const profile = join(home, 'firefox-profile');
+      const profile = join(home, PROFILE_FOLDER);
       mkdirSync(profile, { recursive: true, mode: 0o700 });
       if (!lstatSync(profile).isDirectory()) throw new Error('Expected a Firefox profile directory inside the state folder.');
-      if (profileInUse(profile)) {
-        throw new Error('Firefox is still running with the browser-pact profile, and browser-pact has no connection to it. '
-          + 'Close and restart Firefox.');
-      }
+      const use = profileUse(profile);
+      if (use === 'window') throw new Error(SIGN_IN_OPEN);
+      if (use) throw new Error(LOST_FIREFOX);
       // Before Firefox, which would be of no use without it.
       const extension = extensionFolder(home);
-      browser = startFirefox(firefoxPath(home), home, profile, secret);
+      browser = startFirefox(findFirefox(home, process.env), home, profile, secret);
       const exited = browser.exited.then(() => {
         if (!shutdown.signal.aborted) shutdown.abort(new Error('Firefox exited during startup.'));
       });

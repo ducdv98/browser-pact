@@ -49,7 +49,8 @@
     "check:cdp-known-methods": "node scripts/cdp-protocol-diff.mjs --check",
     "build:release": "node scripts/build-release.mjs v$npm_package_version",
     "install:host": "node scripts/install.mjs",
-    "doctor": "node scripts/doctor.mjs"
+    "doctor": "node scripts/doctor.mjs",
+    "firefox:sign-in": "node scripts/firefox-sign-in.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",

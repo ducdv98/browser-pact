@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Usage: node scripts/doctor.mjs [--browser chrome|brave|edge|chromium] [--home DIR] [--host-dir DIR]
+// Usage: node scripts/doctor.mjs [--browser chrome|brave|edge|chromium|firefox] [--home DIR] [--host-dir DIR]
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 const { runDoctor } = await import('../broker/doctor.ts');

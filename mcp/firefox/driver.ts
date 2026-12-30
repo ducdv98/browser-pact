@@ -41,8 +41,11 @@ const tools = new Set([
   'browser_click', 'browser_type', 'browser_press', 'browser_hover', 'browser_scroll', 'browser_select',
   'browser_network', 'browser_console', 'browser_intercept', 'browser_emulate',
   'browser_drag', 'browser_upload', 'browser_dialog', 'browser_downloads',
-  'browser_screenshot', 'browser_evaluate', 'browser_wait', 'browser_run', 'browser_report',
+  'browser_screenshot', 'browser_evaluate', 'browser_wait', 'browser_run', 'browser_report', 'browser_capabilities',
 ]);
+
+/** The tools that need what only Chrome's debugger gives. */
+const LEFT_OUT = ['browser_cdp', 'browser_events', 'browser_trace', 'browser_debug', 'browser_record'];
 
 /** The tools that act on a page, which must not happen while its rules and emulation are not in force. */
 const ACTING_TOOLS = new Set(['click', 'type', 'press', 'select', 'drag', 'hover', 'scroll', 'upload', 'navigate', 'evaluate']
@@ -146,10 +149,6 @@ export function firefoxSelected(home: string) {
     throw new Error(`Invalid settings in ${path}. Expected a JSON object.`);
   }
   return 'browser' in settings && settings.browser === 'firefox';
-}
-
-function unsupported(): never {
-  return fail('UNSUPPORTED', 'This browser operation is unavailable in Firefox.');
 }
 
 interface Refs {
@@ -317,15 +316,20 @@ export class FirefoxDriver implements BrowserDriver {
     }
   }
 
-  prepare(name: string, args: Partial<NavigateOptions> & { snapshot?: boolean; touch?: boolean; mobile?: boolean }) {
-    if (!tools.has(name)) fail('UNSUPPORTED', `${name} is unavailable in Firefox.`);
+  /** Said before the arguments are looked at: no arguments make such a tool work. */
+  refuse(name: string) {
+    if (!tools.has(name)) {
+      fail('UNSUPPORTED', `${name} is not available in Firefox. browser_capabilities lists the tools that are unavailable in Firefox.`);
+    }
+  }
+
+  prepare(name: string, args: Partial<NavigateOptions> & { touch?: boolean; mobile?: boolean }) {
     if (name === 'browser_navigate') {
       validateNavigationTarget(args);
       if (args.timeoutMs !== undefined && args.timeoutMs < 0) fail('BAD_REQUEST', 'timeoutMs must be between 0 and 120000.');
       if (args.url !== undefined && !firefoxNavigationUrl(args.url)) {
         fail('PROTECTED_PAGE', 'Firefox protects this URL. Navigate to a web page.');
       }
-      if (args.snapshot) fail('UNSUPPORTED', 'A navigation snapshot is unavailable in Firefox.');
     }
     if (name === 'browser_emulate') {
       const refused = (['touch', 'mobile'] as const).filter((option) => args[option]);
@@ -876,7 +880,12 @@ export class FirefoxDriver implements BrowserDriver {
   screenshot(tabId: number, options: ScreenshotOptions, timeoutMs = 35_000) {
     return this.broker.request<Screenshot>('screenshot', { tabId, ...options }, timeoutMs);
   }
-  capabilities = unsupported;
+  async capabilities(tabId: number) {
+    // As in Chrome, only the Space's Owner is told of a tab.
+    await this.pageState(tabId);
+    // There are no CDP domains to probe, and no input gate: the Shield alone holds the Person's input off.
+    return { domains: {}, inputGate: false, unavailableTools: LEFT_OUT };
+  }
   async pageEnvironment(tabId: number) {
     const [{ url }, view] = await Promise.all([
       this.pageState(tabId),
