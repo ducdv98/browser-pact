@@ -114,6 +114,14 @@ export function pendingTabUrl(_tab: Pick<chrome.tabs.Tab, 'pendingUrl'>): undefi
   return undefined;
 }
 
+/**
+ * Whether a tab opened at `url` has its first page, or will get none. While it loads, Firefox gives its address as
+ * `about:blank`; a load that ends there brought no page, as of an empty reply or a download.
+ */
+export function firstPageCommitted(tab: Pick<chrome.tabs.Tab, 'url' | 'status'>, url: string) {
+  return !!tab.url && (tab.url !== 'about:blank' || tab.status === 'complete' || url === 'about:blank');
+}
+
 export function finalDownloadUrl(_item: Pick<chrome.downloads.DownloadItem, 'finalUrl'>): undefined {
   return undefined;
 }

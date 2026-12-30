@@ -1,4 +1,4 @@
-import { getLastFocusedNormalWindow, pendingTabUrl, recoveryUnavailable } from '#extension-platform';
+import { firstPageCommitted, getLastFocusedNormalWindow, pendingTabUrl, recoveryUnavailable } from '#extension-platform';
 import { gate, initialControl, shieldActive, transition } from '../../../shared/control.ts';
 import type { ControlEvent, ControlSnapshot, GateDecision } from '../../../shared/control.ts';
 import { isLocalUrl, LOCAL_URL_MESSAGE } from '../../../shared/local-url.ts';
@@ -76,10 +76,10 @@ async function openWindow(url: string, focused = false) {
   }
 }
 
-async function waitForFirstCommit(tabId: number): Promise<chrome.tabs.Tab> {
+async function waitForFirstCommit(tabId: number, url: string): Promise<chrome.tabs.Tab> {
   const { promise, resolve, reject } = Promise.withResolvers<chrome.tabs.Tab>();
   const inspect = (tab: chrome.tabs.Tab) => {
-    if (tab.url && !pendingTabUrl(tab)) resolve(tab);
+    if (firstPageCommitted(tab, url)) resolve(tab);
   };
   const updated: Parameters<typeof chrome.tabs.onUpdated.addListener>[0] = (id, _change, tab) => {
     if (id === tabId) inspect(tab);
@@ -511,7 +511,7 @@ export class SpaceRegistry {
       const space = this.register(summary, windowId, agent?.reconnectProof);
       const first = this.registerTab(space, tab, createdBy, !!agent);
       this.changed(space);
-      const committed = await waitForFirstCommit(first.tabId);
+      const committed = await waitForFirstCommit(first.tabId, url);
       if (space.closed) throw space.closed;
       first.info = committed;
       this.effects.changed();

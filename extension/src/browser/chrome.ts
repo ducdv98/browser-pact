@@ -66,6 +66,11 @@ export function pendingTabUrl(tab: Pick<chrome.tabs.Tab, 'pendingUrl'>) {
   return tab.pendingUrl;
 }
 
+/** Whether a tab opened at `url` shows its first page. Until then Chrome gives it no address, only a pending one. */
+export function firstPageCommitted(tab: Pick<chrome.tabs.Tab, 'url' | 'pendingUrl'>, _url: string) {
+  return !!tab.url && !tab.pendingUrl;
+}
+
 export function finalDownloadUrl(item: Pick<chrome.downloads.DownloadItem, 'finalUrl'>) {
   return item.finalUrl;
 }

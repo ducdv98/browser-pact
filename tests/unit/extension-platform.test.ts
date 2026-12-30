@@ -90,3 +90,16 @@ test('Firefox refuses debugger access, screenshot previews and opening a panel f
   assert.throws(() => firefox.createPreviewCanvas(320, 200), /previews are unavailable in Firefox/i);
   await assert.rejects(firefox.openPanel(3), /Space panel is unavailable in Firefox/i);
 });
+
+test('a new Firefox tab has not committed its first page while it still says about:blank', () => {
+  const url = 'https://page.test/';
+  // Firefox has no pendingUrl: a tab reports about:blank while its page loads.
+  assert.equal(firefox.firstPageCommitted({ url: 'about:blank', status: 'loading' }, url), false);
+  // Loading ended with no page: an empty reply, or a download.
+  assert.equal(firefox.firstPageCommitted({ url: 'about:blank', status: 'complete' }, url), true);
+  assert.equal(firefox.firstPageCommitted({ url }, url), true);
+  assert.equal(firefox.firstPageCommitted({ url: 'https://elsewhere.test/' }, url), true);
+  assert.equal(firefox.firstPageCommitted({ url: 'about:blank' }, 'about:blank'), true);
+  assert.equal(chromium.firstPageCommitted({ url: '', pendingUrl: url }, url), false);
+  assert.equal(chromium.firstPageCommitted({ url }, url), true);
+});
