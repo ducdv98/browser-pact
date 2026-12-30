@@ -283,6 +283,7 @@ function filterComposed(event: Event) {
     if (!inputType?.includes('Composition')) return;
   } else if (event.type === 'textInput' && data) return;
   event.stopImmediatePropagation();
+  gate.noteComposed();
   if (event.type !== 'compositionstart') return;
   // The event names only the host of a field that is in a closed shadow root.
   const field = pageFocus() as HTMLElement | null;

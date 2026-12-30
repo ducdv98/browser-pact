@@ -41,3 +41,9 @@ Spec: [../spec.md](../spec.md)
 **2026-12-29, open bug.** In one run of about 15 of "Composed text of the Person during the Agent's typing is nothing to an input", a `c` the Agent typed was missing from the field. It is a real lost key in the composed-text handling; the cause is not known and it did not recur in 14 later runs.
 
 2026-12-30: The lost key was seen again, in "Composed text of the Person during the Agent's typing is nothing to a text area", in one full run.
+
+2026-12-30: The lost key is fixed. Checked locally; not run in CI.
+
+- Cause: Firefox gives the page no key pressed while the Person's text is being composed. When only the key's release arrived, the step counted as delivered. Seen in the gate's log under load on all four cores: the permit saw the `keyup` and no `keydown`.
+- Fix: a key step whose key never arrived while composed text was seen is sent again (`extension/src/overlay-gate.ts`, `tests/unit/overlay-gate.test.ts`). No end-to-end test forces the drop. A key with Alt, Control or Meta, and a function key, is never sent again for this, because Firefox may have kept it as its own shortcut; such a key can still be lost.
+- Still open, also before the fix: with all cores busy, the page sometimes hears no `input` event for a character that the field did get (5 of 24 runs of 100 keys). It can fail the composed-text tests in `tests/firefox/composition.e2e.ts`. Cause not known.

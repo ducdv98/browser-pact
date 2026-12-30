@@ -28,6 +28,8 @@ const KEY_TYPES = { down: new Set(['keydown', 'keypress']), up: new Set(['keyup'
 /** Events that one step makes only once. A second one is the Person's. */
 const SINGLE_TYPES = new Set(['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'keydown', 'keyup']);
 const MODIFIER_KEYS = new Set(['Alt', 'Control', 'Meta', 'Shift']);
+/** Alt, Control and Meta, as bits of a key's modifiers. */
+const SHORTCUT_MODIFIERS = 1 | 2 | 4;
 const DRAG_TYPES = new Set(['dragstart', 'dragenter', 'dragover', 'dragleave', 'drop']);
 const TOLERANCE = 1.5;
 /** From the Agent's pointer to each side of the hole in the blocker. A page can round the place. */
@@ -392,12 +394,32 @@ export function createGate(options: {
     return { kind: 'page', tag: element?.localName ?? 'body', interactive: !picker };
   }
 
+  /** When composed text of the Person was seen last. */
+  let composedAt = -Infinity;
+
+  /** Whether a key of the step, not only a modifier, has gone down in this document. */
+  function keyArrived() {
+    return !!permit?.keys?.some(({ type, key }, index) => used.has(index) && type === 'keydown' && !MODIFIER_KEYS.has(key));
+  }
+
+  /**
+   * Firefox gives the page no key that is pressed while a Person's text is being composed. So a step whose key did not
+   * come then is not delivered. Without composed text, the browser itself may have taken the key. It may also keep a
+   * shortcut or a function key from the page at any time, and such a key must not go again.
+   */
+  function dropped() {
+    // Before a late overlay, the page may have had the key and kept it from the gate.
+    return !lateOverlay && permit?.kind === 'key' && composedAt >= permit.from - OTHER_KEY_MS && !keyArrived()
+      && !!permit.keys?.some(({ type, key, modifiers }) => type === 'keydown' && !MODIFIER_KEYS.has(key)
+        && !(modifiers & SHORTCUT_MODIFIERS) && !/^F\d+$/.test(key));
+  }
+
   function report(): PermitReport {
     const current = permit;
     const canDrag = !!dragPress && !dragPress.defaultPrevented;
     const judged = !!current && (current.kind === 'mouse' && current.press === 'down' ? true : current.kind === 'key');
     return {
-      saw, seenSinceArm, pressed: taken.has('pointerdown') || taken.has('mousedown'), refusedLate: refusedLate && !admitted,
+      saw, seenSinceArm, pressed: taken.has('pointerdown') || taken.has('mousedown'), refusedLate: refusedLate && !admitted || dropped(),
       presses: Math.max(taken.get('pointerdown') ?? 0, taken.get('mousedown') ?? 0), clicks,
       clicked: clicked || !!press?.ended.has('click'), pressTarget, releaseTarget, humanButtons, lateOverlay,
       canDrag, dragStarted: !!dragStart && !dragStart.defaultPrevented, followed: followed(), dropMissing: !!dragAt && (!dragAt.agent || dragAt.event.type === 'dragenter' || accepted(dragAt.event)),
@@ -522,10 +544,10 @@ export function createGate(options: {
     get armed() { return armed; },
     get touching() { return permit?.kind === 'touch'; },
     lateOverlay,
+    noteComposed() { composedAt = performance.now(); },
     /** Refuses the Agent's key step, which then counts as late and is sent again, unless its key has gone down. */
     holdBack() {
-      if (permit?.kind !== 'key'
-        || permit.keys?.some(({ type, key }, index) => used.has(index) && type === 'keydown' && !MODIFIER_KEYS.has(key))) return;
+      if (permit?.kind !== 'key' || keyArrived()) return;
       permit.until = -Infinity;
       admitted = false;
     },

@@ -42,6 +42,7 @@ export const unitAreas: Record<string, readonly string[]> = {
     'extension-build',
     'extension-platform',
     'overlay-cover',
+    'overlay-gate',
     'shortcut',
   ],
   'CDP policy': [
