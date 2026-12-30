@@ -38,9 +38,9 @@ Read the diagram top down for an agent command and bottom up for an action by th
 | Scripts | `scripts/build.mjs`, `build-release.mjs`, `install.mjs`, `doctor.ts`, `isolated-chrome.mjs`, `verify-release.mjs`, `smoke-release.mjs`, `cdp-protocol-diff.mjs`, `e2e-ci.mjs`, `e2e-shard.mjs` | Build, install, diagnostics, release, CI helpers |
 | Test fixtures | `test-site/`, `demo/shop/`, `tests/fixtures/` | Local pages for e2e; demo shop with bugs |
 
-**Build outputs.** esbuild bundles the background, overlay, overview and panel into `dist/extension` for Chrome and `dist/extension-firefox` for Firefox. The release build produces `broker.mjs`, `mcp/server.mjs`, `mcp/run-worker.mjs`, `mcp/recording-player.html`, `bin/recover.mjs` and `extension/`.
+**Build outputs.** esbuild bundles the background, overlay, overview and panel into `dist/extension` for Chrome and `dist/extension-firefox` for Firefox. The release build produces `broker.mjs`, `mcp/server.mjs`, `mcp/run-worker.mjs`, `mcp/recording-player.html`, `bin/recover.mjs`, `firefox/session-holder.mjs`, `extension/` and `extension-firefox/`.
 
-**Installed layout** (`~/.browser-pact`): `token`, `run/broker.sock`, `versions/<v>/`, `current` symlink, `extension/` (the folder Chrome loads), `bin/browser-pact-broker` launcher, `update.json`, `settings.json`, `logs/`, `reports/`, `recordings/`, `captures/`.
+**Installed layout** (`~/.browser-pact`): `token`, `run/broker.sock`, `versions/<v>/`, `current` symlink, `extension/` (the folder Chrome loads), `extension-firefox/` (the folder the Session holder installs from), `bin/browser-pact-broker` launcher, `update.json`, `settings.json`, `logs/`, `reports/`, `recordings/`, `captures/`.
 
 ## Key flows and protocols
 
@@ -135,7 +135,7 @@ Every failure crosses the wire as `{code, message, data?}` and reaches the agent
 | Navigation | Debugger stays; refs go stale (`ELEMENT_NOT_FOUND: stale`); shield re-applied at `document_start` |
 | Agent process exits | Space → `USER(agent-disconnected)`, shield off, queue rejected |
 | Extension reloaded or removed | Content scripts detect a dead runtime and remove the shield within 2 s. In Firefox the overlay stops showing and blocking when Firefox takes away the extension's style sheet |
-| Firefox: Session holder lost | `browserLost`: Spaces go to the Person, no Agent gets back, every Space asks for a Firefox restart |
+| Firefox: Session holder lost | `browserLost`: Spaces go to the Person, no Agent gets back, every Space asks for a Firefox restart. No new Firefox starts while the old one has the profile open |
 | Firefox: overlay cannot be put on the pages | The extension does not connect to the Broker, and tries again |
 | Firefox: Person's command shortcuts on a Space page | Run by the overlay, which cancels the keys (`shortcuts` / `shortcut` messages) |
 | Service worker restart | Reconcile live windows, detach old debuggers, Spaces restored released |
@@ -149,7 +149,7 @@ Create tests first, then build until they pass. A test is never loosened to get 
 | Layer | What | How we use it |
 | --- | --- | --- |
 | Typecheck | `tsc -p tsconfig.json` (TypeScript 7) | Required on every PR |
-| Unit | 93 files, `node --test tests/unit/*.test.ts`, under a minute | Written first from the spec; every PR |
+| Unit | 94 files, `node --test tests/unit/*.test.ts`, under a minute | Written first from the spec; every PR |
 | End to end | 53 files, real Chrome with a temporary profile, the extension loaded, the real broker and MCP server; human input simulated as trusted events | Written first from the spec; run per area locally, full suite in CI |
 | Manual | 7 `*.manual.ts` scripts (demo video, visual, Claude Code session, site), and one for a GNOME Wayland session | Run before releases on macOS; the GNOME one on Linux |
 | Benchmark | `bench/agent.ts`, `bench/run.ts` against the quiz site | Check the bench |

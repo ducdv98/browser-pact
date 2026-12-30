@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { accessSync, constants, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs';
+import { accessSync, constants, lstatSync, mkdirSync, existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { createServer } from 'node:net';
 import type { Socket } from 'node:net';
 import { homedir } from 'node:os';
@@ -42,6 +42,33 @@ function firefoxPath(home: string) {
     }
   }
   throw new Error('Firefox was not found. Set BROWSER_PACT_FIREFOX or firefoxPath in settings.json.');
+}
+
+/**
+ * Whether a process has the profile open. A running Firefox holds its `.parentlock`; the file itself outlives it. A
+ * second Firefox on the same profile would hand its start page to the one that runs, so none is started then.
+ */
+function profileInUse(profile: string) {
+  const lock = join(realpathSync(profile), '.parentlock');
+  // Another user's processes cannot be read, and do not use this profile.
+  const read = <T>(work: () => T, otherwise: T) => { try { return work(); } catch { return otherwise; } };
+  return readdirSync('/proc').some((pid) => /^\d+$/.test(pid) && Number(pid) !== process.pid
+    && read(() => readdirSync(`/proc/${pid}/fd`), []).some((fd) => read(() => readlinkSync(`/proc/${pid}/fd/${fd}`), '') === lock));
+}
+
+/**
+ * A release is installed with the extension in a folder that an update writes into, so that a reload of the extension
+ * reads the new version. The installer marks the folders it makes with `release.json`; the updater of a release from
+ * before Firefox support makes none for Firefox. From a source checkout it is the development build.
+ */
+function extensionFolder(home: string) {
+  if (!import.meta.url.endsWith('.mjs')) return fileURLToPath(new URL('../dist/extension-firefox', import.meta.url));
+  const folder = join(home, 'extension-firefox');
+  if (!existsSync(join(folder, 'release.json'))) {
+    throw new Error(`${folder} is missing or was not made by browser-pact. Move it aside if it is there, `
+      + 'and run the browser-pact installer again.');
+  }
+  return folder;
 }
 
 function startFirefox(executable: string, home: string, profile: string, secret: string) {
@@ -231,6 +258,12 @@ async function main() {
       const profile = join(home, 'firefox-profile');
       mkdirSync(profile, { recursive: true, mode: 0o700 });
       if (!lstatSync(profile).isDirectory()) throw new Error('Expected a Firefox profile directory inside the state folder.');
+      if (profileInUse(profile)) {
+        throw new Error('Firefox is still running with the browser-pact profile, and browser-pact has no connection to it. '
+          + 'Close and restart Firefox.');
+      }
+      // Before Firefox, which would be of no use without it.
+      const extension = extensionFolder(home);
       browser = startFirefox(firefoxPath(home), home, profile, secret);
       const exited = browser.exited.then(() => {
         if (!shutdown.signal.aborted) shutdown.abort(new Error('Firefox exited during startup.'));
@@ -242,7 +275,7 @@ async function main() {
       // whole browser for any answer to them, and accepts leave-page warnings unless one handler covers them.
       await bidi.command('session.new', { capabilities: { alwaysMatch: { unhandledPromptBehavior: { default: 'ignore' } } } }, deadline);
       await bidi.command('webExtension.install', {
-        extensionData: { type: 'path', path: fileURLToPath(new URL('../dist/extension-firefox', import.meta.url)) },
+        extensionData: { type: 'path', path: extension },
       }, deadline);
       startup.resolve({ t: 'status', ready: true });
       deadline.removeEventListener('abort', abort);

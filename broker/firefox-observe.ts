@@ -16,7 +16,7 @@ const EVENTS = ['network.beforeRequestSent', 'network.responseStarted', 'network
 /** What has to be heard of every tab: a popup or a dialog comes before anyone asks about its tab. */
 const SESSION_EVENTS = ['browsingContext.userPromptOpened', 'browsingContext.userPromptClosed',
   'browsingContext.downloadWillBegin', 'browsingContext.downloadEnd', 'browsingContext.contextCreated',
-  'browsingContext.load'];
+  'browsingContext.contextDestroyed', 'browsingContext.load'];
 /** The most that Firefox keeps of one body, and the most of a request's body that goes to the Agent unasked. */
 const BODY_BYTES = 2_000_000;
 const POST_DATA_BYTES = 65_536;
@@ -32,6 +32,10 @@ interface Watch {
   /** The frames in which scripts of the Agent have run, and may have left something running. */
   scripted: Set<string>;
   requests: Set<string>;
+  /** Requests that have not ended, by the context that made each. */
+  pending: Map<string, string>;
+  /** Frames that are gone, with those that were made under them afterwards. */
+  gone: Set<string>;
   rules: InterceptRule[];
   /** The rules from before a change that Firefox has not taken yet. They still answer, and first. */
   replaced: InterceptRule[];
@@ -163,7 +167,7 @@ export function createFirefoxObserver({ command, deliver, notify = () => {} }: {
     }
     if (current) lift(context);
     const entry: Watch = {
-      context, tabId, agentKey, frames: new Set([context]), scripted: new Set(), requests: new Set(), rules: [], replaced: [],
+      context, tabId, agentKey, frames: new Set([context]), scripted: new Set(), requests: new Set(), pending: new Map(), gone: new Set(), rules: [], replaced: [],
       emulation: null, emulated: false, lifted: false, since: Date.now(), outbox: Promise.resolve(),
     };
     watches.set(context, entry);
@@ -226,6 +230,19 @@ export function createFirefoxObserver({ command, deliver, notify = () => {} }: {
         t: 'firefox.download', download, state: params.status === 'complete' ? 'complete' : 'interrupted',
         ...(filename ? { filename } : {}), bytes,
       } satisfies FirefoxDownload);
+    }
+  }
+
+  /**
+   * Ends what a frame had asked for when it goes away. Firefox can send no end event for that, as for the requests
+   * of a frame that was still loading when its page navigated.
+   */
+  function removeFrame(entry: Watch, frame: string) {
+    entry.gone.add(frame);
+    for (const [id, context] of entry.pending) {
+      if (context !== frame) continue;
+      entry.pending.delete(id);
+      send(entry, 'done', () => ({ id, failure: 'NS_BINDING_ABORTED' }));
     }
   }
 
@@ -368,9 +385,21 @@ export function createFirefoxObserver({ command, deliver, notify = () => {} }: {
     body,
     event(method: string, params: any) {
       if (method === 'browsingContext.contextCreated') {
-        frameWatch(params.parent)?.frames.add(params.context);
+        const parent = frameWatch(params.parent);
+        parent?.frames.add(params.context);
+        // Firefox can still report a frame under one that is gone.
+        if (parent?.gone.has(params.parent)) removeFrame(parent, params.context);
         const opener = !params.parent && frameWatch(params.originalOpener);
         if (opener) popups.set(params.context, opener);
+        return;
+      }
+      if (method === 'browsingContext.contextDestroyed') {
+        const entry = frameWatch(params.context);
+        const remove = ({ context, children }: Context) => {
+          removeFrame(entry!, context);
+          children?.forEach(remove);
+        };
+        if (entry && params.context !== entry.context) remove(params);
         return;
       }
       if (method === 'input.fileDialogOpened') {
@@ -398,12 +427,15 @@ export function createFirefoxObserver({ command, deliver, notify = () => {} }: {
           id, url, method: params.request.method, type: resourceType(destination ?? '', initiatorType, !!params.navigation),
           headers: headers(sent), redirected: params.redirectCount > 0, hasPostData: bodySize > 0,
         }));
+        entry.pending.set(id, params.context);
+        if (entry.gone.has(params.context)) removeFrame(entry, params.context);
       } else if (!entry?.requests.has(id)) {
         return;
       } else if (method === 'network.responseStarted') {
         const { status, statusText, mimeType } = params.response;
         send(entry, 'response', () => ({ id, status, statusText, mimeType, headers: headers(params.response.headers) }));
       } else {
+        entry.pending.delete(id);
         const failure = method === 'network.fetchError' ? String(params.errorText || 'failed') : undefined;
         const post = bodySize > 0 && bodySize <= POST_DATA_BYTES ? body(entry.context, id, 'request').catch(() => undefined) : undefined;
         send(entry, 'done', async () => {

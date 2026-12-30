@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { readFile, readdir, stat } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, stat } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import net, { createServer } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { ensureFirefox } from '../../mcp/start-firefox.ts';
 import { temporaryHome, within } from './broker-wire.ts';
 import { browserRecords, fakeFirefox, firefoxSecret, holderEntry, holderPeer, launch, linux, until } from './firefox-fixture.ts';
 
@@ -142,4 +145,51 @@ test('child process debug logging keeps the secret out of holder and descendant 
   const { stderr } = await within(holder.exited, 'debug-enabled holder exit');
   assert.equal(stderr.includes(secret), false, 'Holder spawn diagnostics exposed the secret.');
   assert.equal(probe.descendantLoggedSecret, false, 'Descendant spawn diagnostics exposed the secret.');
+});
+
+test('the holder starts no Firefox while a process still holds the profile', linux, async (t) => {
+  const state = temporaryHome(t);
+  const env = { BROWSER_PACT_FIREFOX: await fakeFirefox(state) };
+  const profile = join(state.home, 'firefox-profile');
+  await mkdir(profile);
+  // As a running Firefox does. This test process stands for it.
+  const held = await open(join(profile, '.parentlock'), 'w');
+  try {
+    const refused = launch(state, holderEntry, env);
+    const { code, stderr } = await within(refused.exited, 'holder exit');
+    assert.equal(code, 1);
+    assert.match(stderr, /restart Firefox/);
+    assert.deepEqual(await browserRecords(state.home), []);
+  } finally {
+    await held.close();
+  }
+  // The file that a Firefox left behind stops nothing.
+  const holder = launch(state, holderEntry, env);
+  const status = await holderPeer(state, t.signal);
+  status.send({ t: 'status' });
+  assert.deepEqual(await status.receive(), { t: 'status', ready: true });
+  const [browser] = await browserRecords(state.home);
+  process.kill(browser.pid, 'SIGTERM');
+  await within(holder.exited, 'holder exit');
+});
+
+test('a holder that stops listening while it is being connected to is started again', linux, async (t) => {
+  const state = temporaryHome(t);
+  const path = join(state.home, 'run/firefox-holder.sock');
+  await mkdir(join(state.home, 'run'), { mode: 0o700 });
+  // A holder that fails to start stops listening at once, also with a connection to it under way.
+  const leaving = createServer();
+  await new Promise<void>((done) => leaving.listen(path, done));
+  const connect = net.createConnection;
+  t.mock.method(net, 'createConnection', (to: string) => {
+    const socket = connect(to);
+    if (leaving.listening) leaving.close();
+    return socket;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  process.env.BROWSER_PACT_FIREFOX = join(state.home, 'no-firefox');
+  t.after(() => { delete process.env.BROWSER_PACT_FIREFOX; });
+  // The new holder's own report comes back, so it was started.
+  await assert.rejects(ensureFirefox(state.home), /Could not start the Firefox session/);
 });

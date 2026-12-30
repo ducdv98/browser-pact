@@ -1,6 +1,5 @@
 import { PANEL_PAGE } from '../panel/messages.ts';
 
-export const recoveryUnavailable: string | undefined = undefined;
 export const debuggerAvailable = true;
 export const panelOpensByClick = true;
 export const gestureCommands: readonly string[] = [];
@@ -60,6 +59,16 @@ export function openOrClosedShadowRoot(element: HTMLElement) {
 export async function openCheckpointStorage() {
   await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
   return chrome.storage.local;
+}
+
+/** A closed window is saved at once. */
+export const windowCloseSettleMs = 0;
+
+/** Chrome says itself when it has started, and keeps no window from the run before. */
+export async function markRunWindow(_windowId: number, _run: string) {}
+
+export async function isRunWindow(_windowId: number, _run: string) {
+  return true;
 }
 
 export function pendingTabUrl(tab: Pick<chrome.tabs.Tab, 'pendingUrl'>) {

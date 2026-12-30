@@ -10,7 +10,7 @@ It takes screenshots, and it has the Overview with its previews and actions, the
 
 It runs `browser_evaluate`, `browser_wait` and `browser_run`, and makes Repro reports with `browser_report`.
 
-Other tools (`browser_capabilities` among them), navigation snapshots, recordings and Saved Space recovery are unavailable in this build. A tab whose context Firefox cannot identify fails with a tool error. Local files and protected browser pages are unavailable to navigation. A hostile process running as the same user can access the Session holder's secret through Firefox's environment. See the [Session holder decision](adr/0003-firefox-session-holder.md) and the [tab command decision](adr/0004-firefox-tab-commands.md).
+Other tools (`browser_capabilities` among them), navigation snapshots, and recordings are unavailable in this build. A tab whose context Firefox cannot identify fails with a tool error. Local files and protected browser pages are unavailable to navigation. A hostile process running as the same user can access the Session holder's secret through Firefox's environment. See the [Session holder decision](adr/0003-firefox-session-holder.md) and the [tab command decision](adr/0004-firefox-tab-commands.md).
 
 ## Control
 
@@ -32,6 +32,18 @@ The extension takes no Agent request until the Shield is on the pages that are o
 Tried only with X11 input under Xvfb with Openbox. Not tried: Wayland, a touchscreen, real hardware, an input method such as IBus. The back and forward buttons were tried as X buttons 8 and 9.
 
 If the Broker goes away, the Spaces go back to the Person and the Shield comes down. If the Session holder goes away, so does the Shield, every Space asks the Person to close and restart Firefox, no Space can be given back, and Agent requests are refused. If the extension is removed or reloaded, the Shield and Dock it left stop showing and blocking at once.
+
+## Restarts, recovery and updates
+
+A Broker restart, an extension reload and an update leave Firefox and the Session holder running. The new Broker connects to the same holder. As after any lost connection, a Space is then with the Person until its Agent claims it.
+
+Saved Spaces follow Chrome's rules. After a Firefox restart, a Space that an Agent held when it was last saved, driving it or having handed it to the Person, opens again when that Agent, still running, next uses Firefox, and only that Agent can claim it. No Agent reclaims a Space that the Person had taken over, paused or stopped. The Person can restore or forget any Saved Space in the Overview, and assign it once it is restored. A quit closes the windows one by one and tells the extension of each, so after a window closes the extension waits 2 seconds before it saves. If Firefox exits within them, the Space of that window is still saved, also when the Person had closed it. After an extension reload, an update included, a Space keeps its window and tabs. They are kept in the extension's IndexedDB in the browser-pact profile, which pages and content scripts cannot read. A window mark (`sessions.setWindowValue`) tells a reload from a restart. Restored tabs load their saved address again: form input, scroll position and history are not kept. A page that had not finished its first load when Firefox closed can come back blank.
+
+With the Session holder gone, no tool starts another Firefox while the old one still has the browser-pact profile open: the tool fails and says to close and restart Firefox. This also applies to a window that the Person opened with that profile.
+
+A release holds the Firefox extension (`extension-firefox/`) and the Session holder (`firefox/session-holder.mjs`). The installer and the updater keep the extension in `<state folder>/extension-firefox`, which the holder installs from, so an update reloads the new version. The updater of a release from before Firefox support does not make that folder. The holder then starts no Firefox and says to run the installer again, as it does for a folder that browser-pact did not make. The holder itself changes only when Firefox is next started. The installer does not yet register the native host for Firefox or create the profile for signing in.
+
+Requests of a frame that goes away, such as one still loading when its page navigates, are listed as `failed: NS_BINDING_ABORTED`. Firefox reports no end for them itself.
 
 ## Snapshot
 
@@ -92,7 +104,6 @@ The image is taken by the extension, with `tabs.captureTab`, only for a managed 
 
 The Overview works as in Chrome, with previews, Take over, Pause, Resume, Stop, Hand back, Assign, Rename, New Space and closing. A preview is never taken of a Space that the Person has taken over. It lacks:
 
-- Restoring and forgetting Saved Spaces, which Firefox does not keep yet.
 - **Notify me** and the notification for a Hand-off. The switch is not shown.
 - Opening the side panel. Firefox opens a sidebar only for its own button or a shortcut, so the card's menu item opens the Space and names the shortcut.
 

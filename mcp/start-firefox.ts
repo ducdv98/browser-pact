@@ -18,7 +18,8 @@ function connect(path: string): Promise<Socket | undefined> {
     const socket = createConnection(path);
     socket.on('error', (error: NodeJS.ErrnoException) => {
       socket.destroy();
-      if (error.code === 'ENOENT' || error.code === 'ECONNREFUSED') connected(undefined);
+      // ECONNRESET is a holder that stopped listening while the connection was being made, as one that fails to start does.
+      if (error.code === 'ENOENT' || error.code === 'ECONNREFUSED' || error.code === 'ECONNRESET') connected(undefined);
       else reject(error);
     });
     socket.once('connect', () => connected(socket));
@@ -89,7 +90,9 @@ async function waitForAttempt({ fd, pid }: NonNullable<ReturnType<typeof joinAtt
 }
 
 async function startHolder(home: string, path: string, signal: AbortSignal) {
-  const child = spawn(process.execPath, [fileURLToPath(new URL('../firefox/session-holder.ts', import.meta.url))], {
+  // A release holds both this server and the holder as bundled files.
+  const holder = import.meta.url.endsWith('.mjs') ? '../firefox/session-holder.mjs' : '../firefox/session-holder.ts';
+  const child = spawn(process.execPath, [fileURLToPath(new URL(holder, import.meta.url))], {
     detached: true, env: firefoxChildEnv(home), stdio: ['ignore', 'ignore', 'pipe'],
   });
   let report = '';

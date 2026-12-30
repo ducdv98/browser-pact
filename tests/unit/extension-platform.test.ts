@@ -24,6 +24,13 @@ test('Firefox keeps Space checkpoints in storage.session even when local storage
   assert.deepEqual(await reopened.get('spaceCheckpoint'), { spaceCheckpoint: checkpoint });
 });
 
+test('Firefox says so when it cannot keep Saved Spaces across its restart', async (t) => {
+  const errors = t.mock.method(console, 'error', () => {});
+  browserApi(t, { storage: { session: { get: async () => ({}), set: async () => {} } } });
+  await firefox.openCheckpointStorage();
+  assert.match(String(errors.mock.calls[0]?.arguments[0]), /Saved Spaces are not kept/);
+});
+
 test('Firefox refuses checkpoint access when session storage is unavailable', async (t) => {
   browserApi(t, { storage: { get local() { return assert.fail('Firefox must keep checkpoints out of storage.local'); } } });
   await assert.rejects(firefox.openCheckpointStorage(), /checkpoint storage is unavailable in Firefox/i);
@@ -102,4 +109,22 @@ test('a new Firefox tab has not committed its first page while it still says abo
   assert.equal(firefox.firstPageCommitted({ url: 'about:blank' }, 'about:blank'), true);
   assert.equal(chromium.firstPageCommitted({ url: '', pendingUrl: url }, url), false);
   assert.equal(chromium.firstPageCommitted({ url }, url), true);
+});
+
+test('Firefox knows a Space window of this browser run by the mark on it, which a restarted Firefox does not have', async (t) => {
+  const marks = new Map<string, unknown>();
+  browserApi(t, { sessions: {
+    async setWindowValue(windowId: number, key: string, value: unknown) { marks.set(`${windowId} ${key}`, value); },
+    async getWindowValue(windowId: number, key: string) { return marks.get(`${windowId} ${key}`); },
+  } });
+  await firefox.markRunWindow(7, 'first-run');
+  assert.equal(await firefox.isRunWindow(7, 'first-run'), true);
+  // A restarted Firefox numbers its windows from the start again.
+  assert.equal(await firefox.isRunWindow(8, 'first-run'), false);
+  assert.equal(await firefox.isRunWindow(7, 'another-run'), false);
+});
+
+test('Chrome tells a browser restart by itself and marks no window', async () => {
+  await chromium.markRunWindow(7, 'run');
+  assert.equal(await chromium.isRunWindow(7, 'run'), true);
 });

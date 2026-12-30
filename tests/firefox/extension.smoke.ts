@@ -205,8 +205,9 @@ test('Firefox installs the extension cleanly and opens the Overview', { timeout:
   assert.equal(state.status, 'Reconnecting to Spaces…');
   assert.equal(state.canCreate, true);
   assert.equal(state.reply.ok, false);
-  assert.equal(state.reply.code, 'UNSUPPORTED');
-  assert.match(state.reply.error, /unavailable in Firefox/);
+  // Restore works in Firefox, and there is no Saved Space in a new profile.
+  assert.equal(state.reply.code, 'SPACE_NOT_FOUND');
+  assert.match(state.reply.error, /Saved Space 1 was not found/);
   assert.deepEqual(state.saved, { ok: true, spaces: [], agents: [] });
   assert.equal(state.nativeMessaging, true);
   assert.equal(state.broker, 'Broker disconnected');

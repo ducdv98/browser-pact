@@ -187,3 +187,17 @@ test('a lift takes the file chooser trap out of every frame of the tab', async (
   const stops = sent('script.callFunction').filter((params) => params.functionDeclaration.includes('browser-pact.chooser'));
   assert.deepEqual(stops.map((params) => params.target), [{ context: 'tab' }, { context: 'tab-frame' }]);
 });
+
+test('a request of a frame that is gone ends, also one that Firefox reports only afterwards', async () => {
+  const { observer, delivered, request, settled } = fixture();
+  observer.watch({ context: 'tab', tabId: 4, agentKey: 'agent' });
+  await observer.ready('tab');
+  request('tab', 'page', 'https://page.test/');
+  request('tab-frame', 'early', 'https://frame.test/never');
+  observer.event('browsingContext.contextDestroyed', { context: 'tab-frame', parent: 'tab', children: [] });
+  observer.event('browsingContext.contextCreated', { context: 'under', parent: 'tab-frame' });
+  request('under', 'late', 'https://frame.test/inner');
+  await settled();
+  assert.deepEqual(delivered.filter(({ event }) => event.method === 'done').map(({ event }) => event.params),
+    [{ id: 'early', failure: 'NS_BINDING_ABORTED' }, { id: 'late', failure: 'NS_BINDING_ABORTED' }]);
+});

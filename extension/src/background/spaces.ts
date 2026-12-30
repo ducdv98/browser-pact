@@ -1,4 +1,4 @@
-import { firstPageCommitted, getLastFocusedNormalWindow, pendingTabUrl, recoveryUnavailable } from '#extension-platform';
+import { firstPageCommitted, getLastFocusedNormalWindow, pendingTabUrl } from '#extension-platform';
 import { gate, initialControl, shieldActive, transition } from '../../../shared/control.ts';
 import type { ControlEvent, ControlSnapshot, GateDecision } from '../../../shared/control.ts';
 import { isLocalUrl, LOCAL_URL_MESSAGE } from '../../../shared/local-url.ts';
@@ -106,6 +106,8 @@ interface SpaceEffects {
   send: (agentKey: string, event: AgentEvent) => void;
   detach: (tabId: number, reason: ProtocolFailure) => Promise<void>;
   changed: () => void;
+  /** A window of a Space closes, and not by an Agent. */
+  windowClosing?: () => void;
   activityChanged?: () => void;
   giveBackNotes?: Pick<GiveBackNotes, 'sendDraft' | 'discard' | 'settling'>;
   overlayChanged: (tabId: number) => void;
@@ -136,6 +138,7 @@ export class SpaceRegistry {
     this.effects = effects;
     chrome.windows.onRemoved.addListener((id) => this.observe(() => {
       const space = this.windows.get(id);
+      if (space && !space.closing) this.effects.windowClosing?.();
       if (space) this.end(space, space.closing ? 'the Agent' : 'the Person');
     }));
     chrome.tabs.onCreated.addListener((tab) => this.observe(() => {
@@ -323,7 +326,7 @@ export class SpaceRegistry {
       if (space.summary.owner !== agentKey || space.ownerProof !== reconnectProof) continue;
       this.apply(space, { type: connected ? 'AGENT_RECONNECTED' : 'AGENT_DISCONNECTED', agent: agentKey }, notice);
     }
-    if (connected && !recoveryUnavailable) {
+    if (connected) {
       for (const { id, reclaim } of this.dormant.values()) {
         if (mayReclaim(reclaim, agentKey, reconnectProof)) void this.restoreSaved(id, false).catch(() => undefined);
       }
@@ -760,6 +763,7 @@ export class SpaceRegistry {
     if (!tab) return;
     const { space } = tab;
     const byAgent = space.closing || this.intentionalCloses.has(id);
+    if (!byAgent && closingWindowId !== undefined) this.effects.windowClosing?.();
     const lastAgentTab = closed && !byAgent && tab.openedBy === 'agent'
       && ![...space.tabs.values()].some((entry) => entry !== tab && entry.openedBy === 'agent');
     const downloaded = tab.downloadStartedAt !== undefined && performance.now() - tab.downloadStartedAt < 5_000;

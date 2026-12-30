@@ -1,4 +1,4 @@
-import { debuggerAvailable, recoveryUnavailable, registerOverlay } from '#extension-platform';
+import { debuggerAvailable, registerOverlay } from '#extension-platform';
 import { NATIVE_HOST_NAME } from '../../../shared/identity.ts';
 import { shieldActive } from '../../../shared/control.ts';
 import { protocolError } from '../../../shared/protocol-error.ts';
@@ -45,6 +45,7 @@ let observation: FirefoxObservation | undefined;
 const registry: SpaceRegistry = new SpaceRegistry({
   send: (agentKey, event) => { if (port) send(port, { t: 'evt', agentKey, event }); },
   detach: (tabId, reason) => debuggerSessions.detach(tabId, reason),
+  windowClosing: () => checkpoint.windowClosing(),
   changed: () => {
     observation?.sync();
     checkpoint.changed();
@@ -391,14 +392,12 @@ const openOverview = registerOverviewOpen(registry, recovered, () => registry.wa
 registerOverviewActions(registry, recovered);
 registerOverviewApi(registry, checkpoint, recovered);
 const notifyHandoff = registerHandoffNotice(registry, recovered);
-if (!recoveryUnavailable) {
-  chrome.alarms.onAlarm.addListener(({ name }) => {
-    if (name === savedSpaceExpiryAlarm) void recovered.then(() => registry.expireSaved(Date.now()));
-  });
-  void chrome.alarms.get(savedSpaceExpiryAlarm).then((alarm) => {
-    if (!alarm) return chrome.alarms.create(savedSpaceExpiryAlarm, { periodInMinutes: 60 });
-  }).catch(() => undefined);
-}
+chrome.alarms.onAlarm.addListener(({ name }) => {
+  if (name === savedSpaceExpiryAlarm) void recovered.then(() => registry.expireSaved(Date.now()));
+});
+void chrome.alarms.get(savedSpaceExpiryAlarm).then((alarm) => {
+  if (!alarm) return chrome.alarms.create(savedSpaceExpiryAlarm, { periodInMinutes: 60 });
+}).catch(() => undefined);
 const updateOverlays = registerPersonControls(registry, recovered, channel, picker, openOverview);
 registerDockPrefs(registry, recovered);
 const overlayRegistered = onceCovered(registerOverlay);

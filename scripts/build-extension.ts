@@ -14,7 +14,8 @@ const firefoxManifest = {
   browser_specific_settings: {
     gecko: { id: FIREFOX_EXTENSION_ID, strict_min_version: '162.0' },
   },
-  permissions: ['tabs', 'storage', 'nativeMessaging', 'webNavigation', 'scripting'],
+  // `sessions` marks the windows of Spaces, which tells an extension reload from a Firefox restart.
+  permissions: ['tabs', 'storage', 'nativeMessaging', 'webNavigation', 'scripting', 'alarms', 'sessions'],
   host_permissions: ['<all_urls>'],
   background: { scripts: ['background.js'], persistent: false },
   sidebar_action: { default_panel: 'panel.html', default_title: 'browser-pact', open_at_install: false },

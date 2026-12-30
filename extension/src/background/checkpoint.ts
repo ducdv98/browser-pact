@@ -1,4 +1,4 @@
-import { openCheckpointStorage, pendingTabUrl } from '#extension-platform';
+import { isRunWindow, markRunWindow, openCheckpointStorage, pendingTabUrl, windowCloseSettleMs } from '#extension-platform';
 import { reclaimForSave } from '../../../shared/reclaim.ts';
 import { readCheckpoint, serializeCheckpoint } from './checkpoint-model.ts';
 import type { SavedSpace } from './checkpoint-model.ts';
@@ -13,6 +13,7 @@ export class Checkpoint {
   private ready = false;
   private dirty = false;
   private writing?: Promise<void>;
+  private heldUntil = 0;
 
   private readonly registry: SpaceRegistry;
 
@@ -40,7 +41,8 @@ export class Checkpoint {
       const liveWindows = new Map<number, chrome.windows.Window>();
       if (!browserStartup && checkpoint.epoch === this.epoch) {
         await Promise.all(checkpoint.spaces.map(async ({ windowId }) => {
-          if (windowId === null) return;
+          // Without the epoch of this run, a window with a saved number can be any window.
+          if (windowId === null || !canReconcile && !await isRunWindow(windowId, this.epoch!)) return;
           const live = await chrome.windows.get(windowId, { populate: true }).catch(() => undefined);
           if (live) liveWindows.set(windowId, { ...live, id: windowId });
         }));
@@ -74,6 +76,11 @@ export class Checkpoint {
     }
   }
 
+  /** The Person closes a window, or the browser quits. */
+  windowClosing() {
+    if (windowCloseSettleMs) this.heldUntil = Date.now() + windowCloseSettleMs;
+  }
+
   changed() {
     this.dirty = true;
     if (this.ready && !this.writing) void this.flush().catch((error) => console.warn('Space checkpoint write failed', error));
@@ -92,6 +99,7 @@ export class Checkpoint {
     this.writing ??= Promise.resolve().then(async () => {
       try {
         while (this.dirty) {
+          for (let wait; (wait = this.heldUntil - Date.now()) > 0;) await new Promise((done) => setTimeout(done, wait));
           this.dirty = false;
           await this.save(storage);
         }
@@ -105,7 +113,7 @@ export class Checkpoint {
     return this.writing;
   }
 
-  private async save(storage: chrome.storage.StorageArea) {
+  private async save(storage: Awaited<ReturnType<typeof openCheckpointStorage>>) {
     const { nextSpaceId, spaces, dormant } = this.registry.checkpointState();
     const saved = Array.from(spaces, (space): SavedSpace => {
       const { summary, ownerProof, reclaim, windowId } = space;
@@ -117,6 +125,9 @@ export class Checkpoint {
       };
     });
     const model = serializeCheckpoint({ version: 1, epoch: this.epoch, nextSpaceId, spaces: [...saved, ...dormant] });
+    // A window can close meanwhile.
+    await Promise.all(saved.map(({ windowId }) => windowId === null ? undefined
+      : markRunWindow(windowId, this.epoch!).catch(() => undefined)));
     await storage.set({ spaceCheckpoint: model });
   }
 }

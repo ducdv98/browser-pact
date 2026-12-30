@@ -1,4 +1,4 @@
-import { isOwnExtensionSender, recoveryUnavailable } from '#extension-platform';
+import { isOwnExtensionSender } from '#extension-platform';
 import { protocolError } from '../../../shared/protocol-error.ts';
 import type { Checkpoint } from './checkpoint.ts';
 import { checkedFailure } from './failure.ts';
@@ -9,11 +9,6 @@ export function registerOverviewApi(registry: SpaceRegistry, checkpoint: Checkpo
     if (message?.type !== 'overview-action' || !isOwnExtensionSender(sender)) return;
     const { action, spaceId, agentKey } = message;
     if (action !== 'list-saved' && action !== 'restore' && action !== 'forget' && action !== 'assign') return;
-    if (recoveryUnavailable && (action === 'restore' || action === 'forget')) {
-      reply({ ok: false, code: 'UNSUPPORTED', error: recoveryUnavailable });
-      return;
-    }
-
     void recovered.then(async () => {
       switch (action) {
         case 'list-saved':

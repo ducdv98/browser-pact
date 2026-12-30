@@ -109,7 +109,10 @@ export const unitAreas: Record<string, readonly string[]> = {
     'updater',
   ],
   'Tarball reading': ['tar'],
-  Install: ['install'],
+  Install: [
+    'firefox-release',
+    'install',
+  ],
   Doctor: ['install-doctor'],
   'Identity and isolated profile': [
     'identity',
@@ -119,7 +122,10 @@ export const unitAreas: Record<string, readonly string[]> = {
     'focus-guard',
     'gnome-setting', // The script for the Person's real session.
   ],
-  'Release workflow': ['release-workflow'],
+  'Release workflow': [
+    'firefox-release',
+    'release-workflow',
+  ],
   'Version equality': ['release-workflow'],
   'MCP log': ['call-log'],
   'Tool schemas': ['check-tool-schemas'],

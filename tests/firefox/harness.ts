@@ -19,7 +19,10 @@ const broker = fileURLToPath(new URL('../../broker/broker.ts', import.meta.url))
 const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
 const run = promisify(execFile);
 
-export async function firefoxHarness(t: TestContext, options: { brokenStart?: boolean; focusGuard?: boolean; traceCommands?: boolean; prefs?: string[] } = {}) {
+export async function firefoxHarness(t: TestContext, options: { brokenStart?: boolean; focusGuard?: boolean; traceCommands?: boolean; prefs?: string[];
+  /** Runs the MCP server and the Broker that are installed in the state folder, or this Broker in their place. */
+  installed?: { broker?: string };
+} = {}) {
   const state = temporaryHome(t);
   const home = join(state.home, 'home');
   const holderPid = join(state.home, 'holder-pid');
@@ -76,7 +79,8 @@ export async function firefoxHarness(t: TestContext, options: { brokenStart?: bo
   ].join('\n'));
   await writeFile(launcher, `#!/bin/bash
 echo "$$" > ${quote(brokerPid)}
-exec ${quote(process.execPath)} ${quote(broker)} "$@" 2>>${quote(brokerLog)}
+exec ${quote(process.execPath)} ${quote(options.installed
+  ? options.installed.broker ?? join(state.home, 'current/broker.mjs') : broker)} "$@" 2>>${quote(brokerLog)}
 `, { mode: 0o700 });
   await writeFile(join(manifests, NATIVE_HOST_NAME + '.json'), JSON.stringify({
     name: NATIVE_HOST_NAME, description: 'browser-pact test Broker', path: launcher, type: 'stdio',
@@ -184,7 +188,7 @@ exec ${quote(executable)} "${'${args[@]}'}"${options.traceCommands
     async agent(name: string) {
       const client = new Client({ name, version: '1.0.0' });
       const transport = new StdioClientTransport({
-        command: process.execPath, args: [mcp], stderr: 'pipe',
+        command: process.execPath, args: [options.installed ? join(state.home, 'current/mcp/server.mjs') : mcp], stderr: 'pipe',
         env: { ...env, BROWSER_PACT_AGENT_NAME: name },
       });
       let diagnostics = '';

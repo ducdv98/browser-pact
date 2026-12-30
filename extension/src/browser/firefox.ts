@@ -1,6 +1,5 @@
 import { ProtocolFailure } from '../../../shared/protocol-error.ts';
 
-export const recoveryUnavailable = 'Restoring Saved Spaces is unavailable in Firefox.';
 export const debuggerAvailable = false;
 /** Firefox opens a sidebar only for its own button or a shortcut, so no button of a page can. */
 export const panelOpensByClick = false;
@@ -103,11 +102,77 @@ export function openOrClosedShadowRoot(element: HTMLElement) {
   return (element as HTMLElement & { openOrClosedShadowRoot?: ShadowRoot | null }).openOrClosedShadowRoot ?? null;
 }
 
+const requested = <T>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
+  request.onsuccess = () => resolve(request.result);
+  request.onerror = () => reject(request.error);
+});
+
+/**
+ * The extension's own IndexedDB outlasts Firefox. Pages and content scripts cannot reach it, unlike storage.local,
+ * which Firefox cannot close to content scripts.
+ */
+async function openKeptStorage() {
+  const opening = indexedDB.open('browser-pact', 1);
+  opening.onupgradeneeded = () => opening.result.createObjectStore('kept');
+  const database = await requested(opening);
+  return {
+    get: (key: string) => requested(database.transaction('kept').objectStore('kept').get(key)),
+    set(items: Record<string, unknown>) {
+      const transaction = database.transaction('kept', 'readwrite');
+      for (const [key, value] of Object.entries(items)) transaction.objectStore('kept').put(value, key);
+      return new Promise<void>((resolve, reject) => {
+        transaction.oncomplete = () => resolve();
+        transaction.onabort = () => reject(transaction.error);
+      });
+    },
+  };
+}
+
 export async function openCheckpointStorage() {
-  // This storage area is available to extension pages and the background, including after the event page wakes.
+  // This storage area is available to extension pages and the background, including after the event page wakes. Firefox
+  // clears it on an extension reload and on its own restart, after which the kept copy is read.
   const session = chrome.storage.session;
   if (!session) throw new Error('Space checkpoint storage is unavailable in Firefox.');
-  return session;
+  if (!globalThis.indexedDB) {
+    console.error('Firefox has no IndexedDB for this extension. Saved Spaces are not kept across a restart of Firefox.');
+    return session;
+  }
+  const kept = await openKeptStorage();
+  return {
+    async get(key: string) {
+      const current = await session.get(key);
+      return key in current ? current : { [key]: await kept.get(key) };
+    },
+    async set(items: Record<string, unknown>) {
+      await kept.set(items);
+      await session.set(items);
+    },
+  } as Pick<chrome.storage.StorageArea, 'get' | 'set'>;
+}
+
+/**
+ * A quit closes the windows one by one, and tells the extension of each as if the Person had closed it. So what a closed
+ * window changes is saved only once Firefox has had time to be gone.
+ */
+export const windowCloseSettleMs = 2_000;
+
+const RUN_MARK = 'browser-pact-run';
+type WindowValues = {
+  setWindowValue(windowId: number, key: string, value: string): Promise<void>;
+  getWindowValue(windowId: number, key: string): Promise<unknown>;
+};
+const windowValues = () => (chrome as unknown as { sessions: WindowValues }).sessions;
+
+/**
+ * Firefox tells no extension that it has restarted when the extension was installed only then, and it numbers windows
+ * and tabs from the start again. A value on a window outlasts an extension reload, and no new window has it.
+ */
+export function markRunWindow(windowId: number, run: string) {
+  return windowValues().setWindowValue(windowId, RUN_MARK, run);
+}
+
+export async function isRunWindow(windowId: number, run: string) {
+  return await windowValues().getWindowValue(windowId, RUN_MARK).catch(() => undefined) === run;
 }
 
 export function pendingTabUrl(_tab: Pick<chrome.tabs.Tab, 'pendingUrl'>): undefined {

@@ -75,24 +75,32 @@ export async function unpackVersion(
   }
 }
 
-// The extension folder keeps its path so the browser keeps its loaded copy.
+/** The folders that the browsers load the extension from: Chrome's, and Firefox's. */
+export const EXTENSION_FOLDERS = ['extension', 'extension-firefox'] as const;
+
+// An extension folder keeps its path so the browser keeps its loaded copy.
 export async function replaceExtensionFolder(home: string, version: string, files: FileMap, layout = 'release') {
-  const target = join(home, 'extension');
-  const fresh = join(home, `.extension-${suffix()}`);
-  const old = join(home, `.extension-old-${suffix()}`);
-  const prefixed = new Map<string, Buffer>();
-  for (const [path, bytes] of files) if (path.startsWith('extension/')) prefixed.set(path.slice('extension/'.length), bytes);
-  prefixed.set('release.json', Buffer.from(JSON.stringify({ version, layout }) + '\n'));
-  try {
-    await writeFiles(fresh, prefixed);
-    const existing = await lstat(target).then(() => true, () => false);
-    if (existing) await renameFile(target, old);
-    await renameFile(fresh, target);
-  } catch (error) {
-    await rm(fresh, { recursive: true, force: true });
-    throw error;
+  for (const folder of EXTENSION_FOLDERS) {
+    const prefix = `${folder}/`;
+    const own = new Map<string, Buffer>();
+    for (const [path, bytes] of files) if (path.startsWith(prefix)) own.set(path.slice(prefix.length), bytes);
+    // A version from before browser-pact supported Firefox has no extension for it.
+    if (folder === 'extension-firefox' && !own.size) continue;
+    own.set('release.json', Buffer.from(JSON.stringify({ version, layout }) + '\n'));
+    const target = join(home, folder);
+    const fresh = join(home, `.${folder}-${suffix()}`);
+    const old = join(home, `.${folder}-old-${suffix()}`);
+    try {
+      await writeFiles(fresh, own);
+      const existing = await lstat(target).then(() => true, () => false);
+      if (existing) await renameFile(target, old);
+      await renameFile(fresh, target);
+    } catch (error) {
+      await rm(fresh, { recursive: true, force: true });
+      throw error;
+    }
+    await rm(old, { recursive: true, force: true });
   }
-  await rm(old, { recursive: true, force: true });
 }
 
 export async function switchCurrent(home: string, version: string) {

@@ -10,7 +10,7 @@ import { readTar } from '../shared/tar.ts';
 import { BROWSER_KEYS, browserLabel, findBrowser, nativeHostDirectory } from './browsers.ts';
 import type { BrowserKey, Platform } from './browsers.ts';
 import {
-  MANAGED_MARKER, acquireUpdateLock, replaceExtensionFolder, switchCurrent, unpackVersion, writeDurable,
+  EXTENSION_FOLDERS, MANAGED_MARKER, acquireUpdateLock, replaceExtensionFolder, switchCurrent, unpackVersion, writeDurable,
 } from './update-layout.ts';
 
 export { nativeHostDirectory };
@@ -99,9 +99,10 @@ function planRefusals(options: Options, version: string | undefined) {
   if (current !== 'missing' && current !== 'symlink') {
     throw new Refusal(`${join(home, 'current')} is not a symlink, so it was not made by browser-pact. Move it aside first.`);
   }
-  const extension = kind(join(home, 'extension'));
-  if (extension !== 'missing' && !existsSync(join(home, 'extension/release.json'))) {
-    throw new Refusal(`${join(home, 'extension')} has no release.json, so it was not made by browser-pact. Move it aside first.`);
+  for (const folder of EXTENSION_FOLDERS) {
+    if (kind(join(home, folder)) !== 'missing' && !existsSync(join(home, folder, 'release.json'))) {
+      throw new Refusal(`${join(home, folder)} has no release.json, so it was not made by browser-pact. Move it aside first.`);
+    }
   }
 }
 
@@ -286,7 +287,9 @@ async function uninstall(options: Options, context: InstallContext): Promise<Com
     const release = await acquireUpdateLock(home);
     try {
       await remove(join(home, 'current'));
-      if (existsSync(join(home, 'extension/release.json'))) await remove(join(home, 'extension'));
+      for (const folder of EXTENSION_FOLDERS) {
+        if (existsSync(join(home, folder, 'release.json'))) await remove(join(home, folder));
+      }
       if (existsSync(join(home, 'versions', MANAGED_MARKER))) await remove(join(home, 'versions'));
       for (const name of ['bin', 'run', 'token', 'update.json']) await remove(join(home, name));
     } finally {

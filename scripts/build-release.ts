@@ -65,14 +65,14 @@ export async function buildRelease(options: { outputDir: string; tag: string }) 
   const files = new Map<string, Buffer>();
   const metafiles: Metafile[] = [];
   // A fresh folder, so that nothing left in dist by an earlier build gets into the release.
-  const extensionDirectory = await mkdtemp(join(tmpdir(), 'bp-extension-'));
-  try {
-    metafiles.push(await buildExtension(extensionDirectory));
-    for (const path of await listFiles(extensionDirectory)) {
-      files.set(`extension/${path}`, await readFile(join(extensionDirectory, path)));
+  for (const [folder, browser] of [['extension', 'chrome'], ['extension-firefox', 'firefox']] as const) {
+    const built = await mkdtemp(join(tmpdir(), 'bp-extension-'));
+    try {
+      metafiles.push(await buildExtension(built, browser));
+      for (const path of await listFiles(built)) files.set(`${folder}/${path}`, await readFile(join(built, path)));
+    } finally {
+      await rm(built, { recursive: true, force: true });
     }
-  } finally {
-    await rm(extensionDirectory, { recursive: true, force: true });
   }
   const bundled = async (entry: string, path: string) => {
     const result = await build({
@@ -94,6 +94,7 @@ export async function buildRelease(options: { outputDir: string; tag: string }) 
   await bundled('mcp/server.ts', 'mcp/server.mjs');
   await bundled('mcp/run-child.ts', 'mcp/run-worker.mjs');
   await bundled('broker/recover.ts', 'bin/recover.mjs');
+  await bundled('firefox/session-holder.ts', 'firefox/session-holder.mjs');
   files.set('LICENSE', await readFile(join(root, 'LICENSE')));
   files.set(NOTICES_FILE, Buffer.from(await licenceNotices(root, metafiles)));
   files.set('mcp/run-child.sh', await readFile(join(root, 'mcp/run-child.sh')));
