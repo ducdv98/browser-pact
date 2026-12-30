@@ -1,6 +1,8 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { AGENT_SANDBOX } from '../shared/firefox-commands.ts';
 import type { FirefoxInput, FirefoxStep, PageScript } from '../shared/firefox-commands.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
+import { holdScripts } from './firefox-agent-script.ts';
 
 type Command = <Result = unknown>(method: string, params: object) => Promise<Result>;
 type Context = { context: string; children?: Context[] | null };
@@ -48,7 +50,7 @@ export async function runPageScript(command: Command, step: Extract<FirefoxStep,
   }
   const context = step.frame ?? step.context;
   await requireFrame(command, step.context, context);
-  const realm = script.realm === 'page' ? { context } : { context, sandbox: SANDBOX };
+  const realm = script.realm === 'page' ? { context } : { context, sandbox: script.realm === 'agent' ? AGENT_SANDBOX : SANDBOX };
   if (script.disown) {
     await inDocument(command('script.disown', { handles: script.disown, target: realm }));
     return {};
@@ -58,7 +60,8 @@ export async function runPageScript(command: Command, step: Extract<FirefoxStep,
   const handles = args.flatMap((arg, index) => 'handle' in arg ? [{ index, handle: arg.handle }] : []);
   // The values go in as one string, so that none of them has to be written as a BiDi value.
   const invoke = `const values = JSON.parse(json); [${handles.map(({ index }) => index).join()}]`
-    + `.forEach((at, i) => { values[at] = handles[i]; }); const run = (${script.function});`;
+    + `.forEach((at, i) => { values[at] = handles[i]; }); ${script.realm === 'agent' ? `(${holdScripts})(); ` : ''}`
+    + `const run = (${script.function});`;
   const declaration = script.byHandle
     ? `function(json, ...handles) { ${invoke} return run.apply(this, values); }`
     : `async function(json, ...handles) { ${invoke} return JSON.stringify(await run.apply(this, values)); }`;

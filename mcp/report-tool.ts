@@ -205,7 +205,11 @@ function recordedAction([op, key]: typeof actions[keyof typeof actions], args: R
   return { op, detail: detail.slice(0, 300) };
 }
 
-export function createReportTool(engine: BrowserDriver & { readonly broker: BrokerClient }, onTimelineChange?: (tabId: number) => void) {
+export function createReportTool(
+  engine: BrowserDriver & { readonly broker: BrokerClient }, onTimelineChange?: (tabId: number) => void,
+  /** Whether the side panel of this browser has a view for the report. */
+  inPanel = true,
+) {
   const { broker } = engine;
   const reports = new Map<number, TabReport>();
   const pending = new Map<number, Promise<unknown>>();
@@ -236,6 +240,7 @@ export function createReportTool(engine: BrowserDriver & { readonly broker: Brok
   function publish(tabId: number, state: TabReport) {
     const report = panelReportView(state.draft.toJson(currentCapture(state)), ++revision);
     onTimelineChange?.(tabId);
+    if (!inPanel) return;
     // Panel delivery is independent of the draft, including when the extension has just disconnected.
     void broker.outsideRun(() => broker.request('panel.report', { tabId, report }, 2_000))
       .catch((error) => console.warn('Could not update the panel report', error));
@@ -254,7 +259,7 @@ export function createReportTool(engine: BrowserDriver & { readonly broker: Brok
 
   async function start(tabId: number, fields: ReportFields) {
     const startedOn = connection;
-    const state = await engine.ensureTab(tabId);
+    const state = await (engine.observe?.(tabId) ?? engine.ensureTab(tabId));
     const [{ name: agent, spaces }, environment] = await Promise.all([
       broker.request<{ name: string; spaces: SpaceSummary[] }>('spaces.list', {}),
       engine.pageEnvironment(tabId),

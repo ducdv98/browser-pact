@@ -32,9 +32,15 @@ export interface PageScript {
   deadlineMs?: number;
   /** Handles to let go. */
   disown?: string[];
-  /** Runs among the page's own scripts instead of in the sandbox, for what has to change what those do. */
-  realm?: 'page';
+  /**
+   * `page`: among the page's own scripts instead of in the sandbox, for what has to change what those do.
+   * `agent`: the source is the Agent's, and runs in a sandbox of its own, where what it leaves running can be stopped.
+   */
+  realm?: 'page' | 'agent';
 }
+
+/** The BiDi sandbox of the scripts that an Agent writes. */
+export const AGENT_SANDBOX = 'browser-pact-script';
 
 export type FirefoxElement = { handle: string; realm?: 'page' } | { sharedId: string };
 

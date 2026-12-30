@@ -25,7 +25,7 @@ const unavailable = {
 } as const;
 const pausable = new Set<Operation>([
   'spaces.close', 'spaces.rename', 'spaces.switch', 'tabs.list', 'tabs.create',
-  'tabs.close', 'tabs.adopt', 'tabs.activate', 'tabs.navigate', 'tabs.snapshot', 'tabs.frames', 'cdp', 'input.batch', 'capabilities', 'screenshot',
+  'tabs.close', 'tabs.adopt', 'tabs.activate', 'tabs.navigate', 'tabs.snapshot', 'tabs.frames', 'page.script', 'page.watch', 'cdp', 'input.batch', 'capabilities', 'screenshot',
 ]);
 
 interface Pending {

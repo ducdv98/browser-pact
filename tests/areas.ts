@@ -25,6 +25,8 @@ export const unitAreas: Record<string, readonly string[]> = {
     'firefox-navigate-step',
     'firefox-observe',
     'firefox-read',
+    'firefox-script-halt',
+    'firefox-console-script',
     'start-firefox',
   ],
   'Browser driver': [

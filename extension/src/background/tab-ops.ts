@@ -445,7 +445,8 @@ export class TabOperations {
       const { context, approved } = await this.firefoxTarget(firefox, agent, tab, signal, approve);
       await approved({ kind: 'script', context, script: args.script, ...(args.frameId ? { frame: args.frameId } : {}) }, signal);
       return {};
-    }, { deadlineMs: 60_000, queuedSignal });
+      // The script's own deadline comes first, which the Broker keeps.
+    }, { deadlineMs: Math.max(60_000, (args.script?.deadlineMs ?? 0) + 5_000), queuedSignal });
   }
 
   /** Gives a file input of a Firefox tab the files that the MCP server has checked. */

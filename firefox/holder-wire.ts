@@ -1,5 +1,6 @@
 import type { Socket } from 'node:net';
 import { MAX_BUFFER_BYTES } from '../broker/client-io.ts';
+import { AGENT_SANDBOX } from '../shared/firefox-commands.ts';
 import { STATE_FOLDER_ENV } from '../shared/identity.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 
@@ -7,8 +8,11 @@ export const HOLDER_SOCKET = 'firefox-holder.sock';
 export const HOLDER_SECRET = 'BROWSER_PACT_FIREFOX_HOLDER_SECRET';
 export const STARTUP_TIMEOUT_MS = 30_000;
 /** How long the holder waits for Firefox. A navigation may take as long as `browser_navigate` allows. */
-export function commandDeadlineMs(method: string) {
-  return method === 'browsingContext.navigate' || method === 'browsingContext.reload' ? 125_000 : 60_000;
+export function commandDeadlineMs(method: string, params?: object) {
+  // A script of the Agent may take as long as `browser_evaluate` allows.
+  const long = method === 'browsingContext.navigate' || method === 'browsingContext.reload'
+    || (params as { target?: { sandbox?: string } } | undefined)?.target?.sandbox === AGENT_SANDBOX;
+  return long ? 125_000 : 60_000;
 }
 export const COMMAND_TIMEOUT_MESSAGE = 'Firefox did not answer before the deadline.';
 

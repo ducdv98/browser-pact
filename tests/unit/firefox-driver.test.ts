@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { mkdir } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CONSOLE_LIMIT, NETWORK_LIMIT } from '../../mcp/chrome/driver.ts';
 import type { BrokerClient } from '../../mcp/broker-client.ts';
 import { catchChooser, FirefoxDriver } from '../../mcp/firefox/driver.ts';
+import { HOLDER_SOCKET } from '../../firefox/holder-wire.ts';
 import { ProtocolFailure } from '../../shared/protocol-error.ts';
+import { listen, temporaryHome } from './broker-wire.ts';
 
 function fixture() {
   const events = new EventEmitter();
@@ -135,4 +140,23 @@ test('the chooser trap holds however long the click takes, and leaves the inputs
   } finally {
     Date.now = now;
   }
+});
+
+test('a tool call waits out an extension that is slow to answer', { skip: process.platform !== 'linux' }, async (t) => {
+  const state = temporaryHome(t);
+  await mkdir(join(state.home, 'run'));
+  // A holder whose Firefox is already up.
+  const holder = createServer((socket) => socket.on('data', () => socket.write('{"t":"status","ready":true}\n')));
+  await listen(holder, join(state.home, 'run', HOLDER_SOCKET));
+  state.defer(() => { holder.close(); });
+  /** What a busy extension takes: more than a second has been seen. */
+  const slow = 1_500;
+  const broker = Object.assign(new EventEmitter(), {
+    home: state.home,
+    async request(op: string, _: object, timeoutMs = 60_000) {
+      assert.equal(op, 'hello');
+      if (timeoutMs < slow) throw new ProtocolFailure({ code: 'TIMEOUT', message: 'The Broker did not reply before the deadline.' });
+    },
+  });
+  await new FirefoxDriver(broker as unknown as BrokerClient).prepare('browser_click', {});
 });

@@ -326,11 +326,21 @@ export async function startBroker(options: BrokerOptions = {}) {
       const holder = firefoxHolder;
       const live = () => !shutdown.signal.aborted && !request.agent.socket.destroyed && pending.get(requestId) === request;
       if ('context' in step) await observer.ready(step.context);
+      // Nothing may be started once what the Agent's scripts left running has been stopped.
+      const agentScript = step.kind === 'script' && step.script?.realm === 'agent' ? step : undefined;
+      const requireDriving = () => {
+        if (agentScript && !observer.scripted(agentScript.context, agentScript.frame)) {
+          throw new ProtocolFailure({ code: 'USER_IN_CONTROL', message: 'The Agent does not control this tab any more.' });
+        }
+      };
+      requireDriving();
       const prompt = step.kind === 'dialog' ? observer.prompted(step.context) : undefined;
       let result = step.kind === 'settings' ? await observer.settings(step.context, step)
         : step.kind === 'body' ? await observer.body(step.context, step.request, step.data)
           : await executeFirefoxStep(
-            (method, params) => holder.command(method, params, live),
+            // Looked at again as the script goes out: finding its frame takes a round trip.
+            (method, params) => holder.command(method, params,
+              method === 'script.callFunction' ? () => { requireDriving(); return live(); } : live),
             step,
             (method, params) => holder.command(method, params),
           );

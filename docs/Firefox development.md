@@ -8,7 +8,9 @@ It can list and read a tab's requests and console messages, mock and block reque
 
 It takes screenshots, and it has the Overview with its previews and actions, the side panel and the Give-back note.
 
-Other tools, navigation snapshots, recordings and Saved Space recovery are unavailable in this build. A tab whose context Firefox cannot identify fails with a tool error. Local files and protected browser pages are unavailable to navigation. A hostile process running as the same user can access the Session holder's secret through Firefox's environment. See the [Session holder decision](adr/0003-firefox-session-holder.md) and the [tab command decision](adr/0004-firefox-tab-commands.md).
+It runs `browser_evaluate`, `browser_wait` and `browser_run`, and makes Repro reports with `browser_report`.
+
+Other tools (`browser_capabilities` among them), navigation snapshots, recordings and Saved Space recovery are unavailable in this build. A tab whose context Firefox cannot identify fails with a tool error. Local files and protected browser pages are unavailable to navigation. A hostile process running as the same user can access the Session holder's secret through Firefox's environment. See the [Session holder decision](adr/0003-firefox-session-holder.md) and the [tab command decision](adr/0004-firefox-tab-commands.md).
 
 ## Control
 
@@ -100,6 +102,33 @@ The Give-back note and element pointers work as in Chrome. What the Person types
 
 - An element inside a closed shadow root cannot be pointed at; the pointer names the element that holds the root.
 - A pointer's ref is stale once its frame shows another document.
+
+## Scripts
+
+The Agent's code for `browser_evaluate` and for the `function` of `browser_wait` runs in a script sandbox of each frame, apart from the one that browser-pact's own scripts use. Results, errors and timeouts are reported as in Chrome, and the checks of `browser_wait` and the output masking are the same code. The script of `browser_run` runs in the MCP process as in Chrome, and each of its steps is a tool call that the extension approves.
+
+Differences from Chrome:
+
+- The page's own globals are not visible by their names. Read them through `window.wrappedJSObject`.
+- Do not count on a declaration of one call being there in the next.
+- With top-level `await` in statements, the value is that of the last statement, if it is an expression that follows a `;`, or one that starts a line and does not begin with `(`, `[`, a backquote, `+`, `-` or `/`.
+
+Take over and Stop end the Agent's calls and stop what its scripts left running in the sandbox, in every frame where one ran. The loss of the Broker does so too. Stopped are timers (`setTimeout`, `setInterval`), `requestAnimationFrame`, `requestIdleCallback`, `scheduler.postTask` and `scheduler.yield`, listeners added with `addEventListener`, mutation, intersection, resize and performance observers, `fetch`, `XMLHttpRequest`, `WebSocket` and `EventSource`, and the reading of a reply's body by its methods, its reader, `pipeTo` or `for await`. Code that waits for one of these goes no further. They work again after Give back, but what was stopped stays stopped.
+
+This works by replacing those functions in the sandbox, so it is not complete. Firefox has no way to end a script, and these go on while the Person has control:
+
+- Code that is running and does not yield, until it returns.
+- Handlers set as properties, such as `element.onclick = ...`, and code that waits for one of them, or for any other promise of the platform that is not listed above.
+- Work handed to the page itself through `window.wrappedJSObject`, such as its timers.
+- What was made through another window, such as an `iframe.contentWindow`, and workers and message channels.
+- Code that waits for a platform function which was handed a reply or its body and reads it itself, such as `WebAssembly.instantiateStreaming`. That function fails when the request is ended, and the code goes on with the failure.
+- A request that has already reached the server, and requests made in other ways, such as `navigator.sendBeacon` or a form.
+
+`tests/firefox/script-stop.e2e.ts` tests what stops. Of what goes on it tests three cases: a property handler, code that waits for one, and a timer of the page.
+
+## Repro reports
+
+`browser_report` is the same code as in Chrome, with the same masking. A report holds what was captured while the Agent had control: the Broker drops what the page logs and requests during the Person's time, and no screenshot is taken then. It is frozen if Firefox or the Broker is lost. The environment names Firefox and its major version. Firefox's side panel has no view of the report, so the Person cannot copy or save it from there.
 
 ## Drag, upload, dialogs and downloads
 

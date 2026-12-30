@@ -22,6 +22,8 @@ import type { AgentEvent, ElementPointerTarget, InputStep } from '../../shared/p
 import { actionability, checkMatches, declaration, elementState, expression, fieldDeps, findElements } from '../page-scripts.ts';
 import type { Actionable, MatchInfo, TargetSpec } from '../page-scripts.ts';
 import type { BrokerClient } from '../broker-client.ts';
+import { consoleScript } from './console-script.ts';
+import type { ScriptReply } from './console-script.ts';
 import { ambiguousTarget, coveredTarget, fromTargetError, notFoundTarget, parseTarget, removedTarget, staleRef } from '../selector-errors.ts';
 import { buildSnapshot, createSnapshotRefs } from '../snapshot.ts';
 import {
@@ -39,11 +41,11 @@ const tools = new Set([
   'browser_click', 'browser_type', 'browser_press', 'browser_hover', 'browser_scroll', 'browser_select',
   'browser_network', 'browser_console', 'browser_intercept', 'browser_emulate',
   'browser_drag', 'browser_upload', 'browser_dialog', 'browser_downloads',
-  'browser_screenshot',
+  'browser_screenshot', 'browser_evaluate', 'browser_wait', 'browser_run', 'browser_report',
 ]);
 
 /** The tools that act on a page, which must not happen while its rules and emulation are not in force. */
-const ACTING_TOOLS = new Set(['click', 'type', 'press', 'select', 'drag', 'hover', 'scroll', 'upload', 'navigate']
+const ACTING_TOOLS = new Set(['click', 'type', 'press', 'select', 'drag', 'hover', 'scroll', 'upload', 'navigate', 'evaluate']
   .map((name) => `browser_${name}`));
 const SEARCHED_FRAMES = 50;
 /** How long a page that asked for another document may show no sign of loading it before that is given up. */
@@ -209,7 +211,12 @@ export class FirefoxDriver implements BrowserDriver {
   /** The uploads that wait to hear of a file chooser that did open. */
   private readonly choosers = new Map<number, (chooser: { frameId: string; element: string }) => void>();
 
-  constructor(broker: BrokerClient) {
+  private readonly requestFinishedListeners = new Set<(tabId: number, requestId: string) => void>();
+  private browserConnected = false;
+  private readonly freezeReport: () => void;
+
+  constructor(broker: BrokerClient, { freezeReport = () => {} }: { freezeReport?: () => void } = {}) {
+    this.freezeReport = freezeReport;
     this.broker = broker;
     broker.on('event', (event) => this.onEvent(event));
   }
@@ -224,6 +231,11 @@ export class FirefoxDriver implements BrowserDriver {
       this.tabs.clear();
       this.refs.clear();
       this.ownTabs.clear();
+      // A report holds what was captured from the browser that is gone.
+      if (this.browserConnected) this.freezeReport();
+      this.browserConnected = false;
+    } else if (event.type === 'extension') {
+      this.browserConnected = true;
     } else if (event.type === 'control') {
       for (const { tabId } of event.space.tabs) {
         const state = this.tabs.get(tabId);
@@ -300,6 +312,7 @@ export class FirefoxDriver implements BrowserDriver {
         record.postData = params.postData;
         if (params.failure) record.ms = Math.round(now - record.startedAt);
         else record.ms ??= Math.round(now - record.startedAt);
+        for (const listener of this.requestFinishedListeners) listener(state.tabId, params.id);
       }
     }
   }
@@ -327,7 +340,8 @@ export class FirefoxDriver implements BrowserDriver {
     const deadline = performance.now() + 5_000;
     for (;;) {
       try {
-        await this.broker.request('hello', {}, 1_000);
+        // A busy extension can take longer than a second to answer.
+        await this.broker.request('hello', {}, 5_000);
       } catch (error) {
         if (!(error instanceof ProtocolFailure) || error.code !== 'EXTENSION_NOT_CONNECTED'
           || performance.now() >= deadline) throw error;
@@ -408,8 +422,21 @@ export class FirefoxDriver implements BrowserDriver {
     return (reply.value === undefined ? undefined : JSON.parse(reply.value)) as T;
   }
 
-  evaluate<T = unknown>(tabId: number, code: string, { frameId, deadlineMs }: EvaluateOptions = {}) {
-    return this.script<T>(tabId, { function: `function() { return (${code}\n); }`, deadlineMs }, frameId);
+  async evaluate<T = unknown>(tabId: number, code: string, { frameId, deadlineMs, agent, awaitPromise = false, json }: EvaluateOptions = {}) {
+    if (!agent) return this.script<T>(tabId, { function: `function() { return (${code}\n); }`, deadlineMs }, frameId);
+    const reply = await this.agentScript(tabId, code, { frameId, awaitPromise, deadlineMs });
+    if ('thrown' in reply) fail('BAD_REQUEST', String(reply.thrown.description ?? 'Uncaught').split('\n')[0]);
+    if (reply.unserializable !== undefined) return (json ? reply.unserializable === '-0' ? 0 : null : undefined) as T;
+    return reply.value as T;
+  }
+
+  /** Runs what the Agent wrote, as a console does: an expression, or statements with the value of the last one. */
+  private async agentScript(tabId: number, code: string, { frameId, awaitPromise, deadlineMs }: {
+    frameId?: string; awaitPromise: boolean; deadlineMs?: number;
+  }) {
+    const source = consoleScript(code, awaitPromise);
+    if (typeof source !== 'string') return { thrown: source };
+    return this.script<ScriptReply>(tabId, { function: source, realm: 'agent', deadlineMs }, frameId);
   }
 
   /** One sandbox serves them all, so the name of one is not needed. */
@@ -819,8 +846,16 @@ export class FirefoxDriver implements BrowserDriver {
     return (await this.broker.request<{ downloads: Download[] }>('downloads.list', { spaceId })).downloads;
   }
 
-  frames = unsupported;
-  evaluateForTool = unsupported;
+  async frames(tabId: number) {
+    return (await this.read('tabs.frames', { tabId }))?.frames.map(({ frameId }) => ({ frameId })) ?? [];
+  }
+
+  async evaluateForTool(tabId: number, code: string, options: { frameId?: string; awaitPromise: boolean; deadlineMs?: number }) {
+    const reply = await this.agentScript(tabId, code, options);
+    if ('thrown' in reply) return { exceptionDetails: { text: 'Uncaught', exception: reply.thrown } };
+    return reply.value ?? reply.unserializable ?? null;
+  }
+
   pointerRef(target: ElementPointerTarget) {
     const known = [...this.pointers].find(([, other]) => other.tabId === target.tabId && other.frameId === target.frameId
       && other.loaderId === target.loaderId && other.backendNodeId === target.backendNodeId);
@@ -829,12 +864,35 @@ export class FirefoxDriver implements BrowserDriver {
     this.pointers.set(ref, target);
     return `@${ref}`;
   }
-  pageState = unsupported;
+  async pageState(tabId: number) {
+    try {
+      return await this.evaluate<{ url: string; title: string }>(tabId, '({url: location.href, title: document.title})');
+    } catch (error) {
+      // A blank tab has no page to run anything in.
+      if (error instanceof ProtocolFailure && /tab is blank/.test(error.message)) return { url: 'about:blank', title: '' };
+      throw error;
+    }
+  }
   screenshot(tabId: number, options: ScreenshotOptions, timeoutMs = 35_000) {
     return this.broker.request<Screenshot>('screenshot', { tabId, ...options }, timeoutMs);
   }
   capabilities = unsupported;
-  pageEnvironment = unsupported;
-  onRequestFinished = unsupported;
+  async pageEnvironment(tabId: number) {
+    const [{ url }, view] = await Promise.all([
+      this.pageState(tabId),
+      this.evaluate<{ width: number; height: number; userAgent: string }>(tabId,
+        '({width: innerWidth, height: innerHeight, userAgent: navigator.userAgent})')
+        .catch(() => ({ width: 0, height: 0, userAgent: '' })),
+    ]);
+    const version = /\bFirefox\/(\d+)/.exec(view.userAgent)?.[1];
+    return {
+      page: { url, width: view.width, height: view.height },
+      browser: `${this.broker.browser.name ?? 'Firefox'}${version ? ` ${version}` : ''}`,
+    };
+  }
+
+  onRequestFinished(listener: (tabId: number, requestId: string) => void) {
+    this.requestFinishedListeners.add(listener);
+  }
   mask<T>(value: T) { return maskCredentials(value) as T; }
 }

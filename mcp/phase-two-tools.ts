@@ -740,7 +740,7 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
       checks.push([`URL includes "${args.urlIncludes}"`, async () => (await engine.pageState(tabId)).url.includes(args.urlIncludes!)]);
     }
     if (args.function !== undefined) {
-      checks.push([`function ${clip(args.function, 60)}`, async () => Boolean(await engine.evaluate(tabId, `(async () => (${args.function}))()`, { awaitPromise: true }))]);
+      checks.push([`function ${clip(args.function, 60)}`, async () => Boolean(await engine.evaluate(tabId, `(async () => (${args.function}))()`, { awaitPromise: true, agent: true }))]);
     }
     if (args.load) checks.push(['load complete', async () => (await engine.evaluate<string>(tabId, 'document.readyState')) === 'complete']);
     if (args.networkIdleMs !== undefined) {
@@ -751,6 +751,9 @@ export function registerPhaseTwo(handle: Register, broker: BrokerClient, engine:
     }
     if (args.delayMs !== undefined) checks.push([`delay ${args.delayMs} ms`, async () => performance.now() - started >= args.delayMs!]);
     if (!checks.length) fail('BAD_REQUEST', 'Pass at least one wait condition.');
+    // Refuses a tab that the Agent may not wait on, which the checks below would only find false. Requests are known
+    // from the time that the tab is collected.
+    await engine.observe?.(tabId);
     for (;;) {
       broker.runContext?.signal.throwIfAborted();
       engine.goOn(state);

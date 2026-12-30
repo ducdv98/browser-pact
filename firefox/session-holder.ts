@@ -132,7 +132,7 @@ async function main() {
   }
 
   async function forward(socket: Socket, id: number, method: string, params: object, signal: AbortSignal) {
-    const deadline = AbortSignal.timeout(commandDeadlineMs(method));
+    const deadline = AbortSignal.timeout(commandDeadlineMs(method, params));
     try {
       const status = await startup.promise;
       if (!status.ready) throw new Error(status.error);

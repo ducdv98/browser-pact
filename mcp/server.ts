@@ -46,7 +46,7 @@ function handle<Schema extends z.ZodType>(
 ) {
   handlers.set(tool.name, async (input, setNoteScope) => {
     const args = parseInput(tool.inputSchema, input);
-    const observe = reports?.observeAction(tool.name, args);
+    const observe = reports.observeAction(tool.name, args);
     const { tabId } = args as { tabId?: number };
     const execute = () => run(args, setNoteScope);
     const result = await (tabId === undefined ? execute() : engine.onPage(tool.name, tabId, execute));
@@ -63,29 +63,29 @@ function parseInput<Schema extends z.ZodType>(schema: Schema, input: unknown): z
   return parsed.data;
 }
 
-const firefox = useFirefox ? new FirefoxDriver(broker) : undefined;
+const firefox = useFirefox ? new FirefoxDriver(broker, { freezeReport: () => reports.freezeReport() }) : undefined;
 const recordings: ReturnType<typeof createRecordingTools> | undefined =
-  firefox ? undefined : createRecordingTools(broker, (tabId) => reports?.recordingTimeline(tabId) ?? []);
+  firefox ? undefined : createRecordingTools(broker, (tabId) => reports.recordingTimeline(tabId) ?? []);
 const chrome = recordings && new ChromeDriver(broker, {
-  freezeReport: () => reports?.freezeReport(),
+  freezeReport: () => reports.freezeReport(),
   cancelPendingRecordingStart: recordings.cancelPendingRecordingStart,
   finalizeRecording: recordings.finalizeRecording,
 }, recordings);
 const engine: BrowserDriver = firefox ?? chrome!;
-const reports: ReturnType<typeof createReportTool> | undefined = chrome && createReportTool(chrome, recordings?.syncReport);
+const reports: ReturnType<typeof createReportTool> = createReportTool((firefox ?? chrome)!, recordings?.syncReport, !firefox);
 registerPhaseOne(handle, broker, engine);
 registerPhaseTwo(handle, broker, engine);
-if (chrome && recordings && reports) {
+if (chrome && recordings) {
   broker.on('event', (event) => {
     if (event.type === 'panel' && event.action === 'stop-recording') {
       void recordings.stopRecordingFromPanel(event.tabId).catch((error) => console.warn('Panel recording export failed', error));
     }
   });
   registerAdvanced(handle, chrome);
-  handle(browserReport, reports.handle);
   handle(browserRecord, recordings.handle);
-  handle(browserRun, createRunHandler(engine, broker, async (name, args) => handlers.get(name)!(args), { onStep: reports.stepFromScript }));
 }
+handle(browserReport, reports.handle);
+handle(browserRun, createRunHandler(engine, broker, async (name, args) => handlers.get(name)!(args), { onStep: reports.stepFromScript }));
 
 function toolError({ code, message }: ProtocolError): { reply: CallToolResult; code: string } {
   return { reply: { isError: true, content: [{ type: 'text', text: `${code}: ${message}` }] }, code };

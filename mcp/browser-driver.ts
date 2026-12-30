@@ -107,7 +107,11 @@ export function validateNavigationTarget({ url, reload }: Pick<NavigateOptions, 
   if (isLocalUrl(url)) fail('BAD_REQUEST', LOCAL_URL_MESSAGE);
 }
 
-export interface EvaluateOptions { frameId?: string; awaitPromise?: boolean; json?: boolean; deadlineMs?: number }
+export interface EvaluateOptions {
+  frameId?: string; awaitPromise?: boolean; json?: boolean; deadlineMs?: number;
+  /** The code is the Agent's, not a tool's own. */
+  agent?: boolean;
+}
 export interface CallOptions { deadlineMs?: number; outsideRun?: boolean }
 
 export interface SnapshotOptions { scope: 'viewport' | 'full_page'; maxLines?: number; root?: string }

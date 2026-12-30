@@ -1,3 +1,6 @@
+import { HALT_SCRIPTS } from '../broker/firefox-agent-script.ts';
+import { AGENT_SANDBOX } from '../shared/firefox-commands.ts';
+
 /**
  * What the Broker has changed in Firefox that outlives its connection: Firefox keeps a paused request paused and an
  * override in force when the one who asked for it is gone. The holder remembers these, and undoes them without it.
@@ -61,6 +64,15 @@ export function createLeases(command: (method: string, params: object) => Promis
       await change().catch(() => undefined);
     },
     sent(method: string, params: any) {
+      // Remembered when the script is sent, since one that goes on may never answer.
+      if (method === 'script.callFunction' && params.target?.sandbox === AGENT_SANDBOX) {
+        const { context } = params.target;
+        // Not waited for: a page with a dialog answers only once the dialog is closed.
+        undo.set(`scripts ${context}`, async () => {
+          void command(method, { functionDeclaration: HALT_SCRIPTS, awaitPromise: false, target: { context, sandbox: AGENT_SANDBOX } })
+            .catch(() => undefined);
+        });
+      }
       if (/^network\.(continueRequest|failRequest|provideResponse)$/.test(method)) paused.delete(params.request);
     },
     event(method: string, params: any) {

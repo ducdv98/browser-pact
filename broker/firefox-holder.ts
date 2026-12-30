@@ -60,7 +60,7 @@ export function connectFirefoxHolder(
       const reply = Promise.withResolvers<unknown>();
       const timer = setTimeout(() => reply.reject(new ProtocolFailure({
         code: 'TIMEOUT', message: COMMAND_TIMEOUT_MESSAGE,
-      })), commandDeadlineMs(method) + 5_000);
+      })), commandDeadlineMs(method, params) + 5_000);
       pending.set(id, reply);
       try {
         writeHolder(socket, { t: 'command', id, method, params });

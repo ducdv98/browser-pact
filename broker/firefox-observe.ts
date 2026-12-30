@@ -3,6 +3,8 @@ import { matchRule } from '../mcp/emulation-settings.ts';
 import type { Emulation, InterceptRule } from '../mcp/emulation-settings.ts';
 import { ProtocolFailure } from '../shared/protocol-error.ts';
 import type { BrokerToExtension, FirefoxDownload, FirefoxPageEvent, JsonObject } from '../shared/protocol.ts';
+import { AGENT_SANDBOX } from '../shared/firefox-commands.ts';
+import { HALT_SCRIPTS } from './firefox-agent-script.ts';
 
 type Command = <Result = unknown>(method: string, params: object) => Promise<Result>;
 type Settings = { emulation: Emulation | null; rules: InterceptRule[] };
@@ -27,6 +29,8 @@ interface Watch {
   agentKey: string;
   /** The tab's own context and those of its frames. */
   frames: Set<string>;
+  /** The frames in which scripts of the Agent have run, and may have left something running. */
+  scripted: Set<string>;
   requests: Set<string>;
   rules: InterceptRule[];
   /** The rules from before a change that Firefox has not taken yet. They still answer, and first. */
@@ -159,7 +163,7 @@ export function createFirefoxObserver({ command, deliver, notify = () => {} }: {
     }
     if (current) lift(context);
     const entry: Watch = {
-      context, tabId, agentKey, frames: new Set([context]), requests: new Set(), rules: [], replaced: [],
+      context, tabId, agentKey, frames: new Set([context]), scripted: new Set(), requests: new Set(), rules: [], replaced: [],
       emulation: null, emulated: false, lifted: false, since: Date.now(), outbox: Promise.resolve(),
     };
     watches.set(context, entry);
@@ -233,6 +237,11 @@ export function createFirefoxObserver({ command, deliver, notify = () => {} }: {
     // Not waited for: a page with a dialog answers only once the dialog is closed.
     for (const frame of entry.frames) {
       void command('script.callFunction', { functionDeclaration: STOP_CHOOSER_TRAP, awaitPromise: false, target: { context: frame } })
+        .catch(() => undefined);
+    }
+    for (const frame of entry.scripted) {
+      void command('script.callFunction',
+        { functionDeclaration: HALT_SCRIPTS, awaitPromise: false, target: { context: frame, sandbox: AGENT_SANDBOX } })
         .catch(() => undefined);
     }
     for (const [popup, opener] of popups) if (opener === entry) popups.delete(popup);
@@ -340,6 +349,11 @@ export function createFirefoxObserver({ command, deliver, notify = () => {} }: {
   return {
     watch,
     lift,
+    /** Notes that a script of the Agent is about to run. False if the Agent does not drive the tab any more. */
+    scripted(context: string, frame = context) {
+      watches.get(context)?.scripted.add(frame);
+      return watches.has(context);
+    },
     liftAgent(agentKey: string) {
       for (const entry of [...watches.values()]) if (entry.agentKey === agentKey) lift(entry.context);
     },
