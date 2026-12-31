@@ -1,6 +1,6 @@
 # Product site: publication layout
 
-Status: ready-for-agent
+Status: done
 Blocked by: 01 (the sample Dock matches the real one)
 
 ## What

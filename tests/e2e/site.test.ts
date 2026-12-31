@@ -44,12 +44,33 @@ test('the product site works at both widths, by keyboard, and loads only its own
           Boolean, 'The site should load');
       };
 
+      await page.command('Emulation.setScriptExecutionDisabled', { value: true });
+      await open({ ...desktop, theme: 'light' });
+      const fallback = await page.evaluate<{ playVisible: boolean; nativeControls: boolean; video: DOMRect; caption: DOMRect }>(`({
+        playVisible: document.querySelector('.play').checkVisibility(),
+        nativeControls: document.querySelector('video').controls,
+        video: document.querySelector('video').getBoundingClientRect().toJSON(),
+        caption: document.querySelector('figcaption').getBoundingClientRect().toJSON(),
+      })`);
+      assert.equal(fallback.playVisible, false);
+      assert.equal(fallback.nativeControls, true);
+      assert.ok(fallback.caption.top >= fallback.video.bottom, 'Without JavaScript, the caption should sit below the video');
+      assert.deepEqual([fallback.caption.left, fallback.caption.right], [fallback.video.left, fallback.video.right],
+        'Without JavaScript, the caption should span the video width');
+      await page.command('Emulation.setScriptExecutionDisabled', { value: false });
+
+      const surfaces = () => page.evaluate<{ blur: string; solid: boolean }[]>(`[...document.querySelectorAll('.top, .dock, figcaption')].map((element) => {
+        const { backdropFilter, backgroundColor } = getComputedStyle(element);
+        return { blur: backdropFilter, solid: backgroundColor.startsWith('rgb(') };
+      })`);
+      const flatSurfaces = Array(3).fill({ blur: 'none', solid: true });
       const backgrounds = new Set<string>();
-      for (const view of [
-        { ...phone, theme: 'light' }, { ...phone, theme: 'dark' }, { ...desktop, theme: 'light' }, { ...desktop, theme: 'dark' },
-      ] satisfies View[]) {
+      const sizes = [{ ...phone, width: 320 }, phone, { ...phone, width: 390 }, desktop];
+      const views = sizes.flatMap((size) => (['light', 'dark'] as const).map((theme) => ({ ...size, theme })));
+      for (const view of views) {
         await open(view);
         const name = `${view.width} px, ${view.theme}`;
+        assert.deepEqual(await surfaces(), flatSurfaces, name);
         const layout = await page.evaluate<{ widths: number[]; room: number; wide: string[]; images: number; background: string }>(`({
           widths: [innerWidth, document.documentElement.scrollWidth], room: document.documentElement.clientWidth,
           wide: [...document.body.querySelectorAll('*')].filter((part) => part.getBoundingClientRect().right > document.documentElement.clientWidth + 0.5)
@@ -60,20 +81,29 @@ test('the product site works at both widths, by keyboard, and loads only its own
         assert.deepEqual({ widths: layout.widths, wide: layout.wide, images: layout.images }, { widths: [view.width, layout.room], wide: [], images: 0 }, name);
         backgrounds.add(layout.background);
         assert.deepEqual(await lowContrast(page), [], name);
+        const [intro, edge, install, video, caption] = await page.evaluate<DOMRect[]>(`[
+          '.intro', 'section:has(.states)', '#install', 'video', 'figcaption',
+        ].map((selector) => document.querySelector(selector).getBoundingClientRect().toJSON())`);
+        assert.ok(caption.top >= video.bottom, `The caption should sit below the video at ${name}`);
+        assert.equal(await page.evaluate(`getComputedStyle(document.querySelector('figcaption')).backgroundColor`), 'rgb(28, 32, 30)', name);
+        if (view.width === desktop.width) {
+          assert.equal(intro.top, edge.top, name);
+          assert.equal(intro.top, install.top, name);
+          assert.ok(edge.right <= intro.left && intro.right <= install.left, `The three columns should read from left to right at ${name}`);
+        } else {
+          assert.equal(intro.left, edge.left, name);
+          assert.equal(intro.left, install.left, name);
+          assert.ok(intro.bottom <= edge.top && edge.bottom <= install.top, `The video and pitch should lead the single column at ${name}`);
+        }
       }
       assert.equal(backgrounds.size, 2, 'Each theme should have its own background');
 
-      const surfaces = () => page.evaluate<{ blur: string; solid: boolean }[]>(`[...document.querySelectorAll('.top, .dock')].map((element) => {
-        const { backdropFilter, backgroundColor } = getComputedStyle(element);
-        return { blur: backdropFilter, solid: backgroundColor.startsWith('rgb(') };
-      })`);
-      assert.deepEqual(await surfaces(), Array(2).fill({ blur: 'blur(12px)', solid: false }));
       for (const preference of ['prefers-reduced-transparency', 'forced-colors']) {
         await page.command('Emulation.setEmulatedMedia', { features: [
           { name: 'prefers-color-scheme', value: 'dark' },
           { name: preference, value: preference === 'forced-colors' ? 'active' : 'reduce' },
         ] });
-        assert.deepEqual(await surfaces(), Array(2).fill({ blur: 'none', solid: true }), preference);
+        assert.deepEqual(await surfaces(), flatSurfaces, preference);
       }
 
       // The Person's browser can have a text size twice the normal one.
@@ -183,7 +213,7 @@ test('the product site works at both widths, by keyboard, and loads only its own
   }
 });
 
-/** Text whose contrast with the colour behind it is below 4.5 to 1. */
+/** Text below 4.5 to 1, and the Play button border below 3 to 1. */
 function lowContrast(page: { evaluate<T>(expression: string): Promise<T> }) {
   return page.evaluate<string[]>(`(() => {
     const canvas = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
@@ -195,7 +225,18 @@ function lowContrast(page: { evaluate<T>(expression: string): Promise<T> }) {
     const light = (color) => color.slice(0, 3).map((part) => part / 255)
       .map((part) => part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4)
       .reduce((sum, part, index) => sum + part * [0.2126, 0.7152, 0.0722][index], 0);
+    const contrast = (layers, color) => {
+      const pair = [light(pixel(...layers)), light(pixel(...layers, color))].sort((a, b) => b - a);
+      return (pair[0] + 0.05) / (pair[1] + 0.05);
+    };
+    const ground = getComputedStyle(document.documentElement).backgroundColor;
+    const field = getComputedStyle(document.querySelector('.field'));
+    const dot = field.opacity === '0' ? null : field.backgroundImage.match(/rgba?\\([^)]+\\)/)?.[0];
     const low = [];
+    const playBorder = getComputedStyle(document.querySelector('.play')).borderColor;
+    const playBackdrops = dot ? [[ground], [ground, dot]] : [[ground]];
+    const playRatio = Math.min(...playBackdrops.map((layers) => contrast(layers, playBorder)));
+    if (playRatio < 3) low.push('Play button border ' + playRatio.toFixed(2));
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
       const text = walker.currentNode.textContent.trim();
@@ -206,11 +247,9 @@ function lowContrast(page: { evaluate<T>(expression: string): Promise<T> }) {
       for (let part = parent; part; part = part.parentElement) {
         behind.unshift(getComputedStyle(part).backgroundColor);
         if (part.matches('.top, .dock')) worst.push(['#000', ...behind], ['#fff', ...behind]);
+        if (dot && part.matches('.intro')) worst.push([ground, dot, ...behind]);
       }
-      const ratio = Math.min(...[behind, ...worst].map((layers) => {
-        const pair = [light(pixel(...layers)), light(pixel(...layers, getComputedStyle(parent).color))].sort((a, b) => b - a);
-        return (pair[0] + 0.05) / (pair[1] + 0.05);
-      }));
+      const ratio = Math.min(...[behind, ...worst].map((layers) => contrast(layers, getComputedStyle(parent).color)));
       if (ratio < 4.5) low.push(text.slice(0, 40) + ' ' + ratio.toFixed(2));
     }
     return low;
