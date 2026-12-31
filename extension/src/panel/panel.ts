@@ -154,6 +154,7 @@ function render(state: PanelState | null, traffic?: PanelTraffic) {
   address.hidden = !state?.address;
   unread.hidden = !state?.giveBackUnread;
   status.textContent = state?.status ?? '';
+  status.setAttribute('data-tone', state?.statusTone ?? '');
   note.hidden = state?.giveBackDraft === undefined;
   renderPointers(state);
   if (changedTab || note.hidden || draft !== document.activeElement) draft.value = state?.giveBackDraft ?? '';

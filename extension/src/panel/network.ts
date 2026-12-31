@@ -91,8 +91,13 @@ export function networkView(section: Element, inspect: (id: number) => void) {
       button.setAttribute('aria-pressed', String(selected === row.id));
       const result = [row.status, row.failure].filter(Boolean).join(' ') || 'Pending';
       const timing = row.ms === undefined ? '' : ' · ' + row.ms + ' ms';
-      const label = row.method + ' ' + row.url + ' · ' + result + timing;
-      if (button.textContent !== label) button.textContent = label;
+      const request = row.method + ' ' + row.url;
+      const summary = ' · ' + result + (failed ? ' Error' : '') + timing;
+      if (button.textContent !== request + summary) {
+        const status = document.createElement('span');
+        status.textContent = summary;
+        button.replaceChildren(request, status);
+      }
       if (button !== next) list.insertBefore(button, next);
       next = button.nextSibling;
     }

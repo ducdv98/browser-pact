@@ -15,6 +15,7 @@ export function consoleView(section: Element) {
       const entry = document.createElement('li');
       entry.dataset.testid = 'console-row';
       entry.classList.toggle('traffic-error', row.level === 'error');
+      entry.classList.toggle('traffic-warning', row.level === 'warning' || row.level === 'warn');
       const label = document.createElement('span');
       label.className = 'console-label';
       label.textContent = clock.format(row.time) + ' · ' + (row.kind === 'exception' ? 'Exception' : row.level);
