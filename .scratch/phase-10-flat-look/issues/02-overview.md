@@ -1,6 +1,6 @@
 # Spaces overview: flat look
 
-Status: ready-for-agent
+Status: done
 Blocked by: 01 (colour table in the Technical specification)
 
 ## What

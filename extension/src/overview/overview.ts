@@ -119,6 +119,8 @@ function showDialog(space: OverviewSpace, action: 'rename' | 'close' | 'details'
   element('owner-details').hidden = action !== 'details';
   element('agent-picker').hidden = action !== 'assign';
   confirm.hidden = action === 'details' || action === 'assign';
+  confirm.classList.toggle('primary', action === 'rename');
+  confirm.classList.toggle('destructive', action === 'close');
   setText(cancel, action === 'details' ? 'Close' : 'Cancel');
   setText(confirm, action === 'rename' ? 'Save name' : 'Stop and close');
   setText(element('dialog-title'), {

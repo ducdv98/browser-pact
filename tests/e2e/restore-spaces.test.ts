@@ -160,6 +160,12 @@ test('Chrome restart leaves Saved Spaces dormant and Restore or Forget acts on t
     for (const entry of [restored, forgotten]) {
       await waitFor(() => textAt(overview, savedPart(entry.spaceId, 'saved-name')), Boolean, 'Show the Saved Space after restart');
     }
+    const separators = await overview.evaluate<string[][]>(`[...document.querySelectorAll(${JSON.stringify(hook('saved-space'))})]
+      .map(row => {
+        const style = getComputedStyle(row);
+        return [style.borderTopWidth, style.borderInlineStartWidth, style.borderBottomWidth, style.borderBottomStyle];
+      })`);
+    assert.deepEqual(separators, [['0px', '0px', '1px', 'solid'], ['0px', '0px', '1px', 'solid']]);
     assert.match(await textAt(overview, savedPart(restored.spaceId, 'saved-tab-count')) ?? '', /\b3\b/);
     const beforeRestore = await windows(harness);
     assert.ok(beforeRestore.every(({ tabs }) => !tabs?.some(({ url }) => url === firstUrl || url === secondUrl)));

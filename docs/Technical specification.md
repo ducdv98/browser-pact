@@ -1176,9 +1176,10 @@ The extension registers `overlay.js` and the style sheet `overlay.css` for every
 
 Opened by the toolbar icon or Alt+Shift+S.
 
+- **Look.** The Overview follows the system light or dark theme while open. The page uses `canvas`, with a `rail` header and preview placeholders. Filters are tabs with an `accent` underline on the selected tab. Preview cards have 1 px `line` borders and 6 px corners. New Space has a dashed `control` border, and Saved Spaces are rows separated by `line` hairlines. The card menu and dialog have opaque surfaces and faint shadows. Controls are 13 px, secondary labels are 12 px, and addresses are monospace. Main actions are filled with `text`, destructive actions use `error` text, and focus is outlined in `accent`. Filled actions use solid system colours in forced colours. State labels stay visible in words.
 - **Header:** broker connection status, the browser serving agents, update status (version, checking, waiting, failed with reason, off with reason), the **Notify me** switch (off by default; requests the notifications permission; on hand-off shows a desktop notification with the reason only; clicking it focuses that Space’s window).
 - **Filters:** All, Needs you (hand-off or failed), Paused (paused or taken over), each with a count.
-- **Cards** in stable order (oldest first), 16:10 live previews about 428 px wide at a 2000 px window (fewer columns when narrower), refreshed every 2.5 s, updated in place without rebuilds. One click or Enter opens the Space’s window. Each card shows the agent identity, state label, last line, address (host and path only; queries and fragments can hold tokens), time since activity.
+- **Cards** in stable order (oldest first), 16:10 live previews about 435 px wide at a 2000 px window (fewer columns when narrower), refreshed every 2.5 s, updated in place without rebuilds. One click or Enter opens the Space’s window. Each card shows the agent identity, state label, last line, address (host and path only; queries and fragments can hold tokens), time since activity.
 
 | State label | When | Last line | Primary action |
 | --- | --- | --- | --- |
