@@ -1,6 +1,6 @@
 # Dock: flat look
 
-Status: ready-for-agent
+Status: done
 Blocked by: none
 
 ## What
@@ -14,3 +14,7 @@ Restyle the Dock and the tucked tab in `extension/src/dock-style.ts` as in the [
 - The contrast test in `tests/unit/dock-style.test.ts` covers the new colours, including control borders and the focus mark at 3:1.
 - The overlay's hiding during captures and recording, the Shield and the edge are untouched.
 - The **Look** line of the Dock in the Technical specification describes the new look, and the specification gets the spec's colour table.
+
+## Comments
+
+- 2026-12-31: the status line stays 13px, as in the approved mockup and as this ticket keeps the size; the 12px of the spec is for the panel, overview and player.

@@ -1149,11 +1149,28 @@ The extension registers `overlay.js` and the style sheet `overlay.css` for every
 | STOPPED | “Agent stopped” | “You have the page back” | – |
 | Error set | “Task failed” | the error | Dismiss |
 
-- **Look:** frosted glass, light and dark: a translucent fill with 12 px blur behind it, pill buttons, the main action filled with the text colour, Stop in red, and the product icon on the tucked tab. With reduced transparency or forced colours it is solid. The icon is an inline drawing, so that a page’s content policy cannot block it and no file of the extension is offered to pages. The text keeps a contrast of 4.5:1 over any page behind it.
+- **Look.** The Dock and tucked tab follow the system light or dark theme. They have an opaque `canvas` fill, a 1 px `control` border, 6 px corners and a faint shadow. Buttons have 6 px corners, with the main action filled with `text`, Stop in `error` and keyboard focus outlined in `accent`. Forced colours use solid system colours. The tucked tab uses an inline product icon, so a page’s content policy cannot block it and no extension file is offered to pages. Text has at least 4.5:1 contrast and control borders and focus outlines have at least 3:1 in both themes.
 - **Agent label** from the raw agent name: contains “claude” → “Claude Code” (with “code”) or “Claude”, mark “C”; “codex”, “openai” or “gpt” → “Codex”, mark “Cx”; “gemini” → “Gemini”, mark “G”; otherwise the name without a trailing number, title-cased, with a sparkle mark. Neutral monograms only, no third-party logos.
 - Drag the grip on the left edge to move it; the position persists (validated dock preferences saved through a background message, never direct storage access). Dragged against the left or right edge it tucks into a small tab there; click the tab to bring it back. Never tucked while the agent waits for the person.
 - Buttons act only on trusted clicks. A press on the Dock does not move the focus, so the agent’s next key still goes to its field. While the agent drives or is paused, the person’s Tab and Shift+Tab lead into the Dock and through its buttons, then back to the page; the agent’s next key also returns the focus to its field. The agent’s keys never reach the Dock, and its own Tab passes the Dock by. The page does not see keys pressed in the Dock. A state change plays a short swap animation.
 - While recording: hidden; moving the mouse over the page shows it briefly with a REC mark. Only a new place on the screen counts: Chrome also sends `pointerover` to a mouse at rest.
+
+#### Flat look colours
+
+| Name | Light | Dark | Use |
+| --- | --- | --- | --- |
+| `canvas` | `#f6f7f3` | `#101415` | page and Dock |
+| `rail` | `#eef0eb` | `#15191a` | headers, preview placeholders |
+| `selected` | `#e4e8e2` | `#252b2b` | hover, selected row |
+| `inset` | `#fafbf8` | `#0d1011` | text entry and output |
+| `line` | `#d9ded6` | `#292f2e` | hairlines |
+| `control` | `#788279` | `#75817b` | borders of controls |
+| `text` | `#202722` | `#dde3df` | text, fill of the main action |
+| `muted` | `#565f58` | `#9da7a2` | secondary text |
+| `accent` | `#21635b` | `#9bc6b9` | links, selection, focus |
+| `warning` | `#894910` | `#e6b784` | paused, needs you |
+| `error` | `#a23e35` | `#eb9181` | failures, destructive actions |
+| `success` | `#106953` | `#7fc7ad` | driving |
 
 ### Spaces overview (`overview.html`)
 
