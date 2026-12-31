@@ -14,7 +14,7 @@
 <body>
 <div class="field" aria-hidden="true"></div>
 
-<header class="page top">
+<header class="top">
   <p class="name"><img src="icon.png" width="32" height="32" alt="" aria-hidden="true"> <span>browser-pact</span></p>
   <nav aria-label="Main">
     <a href="#install">Install</a>
@@ -24,9 +24,9 @@
   </nav>
 </header>
 
-<main>
-  <section class="page intro">
-    <h1><span>An AI agent works in your Chrome.</span> <span>You can take over at any time.</span></h1>
+<main class="page publication">
+  <section class="intro">
+    <h1>An AI agent works in your Chrome. You can take over at any time.</h1>
 
     <figure>
       <video src="demo.mp4" poster="demo.jpg" width="1280" height="720" controls muted playsinline preload="none" aria-label="Fernway Billing demo showing an agent and a person preparing and sending an invoice">
@@ -54,7 +54,7 @@
     </div>
   </section>
 
-  <section class="page">
+  <section class="control-states">
     <h2>The edge shows who has the page</h2>
     <dl class="states">
       <div>
@@ -76,34 +76,7 @@
     <p class="after">The agent can also ask for you, for example to sign in or to solve a CAPTCHA. The bar on the page then says “Your turn”. While a window is being recorded, the edge is hidden, and the bar shows only when you move the mouse over the page or the agent asks for you.</p>
   </section>
 
-  <section class="page">
-    <h2>In its window, the agent acts as you</h2>
-    <div class="limits">
-      <div>
-        <h3>It can</h3>
-        <ul>
-          <li>open websites, signed in wherever you are</li>
-          <li>read, click, type, send and buy</li>
-          <li>save downloads and screenshots to your disk, and upload files from it</li>
-        </ul>
-      </div>
-      <div>
-        <h3>It cannot</h3>
-        <ul>
-          <li>see or operate the tabs in your own windows</li>
-          <li>take back a page after you took over</li>
-          <li>open local files in the browser</li>
-          <li>get past a certificate warning</li>
-        </ul>
-      </div>
-    </div>
-    <div class="prose">
-      <p><b>The main risk is a web page with text written to mislead the agent.</b> Give narrow tasks, and watch any window that touches money, email or admin rights. The limits apply to browser-pact, not to other tools that your agent has, such as a terminal.</p>
-      <p>browser-pact has no telemetry, no account and no server of its own. Your agent does send what it reads to its AI model. The <a href="https://github.com/ducdv98/browser-pact/blob/main/README.md#privacy">privacy section</a> says what leaves your computer.</p>
-    </div>
-  </section>
-
-  <section class="page" id="install">
+  <section id="install">
     <h2>Install it with your agent</h2>
     <div class="setup">
       <div class="needs">
@@ -132,6 +105,33 @@ cd browser-pact</code></pre>
       </ol>
     </div>
     <p class="more"><a href="https://github.com/ducdv98/browser-pact/blob/main/README.md#install">All install steps, also by hand</a></p>
+  </section>
+
+  <section class="permissions">
+    <h2>In its window, the agent acts as you</h2>
+    <div class="limits">
+      <div>
+        <h3>It can</h3>
+        <ul>
+          <li>open websites, signed in wherever you are</li>
+          <li>read, click, type, send and buy</li>
+          <li>save downloads and screenshots to your disk, and upload files from it</li>
+        </ul>
+      </div>
+      <div>
+        <h3>It cannot</h3>
+        <ul>
+          <li>see or operate the tabs in your own windows</li>
+          <li>take back a page after you took over</li>
+          <li>open local files in the browser</li>
+          <li>get past a certificate warning</li>
+        </ul>
+      </div>
+    </div>
+    <div class="prose">
+      <p><b>The main risk is a web page with text written to mislead the agent.</b> Give narrow tasks, and watch any window that touches money, email or admin rights. The limits apply to browser-pact, not to other tools that your agent has, such as a terminal.</p>
+      <p>browser-pact has no telemetry, no account and no server of its own. Your agent does send what it reads to its AI model. The <a href="https://github.com/ducdv98/browser-pact/blob/main/README.md#privacy">privacy section</a> says what leaves your computer.</p>
+    </div>
   </section>
 </main>
 
