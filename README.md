@@ -2,7 +2,7 @@
 
 browser-pact lets an AI agent, such as Claude Code or Codex, work in the browser you already use, with the accounts you are signed in to. The agent works in its own window. You can watch it, and take over or stop it at any moment.
 
-It is for you if you use an agent that supports MCP on macOS or Linux, and want it to work on sites that need your login: test a web app, fill in a form, collect data, reproduce a bug. It is not for you if you need Windows, Firefox or Safari, or a browser that hides automation from websites.
+It is for you if you use an agent that supports MCP on macOS or Linux, with a Chromium browser or with [Firefox](#firefox), and want it to work on sites that need your login: test a web app, fill in a form, collect data, reproduce a bug. It is not for you if you need Windows, Safari or Firefox on macOS, or a browser that hides automation from websites.
 
 ![An invoice draft in Fernway Billing. The Agent's labelled red cursor applies a discount, the page glows red, and the Dock offers Take over, Pause, Stop and Side panel.](docs/images/agent-driving.png)
 
@@ -26,14 +26,14 @@ The buttons are in the Dock, the small bar on each page of a Space. There are al
 | `Alt+Shift+S` | Open the overview of all Spaces (so does the toolbar icon) |
 | `Alt+Shift+R` | Open the side panel |
 
-The browser also shows its own bar saying that browser-pact is debugging it. That is expected. Pressing Cancel there counts as Take over.
+A Chromium browser also shows its own bar saying that browser-pact is debugging it. That is expected. Pressing Cancel there counts as Take over. Firefox has [its own shortcuts](#firefox).
 
 ## Install
 
 You need:
 
 - macOS, or Linux with a desktop session
-- Chrome, Brave, Edge or Chromium, version 125 or later
+- Chrome, Brave, Edge or Chromium, version 125 or later, or Firefox 162 or later on Linux
 - Node.js 24.15 or later in the 24 series, or 26 or later
 - git, and an agent that supports MCP
 
@@ -44,7 +44,7 @@ git clone https://github.com/ducdv98/browser-pact.git
 cd browser-pact
 ```
 
-**Or do it yourself**, in the same folder:
+**Or do it yourself**, in the same folder. These steps are for a Chromium browser; for Firefox, follow [Installing for Firefox](INSTALL.md#installing-for-firefox).
 
 1. Run the installer. For another browser, replace `chrome` with `brave`, `edge` or `chromium`. It needs no `sudo`.
 
@@ -80,11 +80,28 @@ cd browser-pact
 
 The tests use recent browser versions, not every version back to 125. Chromium installed as a Snap package usually cannot connect.
 
-Windows, Firefox and Safari are not supported.
+Firefox 162 or later is supported on Linux only. Its automated tests use Firefox 162.0.2 on Ubuntu 24.04 arm64, on a virtual X11 display; Wayland and real hardware are untested. A Snap package of Firefox, such as Ubuntu's `firefox`, cannot be used.
+
+Windows and Safari are not supported.
+
+## Firefox
+
+Agents work in a separate Firefox profile, the browser-pact profile. You sign in there again, and your own profiles are not read or changed. You load no extension by hand: the [install steps](INSTALL.md#installing-for-firefox) set it up. One installation serves either Firefox or a Chromium browser.
+
+Spaces, the Dock, the overview, Take over, Pause, Stop and Give back work, with these differences:
+
+- The shortcuts are `Alt+Shift+K` to take over or give back, `Alt+Shift+O` for the overview and `Ctrl+Alt+Y` for the side panel.
+- Firefox cannot drop all input to a page, so only browser-pact's overlay blocks your clicks and keys. Firefox's own controls, its menu on `Shift` with a right click, and pages that run no extension scripts are not covered.
+- A new Space window takes the focus.
+- The side panel has only the Controls view, and there are no desktop notifications.
+- The Agent has no raw protocol commands, events, tracing, debugger or video recording. HTML5 drag-and-drop does not work, and touch and mobile screens cannot be emulated.
+- A program that runs as your user and reads Firefox's environment could get around Take over and Stop.
+
+[Firefox development](docs/Firefox%20development.md) lists every difference and limit.
 
 ## What an Agent can and cannot do
 
-**In its Space, an Agent acts as you.** The Space uses your browser profile, so the Agent is signed in wherever you are.
+**In its Space, an Agent acts as you.** The Space uses your browser profile, so the Agent is signed in wherever you are. In Firefox it uses the browser-pact profile, so the Agent is signed in wherever you signed in there.
 
 An Agent can:
 
@@ -126,7 +143,7 @@ Two other things do leave your machine, as they would without browser-pact:
 - The websites that the Agent opens see normal visits from your browser.
 - **Your agent sends what it reads to its AI model.** Page text and screenshots from a Space can go to the company that runs the model. Its privacy terms apply.
 
-The parts of browser-pact talk to each other only inside your computer, and open no network port. Reports, recordings, captures and logs are kept in `~/.browser-pact`, readable only by your user account, unless you or your agent choose another folder.
+The parts of browser-pact talk to each other only inside your computer. With a Chromium browser they open no network port. With Firefox, the remote control of Firefox listens on a port that only your computer can reach. Reports, recordings, captures and logs are kept in `~/.browser-pact`, readable only by your user account, unless you or your agent choose another folder.
 
 ## Updates
 
@@ -138,7 +155,7 @@ To turn updates off, put this in `~/.browser-pact/settings.json`:
 { "autoUpdate": false }
 ```
 
-If the file already has other settings, add `"autoUpdate": false` to them. To update by hand, run `git pull` in the browser-pact folder and then the two installer commands again. Then press the reload button of browser-pact at `chrome://extensions` and restart your agent.
+If the file already has other settings, add `"autoUpdate": false` to them. To update by hand, run `git pull` in the browser-pact folder and then the two installer commands again. Then press the reload button of browser-pact at `chrome://extensions` and restart your agent. For Firefox, run `npm ci` and `npm run install:host -- --browser firefox` instead, then restart Firefox and your agent.
 
 ## Uninstall
 
@@ -148,13 +165,14 @@ If the file already has other settings, add `"autoUpdate": false` to them. To up
    npm run install:host -- --uninstall --browser chrome
    ```
 
-2. Remove browser-pact at `chrome://extensions`.
+2. In a Chromium browser, remove browser-pact at `chrome://extensions`. For Firefox, close the browser-pact Firefox before step 1; its profile, with your sign-ins, stays in `~/.browser-pact`.
 3. If you connected Claude Code for all folders, run `claude mcp remove --scope user browser-pact`. If you connected another agent, remove browser-pact from its MCP settings.
 
 Your logs, reports, recordings, captures and settings stay in `~/.browser-pact`, and so do the separate profiles that you started for sites you do not trust (in `isolated`). Delete that folder if you do not want them. Separate profiles made by earlier builds are in `~/.browser-pact-isolated`; delete that folder too. Uninstalling does not touch your browser profile.
 
 ## Known limitations
 
+- The limits of Firefox are [above](#firefox). Some of the points below apply only to Chromium browsers.
 - While the Agent drives, only the page is blocked for you. You can still use the address bar, the tabs and the browser's developer tools.
 - Websites can detect that the browser is automated.
 - browser-pact removes the parts of other extensions that show inside a Space page, such as password manager menus, because Chrome does not allow debugging next to them.
