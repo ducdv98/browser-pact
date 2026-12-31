@@ -86,6 +86,57 @@ test('records frames with the Shield active, reveals the Dock on movement and ha
     );
     assert.equal(requests.length, 9);
     assert.match(requests[0], /caption=8.*Key shipping request/);
+
+    await player.command('Emulation.setDeviceMetricsOverride', {
+      width: 320, height: 760, deviceScaleFactor: 1, mobile: false,
+    });
+    const tabKey = { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 };
+    await player.keys(tabKey);
+    assert.deepEqual(await player.evaluate(`(() => {
+      const scrubber = document.querySelector('#position');
+      const { outlineStyle, outlineWidth, outlineColor } = getComputedStyle(scrubber);
+      return [document.activeElement === scrubber, scrubber.matches(':focus-visible'), outlineStyle, outlineWidth,
+        outlineColor === getComputedStyle(document.querySelector('#marks span')).backgroundColor];
+    })()`), [true, true, 'solid', '2px', true], 'Tab should visibly focus the scrubber');
+    await player.keys(tabKey);
+    for (const [theme, background, textColor, accent] of [
+      ['light', 'rgb(246, 247, 243)', 'rgb(32, 39, 34)', 'rgb(33, 99, 91)'],
+      ['dark', 'rgb(16, 20, 21)', 'rgb(221, 227, 223)', 'rgb(155, 198, 185)'],
+    ]) {
+      await player.command('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] });
+      assert.deepEqual(await player.evaluate(`(() => {
+        const style = (selector) => getComputedStyle(document.querySelector(selector));
+        const root = style('html');
+        const play = style('#play');
+        return {
+          background: root.backgroundColor, textColor: root.color, video: style('#video').backgroundColor,
+          play: [play.backgroundColor, play.borderTopWidth, play.borderTopLeftRadius, play.fontSize],
+          mark: style('#marks span').backgroundColor,
+          current: style('[aria-current="step"]').borderLeftColor,
+          focus: [document.activeElement.id, document.querySelector('#play').matches(':focus-visible'),
+            play.outlineStyle, play.outlineWidth, play.outlineColor],
+          fits: document.documentElement.scrollWidth === document.documentElement.clientWidth,
+        };
+      })()`), {
+        background, textColor, video: 'rgb(12, 13, 14)',
+        play: [textColor, '1px', '6px', '13px'], mark: accent, current: accent,
+        focus: ['play', true, 'solid', '2px', accent], fits: true,
+      }, `The player should use the flat ${theme} theme at 320px`);
+    }
+
+    await player.command('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] });
+    const currentStep = '[aria-current="step"]';
+    const stepStyle = () => player.evaluate<{ hovered: boolean; colors: string[] }>(`(() => {
+      const step = document.querySelector('${currentStep}');
+      const { backgroundColor, color } = getComputedStyle(step);
+      return { hovered: step.matches(':hover'), colors: [backgroundColor, color] };
+    })()`);
+    await player.moveMouse({ x: 0, y: 0 });
+    const resting = await stepStyle();
+    assert.equal(resting.hovered, false);
+    await player.moveMouse(await center(player, currentStep));
+    assert.deepEqual(await stepStyle(), { hovered: true, colors: resting.colors },
+      'Hovering the current step should preserve its forced-colors pair');
   });
 });
 

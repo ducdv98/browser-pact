@@ -1,6 +1,6 @@
 # Recording player: flat look, light and dark
 
-Status: ready-for-agent
+Status: done
 Blocked by: 01 (colour table in the Technical specification)
 
 ## What
