@@ -41,6 +41,7 @@ export type PanelState = {
   spaceName: string;
   address: string;
   status: string;
+  statusTone?: 'warning' | 'error';
   actions: PanelControl[];
   giveBackDraft?: string;
   giveBackUnread: boolean;

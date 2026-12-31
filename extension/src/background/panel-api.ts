@@ -129,6 +129,7 @@ export function registerPanel(registry: SpaceRegistry, recovered: Promise<unknow
             spaceName: tab.space.summary.name,
             address: tab.local ? '' : hostAndPath(tab.info.url),
             status: dockView(tab.space.summary).line1,
+            statusTone: tab.space.summary.error ? 'error' : actions.includes('resume') ? 'warning' : undefined,
             actions,
             giveBackDraft: tab.space.summary.control === 'USER_CONTROL' ? notes.draft(tab.space.summary.spaceId) : undefined,
             giveBackUnread: notes.hasUnread(tab.space.summary.spaceId),

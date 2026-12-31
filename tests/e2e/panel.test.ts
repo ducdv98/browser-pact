@@ -61,6 +61,9 @@ const giveBackNote = (value: string) => ({
   _meta: { 'browser-pact/give-back-note': true },
 });
 const draft = hook('give-back-draft');
+const panelFits = (panel: Awaited<ReturnType<typeof interactivePanel>>) => panel.evaluate<boolean>(
+  'innerWidth === 320 && document.documentElement.scrollWidth === document.documentElement.clientWidth',
+);
 
 async function focusDraft(panel: Awaited<ReturnType<typeof interactivePanel>>) {
   await waitFor(() => panel.evaluate(`Boolean(document.querySelector('${draft}')?.checkVisibility())`),
@@ -560,6 +563,11 @@ test('shows the live Repro, Network and Console, copies Markdown and saves evide
       });
     }).map((cell) => cell.textContent)`);
     assert.deepEqual(broken, [], 'No word of a table heading should break in the width of a side panel');
+    await panel.command('Emulation.setDeviceMetricsOverride', { width: 320, height: 800, deviceScaleFactor: 1, mobile: false });
+    assert.equal(await panel.evaluate(`getComputedStyle(
+      document.querySelector('#repro-report table tbody td:nth-child(3)')).whiteSpace`), 'nowrap',
+    'Keep the request duration with its unit');
+    assert.equal(await panelFits(panel), true, 'Populated Repro fits at 320px');
     await panel.command('Emulation.clearDeviceMetricsOverride');
 
     // Stub the clipboard at the browser boundary so the test works without a desktop clipboard.
@@ -635,6 +643,130 @@ test('shows the live Repro, Network and Console, copies Markdown and saves evide
     const saved = await readFile(join(reports, afterTakeOver.find((file) => file !== bundle)!), 'utf8');
     assert.match(saved, /Closing screenshot unavailable/);
     assert.doesNotMatch(saved, /step-2\.png/);
+  });
+});
+
+test('the 320px panel uses flat surfaces, underlined tabs and readable traffic in both themes', { timeout: 60_000 }, async (t) => {
+  await withHarness({}, async (harness) => {
+    const long = 'checkout'.repeat(40);
+    const missing = `/missing-panel-resource?${long}`;
+    const failedUrl = harness.urls.main + missing;
+    const tab = await openG4Page(harness, 'Checkout'.repeat(9), `${harness.urls.main}/input.html?${long}`);
+    const panel = await interactivePanel(harness, tab);
+    const click = (id: string) => clickAt(panel, hook(id));
+    const styles = (selector: string, ...properties: string[]) => panel.evaluate<string[]>(`(() => {
+      const style = getComputedStyle(document.querySelector(${JSON.stringify(selector)}));
+      return ${JSON.stringify(properties)}.map((property) => style.getPropertyValue(property));
+    })()`);
+    const fits = () => panelFits(panel);
+    const views = () => panel.evaluate<string>(`document.querySelector('${hook('panel-content')}').innerText`);
+    const media = (value: string, forced = 'none') => panel.command('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-color-scheme', value }, { name: 'forced-colors', value: forced }],
+    });
+    await panel.command('Emulation.setDeviceMetricsOverride', { width: 320, height: 800, deviceScaleFactor: 1, mobile: false });
+    await click('panel-pause');
+    await waitFor(tab.readSpace, (space) => space?.control === 'AGENT_PAUSED', 'Pause before checking the main action');
+    await waitFor(views, (text) => text.includes('Resume'), 'Show Resume in the paused panel');
+
+    await click('panel-network');
+    assert.match(await views(), /No requests captured yet/);
+    assert.equal(await fits(), true, 'Empty Network fits at 320px');
+    await click('panel-console');
+    assert.match(await views(), /No console messages captured yet/);
+    assert.equal(await fits(), true, 'Empty Console fits at 320px');
+
+    const filterNetwork = (value: string) => panel.evaluate(`(() => {
+      const input = document.querySelector('${hook('network-url-filter')}');
+      input.value = ${JSON.stringify(value)};
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    for (const [theme, canvas, rail, ink, accent, inset, selected, line, warning, error] of [
+      ['light', '246, 247, 243', '238, 240, 235', '32, 39, 34', '33, 99, 91', '250, 251, 248', '228, 232, 226', '217, 222, 214', '137, 73, 16', '162, 62, 53'],
+      ['dark', '16, 20, 21', '21, 25, 26', '221, 227, 223', '155, 198, 185', '13, 16, 17', '37, 43, 43', '41, 47, 46', '230, 183, 132', '235, 145, 129'],
+    ]) {
+      const rgb = (channels: string) => `rgb(${channels})`;
+      await media(theme);
+      await click('panel-controls');
+      assert.deepEqual(await styles('body', 'background-color', 'background-image'), [rgb(canvas), 'none']);
+      assert.deepEqual(await styles('.panel-header', 'background-color', 'backdrop-filter', 'box-shadow'), [rgb(rail), 'none', 'none']);
+      assert.deepEqual(await styles(hook('panel-controls'), 'background-color', 'border-bottom-color', 'border-bottom-width'),
+        [rgb(rail), rgb(accent), '2px']);
+      assert.deepEqual(await styles(hook('panel-resume'), 'background-color', 'color', 'border-radius'), [rgb(ink), rgb(canvas), '6px']);
+      assert.deepEqual(await styles(hook('panel-take-over'), 'background-color'), [rgb(canvas)]);
+      assert.match((await styles('#tab-address', 'font-family'))[0], /monospace/);
+      assert.equal(await fits(), true, 'Long Space names and addresses fit Controls');
+
+      await click('panel-repro');
+      assert.match(await views(), /No repro report yet/);
+      await click('panel-network');
+      await filterNetwork(failedUrl);
+      if (theme === 'light') await tab.page.evaluate(`Promise.all([
+        fetch('/input.html'), fetch(${JSON.stringify(missing)}),
+      ]).then(() => console.warn('panel warning ${long}'))`);
+      const failed = `${hook('network-row')}.traffic-error`;
+      const failedRow = await waitFor(() => textAt(panel, failed), (text) => text?.startsWith(`GET ${failedUrl} ·`) === true,
+        'Show the failed request for the long fixture URL');
+      assert.match(failedRow ?? '', /404 Error/);
+      assert.match(await textAt(panel, `${failed} > span`) ?? '', /404 Error/, 'Keep the result together when the URL wraps');
+      const lineCounts = await panel.evaluate<number[]>(`(() => {
+        const row = document.querySelector('${failed}');
+        const range = document.createRange();
+        range.selectNodeContents(row.firstChild);
+        const urlLines = range.getClientRects().length;
+        range.selectNodeContents(row.querySelector('span'));
+        return [urlLines, range.getClientRects().length];
+      })()`);
+      assert.ok(lineCounts[0] > 1, 'The long request wraps at 320px');
+      assert.equal(lineCounts[1], 1, 'The request result fits on one line at 320px');
+      await clickAt(panel, failed);
+      assert.deepEqual(await styles(failed, 'background-color', 'border-left-color', 'border-bottom-color', 'color'),
+        [rgb(selected), rgb(accent), rgb(line), rgb(error)]);
+      assert.deepEqual(await styles(hook('network-detail'), 'background-color'), [rgb(inset)]);
+      assert.equal(await textAt(panel, `${hook('network-detail')} h2`), `GET ${failedUrl}`);
+      assert.equal(await fits(), true, 'Long requests and details fit Network');
+      await filterNetwork('');
+
+      await click('panel-console');
+      const warningRow = `${hook('console-row')}.traffic-warning`;
+      await waitFor(() => textAt(panel, warningRow), (value) => /warning\s*panel warning/.test(value ?? ''), 'Show the warning label');
+      assert.deepEqual(await styles(`${warningRow} .console-label`, 'color'), [rgb(warning)]);
+      assert.equal(await fits(), true, 'Long messages fit Console');
+    }
+
+    await media('dark', 'active');
+    await click('panel-network');
+    const active = await styles('nav button[aria-pressed="true"]', 'border-bottom-color');
+    assert.notDeepEqual(active, await styles('nav button[aria-pressed="false"]', 'border-bottom-color'));
+    assert.notDeepEqual(await styles(`${hook('network-row')}[aria-pressed="true"]`, 'border-left-color'),
+      await styles(`${hook('network-row')}[aria-pressed="false"]`, 'border-left-color'));
+    await panel.keys({ key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+    assert.equal(await panel.evaluate('document.activeElement.dataset.testid'), 'panel-console');
+    assert.deepEqual(await styles(hook('panel-console'), 'outline-style', 'outline-width', 'outline-color'),
+      ['solid', '2px', active[0]]);
+    await panel.keys({ key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+    await waitFor(views, (text) => /panel warning/.test(text), 'Enter opens the focused Console tab in forced colours');
+
+    await media('light');
+    await click('panel-controls');
+    const resume = hook('panel-resume');
+    await t.test('Resume changes background on hover', async () => {
+      await panel.moveMouse({ x: 0, y: 0 });
+      const background = await styles(resume, 'background-color');
+      await panel.moveMouse(await panel.evaluate<{ x: number; y: number }>(`(() => {
+        const { x, y, width, height } = document.querySelector('${resume}').getBoundingClientRect();
+        return { x: x + width / 2, y: y + height / 2 };
+      })()`));
+      await waitFor(() => panel.evaluate(`document.querySelector('${resume}').matches(':hover')`), Boolean, 'Hover over Resume');
+      assert.notDeepEqual(await styles(resume, 'background-color'), background);
+    });
+    await t.test('Task failed uses the error colour while Resume is visible', async () => {
+      const status = '#control-status';
+      assert.deepEqual(await styles(status, 'color'), ['rgb(137, 73, 16)']);
+      toolResult(await harness.callTool(0, 'space_mark_error', { spaceId: tab.spaceId, message: 'Checkout failed' }));
+      await waitFor(() => textAt(panel, status), (text) => text === 'Task failed', 'Show the task failure in Controls');
+      assert.equal(await panel.evaluate(`document.querySelector('${resume}').checkVisibility()`), true);
+      assert.deepEqual(await styles(status, 'color'), ['rgb(162, 62, 53)']);
+    });
   });
 });
 

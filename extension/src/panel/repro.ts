@@ -20,6 +20,7 @@ function table(parent: Element, headers: string[], rows: (number | string | unde
     for (const value of row) item.insertCell().textContent = value === undefined ? '—' : String(value);
   }
   parent.append(element);
+  return element;
 }
 
 export function renderRepro(container: Element, report?: PanelReport['report']) {
@@ -48,11 +49,12 @@ export function renderRepro(container: Element, report?: PanelReport['report']) 
         request.status,
         request.ms === undefined ? undefined : `${request.ms} ms`,
         request.purpose,
-      ]));
+      ])).className = 'repro-requests';
     }
     for (const { method, url, fields } of step.keyRequests) {
       if (!fields?.length) continue;
-      append(section, 'h4', `Compared values for ${method} ${url}`);
+      const heading = append(section, 'h4', 'Compared values for ');
+      append(heading, 'code', `${method} ${url}`);
       table(section, ['Field', 'Expected', 'Actual', 'Agent note'],
         fields.map(({ name, expected, actual, note }) => [name, expected, actual, note]));
     }
@@ -75,7 +77,8 @@ export function renderRepro(container: Element, report?: PanelReport['report']) 
         append(note, 'h4', 'Element pointers');
         const list = document.createElement('ul');
         for (const { kind, label, address } of pointers) {
-          append(list, 'li', `${kind}${label ? ` · ${label}` : ''} at ${address}`);
+          const item = append(list, 'li', `${kind}${label ? ` · ${label}` : ''} at `);
+          append(item, 'code', address);
         }
         note.append(list);
       }
