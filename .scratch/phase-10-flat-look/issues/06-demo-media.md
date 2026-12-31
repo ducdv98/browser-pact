@@ -1,6 +1,6 @@
 # Re-record the demo video, poster and README image
 
-Status: ready-for-agent
+Status: done
 Blocked by: 01, 05
 
 ## What
